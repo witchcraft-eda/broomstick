@@ -1,0 +1,12 @@
+[package]
+repository.workspace = true
+name = "broomstick-roots"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Bracketed scalar root finding with fallible callbacks"
+
+[dependencies]
+broomstick-core.workspace = true
+thiserror.workspace = true

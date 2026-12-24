@@ -1,0 +1,197 @@
+//! Check the public paths and type identity with each component enabled alone.
+
+#[cfg(feature = "core")]
+#[test]
+fn scalar_traits_and_types_are_available_at_the_root() {
+    fn square<T: broomstick::Float>(x: T) -> T {
+        x * x
+    }
+
+    let x: broomstick_core::Scaled<f64> = broomstick::core::Scaled::new(3.);
+    let x: broomstick::Scaled<f64> = x;
+
+    assert_eq!(square(x.rounded()), 9.);
+}
+
+#[cfg(feature = "sum")]
+#[test]
+fn compensated_sum() {
+    let mut total = broomstick::sum::Accumulator::new();
+
+    for x in [1e20_f64, 1., -1e20] {
+        total.add(x);
+    }
+
+    assert_eq!(total.total(), 1.);
+}
+
+#[cfg(feature = "complex")]
+#[test]
+fn complex_numbers_use_the_same_accumulator() {
+    let z: broomstick_complex::Complex64 = broomstick::complex::Complex::new(1., -2.);
+    let mut total = broomstick::sum::Accumulator::<broomstick::Complex64>::new();
+    total.add(z);
+
+    assert_eq!(total.total(), broomstick::Complex::new(1., -2.));
+}
+
+#[cfg(feature = "views")]
+#[test]
+fn borrowed_matrix() {
+    let values = [1., 2.];
+    let row: broomstick_views::MatrixView<'_, _> =
+        broomstick::views::MatrixView::from_row_major(&values, 1, 2).unwrap();
+
+    assert_eq!(row[(0, 1)], 2.);
+}
+
+#[cfg(feature = "interpolation")]
+#[test]
+fn interpolate_a_curve() {
+    use broomstick::interpolation::{Axis, Boundary, Curve, Interpolation};
+
+    let axis = Axis::new(vec![0., 1.], Boundary::Reject);
+    let curve: broomstick_interpolation::Curve =
+        Curve::new(axis, vec![1., 3.], Interpolation::Linear).unwrap();
+
+    assert_eq!(curve.sample(0.5), Ok(2.));
+}
+
+#[cfg(feature = "quadrature")]
+#[test]
+fn integrate_the_reexported_curve() {
+    use broomstick::interpolation::{Axis, Boundary, Curve, Interpolation};
+
+    let axis = Axis::new(vec![0., 1.], Boundary::Reject);
+    let curve = Curve::new(axis, vec![1., 3.], Interpolation::Linear).unwrap();
+
+    assert_eq!(broomstick::quadrature::integrate_curve(&curve), Ok(2.));
+}
+
+#[cfg(feature = "interval")]
+#[test]
+fn interval_and_views_work_together() {
+    let one: broomstick_interval::Interval<f32> = broomstick::Interval::point(1.).unwrap();
+    let mut output = [broomstick::Interval::ZERO];
+
+    broomstick::interval::gemm(
+        broomstick::views::MatrixView::from_row_major(&[one], 1, 1).unwrap(),
+        broomstick::views::MatrixView::from_row_major(&[one], 1, 1).unwrap(),
+        broomstick::views::MatrixViewMut::from_row_major(&mut output, 1, 1).unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(output, [one]);
+}
+
+#[cfg(feature = "roots")]
+#[test]
+fn root_search() {
+    let result: broomstick_roots::Report<f64> =
+        broomstick::roots::brent(0., 2., |x| x - 1.).unwrap();
+
+    assert_eq!(result.root, 1.);
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn slice_transform() {
+    let mut output = [0.; 2];
+    broomstick::simd::scale_into(&[1., 2.], &mut output, 3.).unwrap();
+
+    assert_eq!(output, [3., 6.]);
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn unequal_lengths_have_one_error_across_dot_products() {
+    use broomstick::{simd, sum};
+
+    let a = [1.0_f64, 2.0];
+    let b = [3.0];
+    let error = sum::LengthMismatch {
+        expected: 2,
+        actual: 1,
+    };
+
+    assert_eq!(sum::adaptive_dot(&a, &b), Err(error));
+    assert_eq!(sum::scaled_dot_with_norms(&a, &b).unwrap_err(), error);
+    assert_eq!(simd::dot_blocked_neumaier(&a, &b), Err(error));
+    assert_eq!(sum::adaptive_dot::<f64>(&[], &[]), Ok(0.0));
+}
+
+#[cfg(feature = "interval")]
+#[test]
+fn nested_errors_preserve_the_original_layout_failure() {
+    use broomstick::{
+        interval::BatchError,
+        views::{LayoutError, ShapeError},
+    };
+    use std::error::Error;
+
+    let cause = LayoutError::ViewOutOfBounds {
+        required: 6,
+        actual: 4,
+    };
+    let error = BatchError::from(ShapeError::from(cause.clone()));
+    let shape = error.source().unwrap();
+
+    assert!(shape.is::<ShapeError>());
+    assert_eq!(
+        shape.source().unwrap().downcast_ref::<LayoutError>(),
+        Some(&cause)
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("requires storage length 6, got 4")
+    );
+}
+
+#[cfg(feature = "sum")]
+#[test]
+fn slice_reductions_and_explicit_policy() {
+    use broomstick::sum::{Accumulator, LengthMismatch, WideNeumaier, dot, norm, sum};
+
+    let values = [1e16_f64, 1., -1e16];
+    assert_eq!(sum(&values), 1.);
+    assert_eq!(sum::<f64>(&[]), 0.);
+    assert_eq!(dot(&values, &[1.; 3]), Ok(1.));
+    assert_eq!(
+        dot(&values, &[1.]),
+        Err(LengthMismatch {
+            expected: 3,
+            actual: 1
+        })
+    );
+    assert_eq!(norm(&[3_f32, 4.]), 5.);
+    assert_eq!(norm(&[f64::MAX]), f64::MAX);
+    assert_eq!(norm::<f64>(&[]), 0.);
+
+    let mut total = Accumulator::with_algorithm(WideNeumaier);
+    for value in [f32::MAX, f32::MAX, -f32::MAX] {
+        total.add(value);
+    }
+    assert_eq!(total.total(), f32::MAX);
+}
+
+#[cfg(feature = "complex")]
+#[test]
+fn complex_dot_conjugates_the_left_argument() {
+    use broomstick::{
+        Complex64,
+        sum::{dot, norm, sum},
+    };
+
+    let z = Complex64::new(3., 4.);
+    assert_eq!(dot(&[z], &[Complex64::ONE]), Ok(z.conj()));
+    assert_eq!(norm(&[z]), 5.);
+    assert_eq!(sum(&[z, -z]), Complex64::ZERO);
+}
+
+#[cfg(feature = "differentiation")]
+#[test]
+fn differentiate_a_curve() {
+    let slope = broomstick::differentiation::central(|x| x * x, 3.0, 0.5).unwrap();
+    assert_eq!(slope, 6.0);
+}

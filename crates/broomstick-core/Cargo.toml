@@ -1,0 +1,11 @@
+[package]
+repository.workspace = true
+name = "broomstick-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Scalar traits, identities and extended-range floating-point arithmetic"
+
+[dependencies]
+thiserror.workspace = true

@@ -1,0 +1,162 @@
+//! Run with cargo bench --features full --bench numerics [-- filter].
+
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
+use broomstick::interpolation::{Axis, Boundary, Cursor, Curve, Interpolation};
+use broomstick::sum::{Neumaier, SumAlgorithm};
+use broomstick::{Complex64, Interval, interval, roots, simd};
+
+const LEN: usize = 4096;
+const SAMPLES: usize = 9;
+const MIN_TIME: Duration = Duration::from_millis(10);
+
+fn measure<T>(name: &str, count: usize, mut operation: impl FnMut() -> T) {
+    if !std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .all(|a| name.contains(&a))
+    {
+        return;
+    }
+
+    let mut time = |iterations| {
+        let start = Instant::now();
+
+        for _ in 0..iterations {
+            black_box(operation());
+        }
+
+        start.elapsed()
+    };
+
+    // Warm up and calibrate separately so fast scalar operations and whole
+    // slice kernels get comparable sampling time.
+    let mut iterations = 1usize;
+
+    while time(iterations) < MIN_TIME {
+        iterations *= 2;
+    }
+
+    let mut samples = std::array::from_fn::<_, SAMPLES, _>(|_| time(iterations));
+    samples.sort_unstable();
+
+    let ns = samples[SAMPLES / 2].as_secs_f64() * 1e9 / iterations as f64;
+    println!("{name:<32} {ns:>12.2} {:>12.3}", ns / count as f64);
+}
+
+fn complex() {
+    let a = Complex64::new(0.25, -1.5);
+    let b = Complex64::new(3.75, 0.125);
+
+    measure("complex/multiply", 1, || black_box(a) * black_box(b));
+    measure("complex/divide", 1, || black_box(a) / black_box(b));
+    measure("complex/sin_cos", 1, || black_box(a).sin_cos());
+    measure("complex/powc", 1, || black_box(a).powc(black_box(b)));
+}
+
+fn slices() {
+    let input: Vec<f64> = (0..LEN).map(|i| (i as f64 * 0.01).sin()).collect();
+    let single: Vec<f32> = input.iter().map(|&x| x as f32).collect();
+    let mut out = vec![0.; LEN];
+    let mut out32 = vec![0.; LEN];
+
+    measure("sum/neumaier", LEN, || {
+        Neumaier::sum(black_box(&input).iter().copied())
+    });
+    measure("sum/simd_blocked", LEN, || {
+        simd::sum_blocked_neumaier(black_box(&input))
+    });
+    measure("simd/min_max_f32", LEN, || {
+        simd::min_max(black_box(&single))
+    });
+    measure("simd/min_max_f64", LEN, || simd::min_max(black_box(&input)));
+
+    measure("simd/affine_f32", LEN, || {
+        simd::affine_into(black_box(&single), black_box(&mut out32), 1.8, 32.).unwrap();
+    });
+    measure("simd/affine_f64", LEN, || {
+        simd::affine_into(black_box(&input), black_box(&mut out), 1.8, 32.).unwrap();
+    });
+}
+
+fn interpolation() {
+    let knots: Vec<_> = (0..LEN).map(|i| i as f64).collect();
+    let samples = knots.iter().map(|x| (x / 20.).sin()).collect();
+    let axis = Axis::new(knots, Boundary::Reject);
+    let curve = Curve::new(axis, samples, Interpolation::MonotoneCubic).unwrap();
+
+    // Sixteen queries per segment, in the same order for each run.
+    let positions: Vec<_> = (0..LEN).map(|i| 1000. + i as f64 / 16.).collect();
+
+    measure("curve/value", LEN, || {
+        for &x in black_box(&positions) {
+            black_box(curve.sample(x).unwrap());
+        }
+    });
+
+    measure("curve/value_cached", LEN, || {
+        let mut cursor = Cursor::default();
+
+        for &x in black_box(&positions) {
+            black_box(curve.sample_with_cursor(x, &mut cursor).unwrap());
+        }
+    });
+
+    measure("curve/uncached", LEN, || {
+        for &x in black_box(&positions) {
+            black_box(curve.sample_with_slope(x).unwrap());
+        }
+    });
+
+    measure("curve/cached", LEN, || {
+        let mut cursor = Cursor::default();
+
+        for &x in black_box(&positions) {
+            black_box(curve.sample_with_slope_and_cursor(x, &mut cursor).unwrap());
+        }
+    });
+}
+
+fn intervals() {
+    let a = Interval::<f64>::from_bounds(-1.25, 2.5).unwrap();
+    let b = Interval::<f64>::from_bounds(0.5, 1.5).unwrap();
+
+    measure("interval/multiply", 1, || black_box(a) * black_box(b));
+
+    let lhs = vec![a; LEN];
+    let rhs = vec![b; LEN];
+    let mut out = vec![Interval::empty(); LEN];
+
+    measure("interval/mul_into", LEN, || {
+        interval::mul_into(black_box(&lhs), black_box(&rhs), black_box(&mut out)).unwrap();
+    });
+}
+
+fn searches() {
+    let f = |x: f64| x * x - 2.;
+
+    measure("roots/brent", 1, || {
+        roots::brent(black_box(1.), 2., f).unwrap()
+    });
+    measure("roots/bisect", 1, || {
+        roots::bisect(black_box(1.), 2., f).unwrap()
+    });
+    measure("roots/newton", 1, || {
+        roots::newton(black_box(1.), 2., 1.5, |x| (f(x), 2. * x)).unwrap()
+    });
+}
+
+fn main() {
+    println!(
+        "{}-{} | {SAMPLES} samples | {LEN} items per batch",
+        std::env::consts::ARCH,
+        std::env::consts::OS
+    );
+    println!("{:<32} {:>12} {:>12}", "Benchmark", "ns/call", "ns/item");
+    complex();
+    slices();
+    interpolation();
+    intervals();
+    searches();
+}

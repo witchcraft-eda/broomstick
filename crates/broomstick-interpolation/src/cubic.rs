@@ -1,0 +1,194 @@
+use super::{Error, lerp, secant};
+
+fn interior(a: f64, b: f64, h: f64, k: f64) -> f64 {
+    if a == 0. || b == 0. || a.is_sign_negative() != b.is_sign_negative() {
+        return 0.;
+    }
+
+    // Normalize by the smaller secant to avoid overflowing its reciprocal.
+    let w = (1. + k / (h + k)) / 3.;
+
+    if a.abs() <= b.abs() {
+        a / (w + (1. - w) * (a / b))
+    } else {
+        b / ((1. - w) + w * (b / a))
+    }
+}
+
+fn endpoint(a: f64, b: f64, h: f64, k: f64) -> f64 {
+    if a == 0. {
+        return 0.;
+    }
+
+    let w = h / (h + k);
+    let m = if a.signum() == b.signum() {
+        a + w * (a - b)
+    } else {
+        a + (w * a - w * b)
+    };
+
+    if m.signum() != a.signum() {
+        0.
+    } else if a.signum() != b.signum() && m.abs() > 3. * a.abs() {
+        3. * a
+    } else {
+        m
+    }
+}
+
+/// First derivatives of a shape-preserving cubic on a strictly increasing grid.
+/// An empty trace has no slopes and a singleton has slope zero.
+///
+/// # Errors
+///
+/// Rejects unequal lengths, nonfinite samples, invalid knots and unrepresentable slopes.
+#[doc(alias = "PCHIP")]
+pub fn pchip_slopes(x: &[f64], y: &[f64]) -> Result<Vec<f64>, Error> {
+    super::validate_values(x.len(), y.len(), |i| y[i])?;
+
+    if x.len() < 2 {
+        if x.first().is_some_and(|v| !v.is_finite()) {
+            return Err(Error::NonFiniteKnot { axis: 0, index: 0 });
+        }
+
+        return Ok(vec![0.; x.len()]);
+    }
+
+    super::validate_knots(0, x.len(), |i| x[i])?;
+
+    slopes(x.len(), |i| x[i], |i| y[i], false)
+}
+
+pub(super) fn slopes(
+    n: usize,
+    x: impl Fn(usize) -> f64,
+    y: impl Fn(usize) -> f64,
+    periodic: bool,
+) -> Result<Vec<f64>, Error> {
+    let h = |i| x(i + 1) - x(i);
+    let d = |i| secant(y(i), y(i + 1), h(i));
+    let mut tangents = vec![d(0); n];
+
+    if n > 2 {
+        for (i, t) in tangents.iter_mut().enumerate().take(n - 1).skip(1) {
+            *t = interior(d(i - 1), d(i), h(i - 1), h(i));
+        }
+
+        let j = n - 2;
+
+        if periodic {
+            tangents[0] = interior(d(j), d(0), h(j), h(0));
+            tangents[n - 1] = tangents[0];
+        } else {
+            tangents[0] = endpoint(d(0), d(1), h(0), h(1));
+            tangents[n - 1] = endpoint(d(j), d(j - 1), h(j), h(j - 1));
+        }
+    }
+
+    if tangents.iter().any(|m| !m.is_finite()) {
+        return Err(Error::NonFinite);
+    }
+
+    Ok(tangents)
+}
+
+/// Evaluate a cubic and derivative at relative position t in a segment of width h.
+#[must_use]
+pub fn hermite(t: f64, h: f64, a: f64, b: f64, m: f64, k: f64) -> (f64, f64) {
+    evaluate_hermite::<true>(t, h, a, b, m, k)
+}
+
+#[inline]
+pub(super) fn evaluate_hermite<const SLOPE: bool>(
+    t: f64,
+    h: f64,
+    a: f64,
+    b: f64,
+    m: f64,
+    k: f64,
+) -> (f64, f64) {
+    if t == 0. {
+        return (a, m);
+    }
+    if t == 1. {
+        return (b, k);
+    }
+
+    // Preserve straight segments (including plateaus) without cancellation
+    // between the cubic basis functions.
+    if m == k && m == secant(a, b, h) && m * h == b - a {
+        return (lerp(a, b, t), m);
+    }
+
+    let r = 1. - t;
+    let s = t * t * (3. - 2. * t);
+    let value = (h * t * r).mul_add(r * m - t * k, lerp(a, b, s));
+
+    if !SLOPE {
+        return (value, 0.);
+    }
+
+    let delta = secant(a, b, h);
+    let derivative = |d: f64, left: f64, right: f64| {
+        6. * t * r * d + r * (1. - 3. * t) * left + t * (3. * t - 2.) * right
+    };
+
+    let slope = derivative(delta, m, k);
+
+    // Individual terms can exceed MAX before cancellation.
+    let slope = if slope.is_finite() {
+        slope
+    } else {
+        4. * derivative(delta * 0.25, m * 0.25, k * 0.25)
+    };
+
+    (value, slope)
+}
+
+/// Clamp endpoint slopes `(m0, m1)` on `[0, dt]` using the Fritsch-Carlson (1980)
+/// monotonicity circle (`alpha >= 0, beta >= 0, alpha^2 + beta^2 <= 9`) so the
+/// Hermite cubic interpolant is guaranteed monotone with no overshoot or phantom roots.
+#[inline]
+#[must_use]
+pub fn clamp_hermite_slopes(dt: f64, y0: f64, y1: f64, m0: f64, m1: f64) -> (f64, f64) {
+    if dt <= 0.0 || !dt.is_finite() {
+        return (0.0, 0.0);
+    }
+
+    let delta = secant(y0, y1, dt);
+
+    if delta == 0.0 || !delta.is_finite() {
+        return (0.0, 0.0);
+    }
+
+    // Work in slope units. Dividing a large supplied slope by a tiny
+    // secant can overflow before the monotonicity constraint is applied.
+    let compatible = |m: f64| {
+        if !m.is_finite() {
+            delta
+        } else if m.is_sign_negative() == delta.is_sign_negative() {
+            m
+        } else {
+            0.
+        }
+    };
+
+    let (a, b) = (compatible(m0), compatible(m1));
+    let scale = a.abs().max(b.abs());
+
+    if scale == 0. {
+        return (0., 0.);
+    }
+
+    let (u, v) = (a / scale, b / scale);
+    let radius = u.hypot(v);
+
+    if scale / delta.abs() <= 3. / radius {
+        (a, b)
+    } else {
+        (
+            delta.abs() * (3. * u / radius),
+            delta.abs() * (3. * v / radius),
+        )
+    }
+}

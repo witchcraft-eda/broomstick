@@ -1,0 +1,16 @@
+[package]
+repository.workspace = true
+name = "broomstick-interval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Outward-rounded scalar intervals and exact endpoints"
+
+[dependencies]
+broomstick-views.workspace = true
+num-traits.workspace = true
+num-bigint = { version = "0.4", default-features = false }
+num-rational = { version = "0.4", default-features = false, features = ["num-bigint"] }
+num-integer = "0.1"
+thiserror.workspace = true

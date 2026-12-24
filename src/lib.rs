@@ -1,0 +1,82 @@
+#![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+#[cfg(feature = "core")]
+#[doc = include_str!("../docs/core.md")]
+pub mod core {
+    #[doc(inline)]
+    pub use broomstick_core::*;
+}
+
+#[cfg(feature = "complex")]
+#[doc = include_str!("../docs/complex.md")]
+pub mod complex {
+    #[doc(inline)]
+    pub use broomstick_complex::*;
+}
+
+#[cfg(feature = "interpolation")]
+#[doc = include_str!("../docs/interpolation.md")]
+pub mod interpolation {
+    #[doc(inline)]
+    pub use broomstick_interpolation::*;
+}
+
+#[cfg(feature = "interval")]
+#[doc = include_str!("../docs/interval.md")]
+pub mod interval {
+    #[doc(inline)]
+    pub use broomstick_interval::*;
+}
+
+#[cfg(feature = "quadrature")]
+#[doc = include_str!("../docs/quadrature.md")]
+pub mod quadrature {
+    #[doc(inline)]
+    pub use broomstick_quadrature::*;
+}
+
+#[cfg(feature = "roots")]
+#[doc = include_str!("../docs/roots.md")]
+pub mod roots {
+    #[doc(inline)]
+    pub use broomstick_roots::*;
+}
+
+#[cfg(feature = "simd")]
+#[doc = include_str!("../docs/simd.md")]
+pub mod simd {
+    #[doc(inline)]
+    pub use broomstick_simd::*;
+}
+
+#[cfg(feature = "sum")]
+#[doc = include_str!("../docs/sum.md")]
+pub mod sum {
+    #[doc(inline)]
+    pub use broomstick_sum::*;
+}
+
+#[cfg(feature = "views")]
+#[doc = include_str!("../docs/views.md")]
+pub mod views {
+    #[doc(inline)]
+    pub use broomstick_views::*;
+}
+
+#[cfg(feature = "core")]
+pub use self::core::*;
+
+#[cfg(feature = "complex")]
+pub use complex::{Complex, Complex32, Complex64};
+
+#[cfg(feature = "interval")]
+pub use interval::Interval;
+
+#[cfg(feature = "differentiation")]
+#[doc = include_str!("../docs/differentiation.md")]
+pub mod differentiation {
+    #[doc(inline)]
+    pub use broomstick_differentiation::*;
+}

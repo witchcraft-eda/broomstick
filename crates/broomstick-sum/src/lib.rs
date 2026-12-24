@@ -1,0 +1,72 @@
+#![deny(missing_docs)]
+#![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
+
+//! ## Choosing a reduction
+//!
+//! [`sum`], [`dot`] and [`norm`] use compensated accumulation and allocate no buffers.
+//! Use [`Accumulator`] to keep the correction across updates and [`SumExt`] for iterators.
+//!
+//! | Policy | When to use it |
+//! | --- | --- |
+//! | [`Neumaier`] | General use, especially cancellation between large terms. |
+//! | [`WideNeumaier`] | Accumulate `f32` inputs in `f64`, then round once. |
+//! | [`BlockedNeumaier`] | Four independent lanes when a different addition order is acceptable. |
+//! | [`Kahan`] | Match a Kahan recurrence. It can lose small terms when the next term dominates. |
+//! | [`Naive`] | Match ordinary left-to-right addition. |
+//!
+//! When products may overflow before cancellation, use [`ProductAccumulator`] or
+//! [`hermitian_sum`] with [`Accuracy::Extended`].
+
+mod accumulable;
+mod accumulator;
+mod algorithm;
+mod dot;
+mod iterator;
+mod normalize;
+mod product;
+mod reduction;
+mod scaled;
+mod stats;
+
+pub use accumulable::Accumulable;
+pub use accumulator::Accumulator;
+pub use algorithm::{BlockedNeumaier, Kahan, Naive, Neumaier, SumAlgorithm, WideNeumaier};
+pub use dot::{DotWithNorms, ScaledDot, adaptive_dot, scaled_dot_with_norms};
+pub use iterator::SumExt;
+pub use normalize::{NormalizeError, normalization_factors, normalize};
+pub use product::{ProductAccumulator, ProductElement};
+pub use reduction::{Accuracy, dot, hermitian_sum, norm, norm2, sum};
+pub use scaled::{ScaledSum, scaled_mean, sum_products};
+pub use stats::{rms, scaled_norm, sum_mapped};
+
+/// Two inputs that must have the same number of elements differ in length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("expected {expected} elements, got {actual}")]
+pub struct LengthMismatch {
+    /// Length of the first input.
+    pub expected: usize,
+    /// Length of the second input or destination.
+    pub actual: usize,
+}
+
+impl LengthMismatch {
+    /// Check the lengths before reading inputs or modifying a destination.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LengthMismatch`] with both lengths when they differ.
+    #[inline]
+    pub fn check(expected: usize, actual: usize) -> Result<(), Self> {
+        if expected == actual {
+            Ok(())
+        } else {
+            Err(Self { expected, actual })
+        }
+    }
+}
+
+/// SIMD implementations can feed independent lanes and combine them in order.
+pub mod lanes {
+    pub use crate::algorithm::BlockedCompensated;
+}

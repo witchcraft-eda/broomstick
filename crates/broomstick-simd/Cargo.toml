@@ -1,0 +1,12 @@
+[package]
+repository.workspace = true
+name = "broomstick-simd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Bulk floating-point transforms, scans and compensated reductions"
+
+[dependencies]
+broomstick-core.workspace = true
+broomstick-sum.workspace = true

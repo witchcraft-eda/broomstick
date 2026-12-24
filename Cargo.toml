@@ -1,0 +1,90 @@
+[workspace]
+members = [".", "crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/witchcraft-eda/broomstick"
+
+[workspace.dependencies]
+broomstick-differentiation = { path = "crates/broomstick-differentiation", version = "0.1.0" }
+broomstick-core = { path = "crates/broomstick-core", version = "0.1.0" }
+broomstick-sum = { path = "crates/broomstick-sum", version = "0.1.0" }
+broomstick-complex = { path = "crates/broomstick-complex", version = "0.1.0" }
+broomstick-views = { path = "crates/broomstick-views", version = "0.1.0" }
+broomstick-interpolation = { path = "crates/broomstick-interpolation", version = "0.1.0" }
+broomstick-interval = { path = "crates/broomstick-interval", version = "0.1.0" }
+broomstick-quadrature = { path = "crates/broomstick-quadrature", version = "0.1.0" }
+broomstick-roots = { path = "crates/broomstick-roots", version = "0.1.0" }
+broomstick-simd = { path = "crates/broomstick-simd", version = "0.1.0" }
+num-traits = "0.2"
+serde = "1"
+serde_json = "1"
+thiserror = "2"
+
+[package]
+repository.workspace = true
+name = "broomstick"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Numerical computing primitives"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["core"]
+core = ["dep:broomstick-core"]
+sum = ["dep:broomstick-sum", "core"]
+complex = ["dep:broomstick-complex", "sum"]
+views = ["dep:broomstick-views"]
+interpolation = ["dep:broomstick-interpolation"]
+interval = ["dep:broomstick-interval", "views"]
+quadrature = ["dep:broomstick-quadrature", "interpolation", "sum"]
+roots = ["dep:broomstick-roots", "core"]
+simd = ["dep:broomstick-simd", "sum"]
+differentiation = ["dep:broomstick-differentiation", "core"]
+full = ["core", "differentiation", "sum", "complex", "views", "interpolation", "interval", "quadrature", "roots", "simd"]
+serde = ["broomstick-complex?/serde", "broomstick-interpolation?/serde"]
+
+[dependencies]
+broomstick-differentiation = { workspace = true, optional = true }
+broomstick-core = { workspace = true, optional = true }
+broomstick-sum = { workspace = true, optional = true }
+broomstick-complex = { workspace = true, optional = true }
+broomstick-views = { workspace = true, optional = true }
+broomstick-interpolation = { workspace = true, optional = true }
+broomstick-interval = { workspace = true, optional = true }
+broomstick-quadrature = { workspace = true, optional = true }
+broomstick-roots = { workspace = true, optional = true }
+broomstick-simd = { workspace = true, optional = true }
+
+[[bench]]
+name = "numerics"
+harness = false
+required-features = ["full"]
+
+[[example]]
+name = "engine_torque"
+required-features = ["interpolation"]
+
+[[example]]
+name = "equilibrium"
+required-features = ["roots"]
+
+[[example]]
+name = "energy"
+required-features = ["quadrature"]
+
+[[example]]
+name = "tolerances"
+required-features = ["interval"]
+
+[[example]]
+name = "frequency_response"
+required-features = ["complex"]

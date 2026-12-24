@@ -1,0 +1,261 @@
+//! Private arithmetic scope. No user callbacks run with directed rounding.
+
+use super::{EnclosureScalar, kernel as k};
+use k::Endpoint;
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+/// Possession of this private token guarantees upward rounding with gradual
+/// underflow. Its lifetime contains a complete library-controlled kernel.
+pub(super) struct Batch {
+    #[cfg(target_arch = "aarch64")]
+    saved: u64,
+    // The rounding state belongs to this thread; neither the token nor a
+    // reference to it may cross a thread boundary. This marker allocates nothing.
+    thread: std::marker::PhantomData<*mut ()>,
+}
+
+impl Batch {
+    #[inline]
+    pub(super) fn new() -> Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            let saved = arch::control();
+            arch::set_control(arch::UPWARD);
+
+            Self {
+                saved,
+                thread: std::marker::PhantomData,
+            }
+        }
+
+        #[cfg(not(target_arch = "aarch64"))]
+        Self {
+            thread: std::marker::PhantomData,
+        }
+    }
+
+    #[inline]
+    pub(super) fn calculate<F: EnclosureScalar>(
+        &self,
+        a: (Endpoint<F>, Endpoint<F>),
+        b: (Endpoint<F>, Endpoint<F>),
+        op: Operation,
+    ) -> (Endpoint<F>, Endpoint<F>) {
+        #[cfg(target_arch = "aarch64")]
+        if [a.0, a.1, b.0, b.1].into_iter().all(k::is_finite) {
+            let bits = self.direct::<F>(
+                [a.0.to_bits(), a.1.to_bits()],
+                [b.0.to_bits(), b.1.to_bits()],
+                op,
+            );
+
+            return (
+                Endpoint::from_bits(bits[0] ^ F::SIGN_BITS),
+                Endpoint::from_bits(bits[1]),
+            );
+        }
+
+        // Rays, overflowed intermediates, and unsupported architectures use the
+        // same integer semantics as scalar operators. This performs no FP math.
+        match op {
+            Operation::Add => (k::add(a.0, b.0, false), k::add(a.1, b.1, true)),
+            Operation::Sub => (
+                k::add(a.0, k::negate(b.1), false),
+                k::add(a.1, k::negate(b.0), true),
+            ),
+            Operation::Mul => super::corners(a, b, k::multiply),
+            Operation::Div => super::corners(a, b, k::divide),
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[inline(always)]
+    fn direct<F: EnclosureScalar>(&self, a: [u64; 2], b: [u64; 2], op: Operation) -> [u64; 2] {
+        // SAFETY: a private Batch token holds the mode throughout this call.
+        // Encodings are binary32 or binary64, sealed by EnclosureScalar.
+        unsafe {
+            if F::FRACTION == 23 {
+                arch::single(a.map(|v| v as u32), b.map(|v| v as u32), op).map(u64::from)
+            } else {
+                arch::double(a, b, op)
+            }
+        }
+    }
+}
+
+impl Drop for Batch {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(target_arch = "aarch64")]
+        arch::set_control(self.saved);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod arch {
+    use std::arch::{aarch64::*, asm};
+
+    use super::Operation;
+
+    pub(super) const UPWARD: u64 = 1 << 22;
+
+    pub(super) fn control() -> u64 {
+        let value;
+
+        // Control access is volatile and acts as a compiler memory barrier.
+        unsafe {
+            asm!("mrs {v}, fpcr", v = out(reg) value, options(nostack, preserves_flags));
+        }
+
+        value
+    }
+
+    pub(super) fn set_control(value: u64) {
+        // UPWARD masks traps and disables input/output flush controls.
+        unsafe {
+            asm!("msr fpcr, {v}", v = in(reg) value, options(nostack, preserves_flags));
+        }
+    }
+
+    // Every math block returns opaque INTEGER registers. LLVM never sees a
+    // floating result-to-bits cast that it could turn back into FP comparisons
+    // outside the scope (especially under FTZ and link-time optimization).
+    macro_rules! arithmetic {
+        (
+            $name:ident,
+            $u:ty,
+            $load:ident,
+            $to:ident,
+            $sign:expr,
+            $add:literal,
+            $mul:literal,
+            $div:literal,
+            $max:literal,
+            $lo:literal,
+            $hi:literal
+        ) => {
+            #[inline(always)]
+            pub(super) unsafe fn $name(
+                a: [$u; 2],
+                b: [$u; 2],
+                op: Operation,
+            ) -> [$u; 2] {
+                // SAFETY: every load reads two initialized integer lanes;
+                // reinterpretation performs no rounded FP arithmetic.
+                unsafe {
+                    let load = |bits: [$u; 2]| $to($load(bits.as_ptr()));
+                    let x = load([a[0] ^ $sign, a[1]]);
+                    let y = load(match op {
+                        Operation::Sub => [b[1], b[0] ^ $sign],
+                        _ => [b[0] ^ $sign, b[1]],
+                    });
+
+                    let lo: $u;
+                    let hi: $u;
+
+                    match op {
+                        Operation::Add | Operation::Sub => asm!(
+                            $add,
+                            $lo,
+                            $hi,
+                            x = inout(vreg) x => _,
+                            y = in(vreg) y,
+                            lo = out(reg) lo,
+                            hi = out(reg) hi,
+                            options(nomem, nostack, preserves_flags)
+                        ),
+                        Operation::Mul | Operation::Div => {
+                            let x0 = load([a[0] ^ $sign, a[0]]);
+                            let x1 = load([a[1] ^ $sign, a[1]]);
+                            let y0 = load([b[0], b[0]]);
+                            let y1 = load([b[1], b[1]]);
+
+                            macro_rules! corners {
+                                ($op:literal) => {
+                                    asm!(
+                                        concat!($op, " {q:v}, {x:v}, {y1:v}"),
+                                        concat!($op, " {r:v}, {x1:v}, {y0:v}"),
+                                        concat!($op, " {s:v}, {x1:v}, {y1:v}"),
+                                        concat!($op, " {x:v}, {x:v}, {y0:v}"),
+                                        concat!($max, " {x:v}, {x:v}, {q:v}"),
+                                        concat!($max, " {r:v}, {r:v}, {s:v}"),
+                                        concat!($max, " {x:v}, {x:v}, {r:v}"),
+                                        $lo,
+                                        $hi,
+                                        x = inout(vreg) x0 => _,
+                                        x1 = in(vreg) x1,
+                                        y0 = in(vreg) y0,
+                                        y1 = in(vreg) y1,
+                                        q = out(vreg) _,
+                                        r = out(vreg) _,
+                                        s = out(vreg) _,
+                                        lo = out(reg) lo,
+                                        hi = out(reg) hi,
+                                        options(nomem, nostack, preserves_flags)
+                                    )
+                                };
+                            }
+
+                            match op {
+                                Operation::Mul => corners!($mul),
+                                _ => corners!($div),
+                            }
+                        }
+                    }
+
+                    [lo, hi]
+                }
+            }
+        };
+    }
+
+    arithmetic!(
+        single,
+        u32,
+        vld1_u32,
+        vreinterpret_f32_u32,
+        1 << 31,
+        "fadd.2s {x:v}, {x:v}, {y:v}",
+        "fmul.2s",
+        "fdiv.2s",
+        "fmax.2s",
+        "umov {lo:w}, {x:v}.s[0]",
+        "umov {hi:w}, {x:v}.s[1]"
+    );
+
+    arithmetic!(
+        double,
+        u64,
+        vld1q_u64,
+        vreinterpretq_f64_u64,
+        1 << 63,
+        "fadd.2d {x:v}, {x:v}, {y:v}",
+        "fmul.2d",
+        "fdiv.2d",
+        "fmax.2d",
+        "umov {lo}, {x:v}.d[0]",
+        "umov {hi}, {x:v}.d[1]"
+    );
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod tests {
+    #[test]
+    fn control_is_restored_on_unwind() {
+        let saved = super::arch::control();
+        let result = std::panic::catch_unwind(|| {
+            let _batch = super::Batch::new();
+            panic!("unwind scope");
+        });
+
+        assert!(result.is_err());
+        assert_eq!(super::arch::control(), saved);
+    }
+}

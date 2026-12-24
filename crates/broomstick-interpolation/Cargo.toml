@@ -1,0 +1,18 @@
+[package]
+repository.workspace = true
+name = "broomstick-interpolation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shape-preserving interpolation and rectilinear grids"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"], optional = true }
+thiserror.workspace = true

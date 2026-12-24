@@ -1,0 +1,14 @@
+[package]
+repository.workspace = true
+name = "broomstick-quadrature"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Compensated quadrature of sampled and interpolated functions"
+
+[dependencies]
+broomstick-core.workspace = true
+broomstick-sum.workspace = true
+broomstick-interpolation.workspace = true
+thiserror.workspace = true

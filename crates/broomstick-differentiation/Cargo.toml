@@ -1,0 +1,12 @@
+[package]
+name = "broomstick-differentiation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Checked finite differences, sampled derivatives and Jacobians"
+
+[dependencies]
+broomstick-core.workspace = true
+thiserror.workspace = true

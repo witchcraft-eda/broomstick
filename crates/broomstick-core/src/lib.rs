@@ -1,0 +1,53 @@
+#![deny(missing_docs)]
+#![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
+
+//! ## Choosing a trait bound
+//!
+//! - [`Scalar`] covers sums and products, including subtraction and negation.
+//! - [`Field`] adds division. [`Real`] adds ordering to a field.
+//! - [`Arithmetic`] adds magnitude, conjugation, components and scaling for real or complex data.
+//! - [`Elementary`] adds functions such as sine, logarithm and square root.
+//! - [`Float`] combines real ordering and elementary functions with binary floating-point
+//!   constants, classification and conversion through `f64`.
+
+pub mod checked;
+pub mod compensated;
+mod field;
+mod identity;
+pub mod scaled;
+
+pub use compensated::DoubleDouble;
+pub use field::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, Real, Scalar};
+pub use identity::{One, Zero};
+pub use scaled::Scaled;
+
+/// A linear coordinate stored in a canonical real representation.
+///
+/// Both conversions must preserve the stored value without rounding. For
+/// multiplication and division the representation of the output must be
+/// the product or quotient of the input representations. Implementations
+/// may use those scalar operations directly, bypassing overloaded operators.
+/// Affine points and nonlinear representations do not satisfy these laws.
+pub trait Coordinate: Copy {
+    /// Real precision used by the coordinate.
+    type Repr: Float;
+
+    /// Extract the canonical scalar.
+    fn into_scalar(self) -> Self::Repr;
+
+    /// Reconstruct the coordinate from its canonical scalar.
+    fn from_scalar(value: Self::Repr) -> Self;
+}
+
+impl<T: Float> Coordinate for T {
+    type Repr = T;
+
+    fn into_scalar(self) -> T {
+        self
+    }
+
+    fn from_scalar(value: T) -> Self {
+        value
+    }
+}

@@ -546,30 +546,39 @@ fn logarithms_and_exponentials_avoid_cancellation_across_curved_loci() {
         ((x.to_bits() & ((1_u64 << 52) - 1)) | (1_u64 << 52)) as i128
     }
 
-    // Just inside the unit circle near 45 deg: a^2 < 0.5 falls outside Sterbenz [0.5, 2.0].
+    fn reference_log_radius(x: f64, y: f64) -> f64 {
+        // Compute δ = x² + y² - 1 in integer arithmetic before rounding.
+        let mx = half_mantissa(x);
+        let my = half_mantissa(y);
+        let delta = ((mx * mx + my * my - (1_i128 << 106)) as f64) * 2.0_f64.powi(-106);
+
+        assert!(delta.abs() <= f64::EPSILON);
+
+        // ln(1 + δ) / 2 = δ/2 - δ²/4 + O(δ³). The quadratic term changes
+        // the rounded result near 45°, while the cubic term is below 1e-47.
+        let half = 0.5 * delta;
+        (-half).mul_add(half, half)
+    }
+
+    // Just inside the unit circle near 45°, a² falls below the Sterbenz interval.
     let a = std::f64::consts::FRAC_1_SQRT_2.next_down();
 
     assert!(a * a < 0.5);
 
-    let ma = half_mantissa(a);
-    let exact_ln_re = 0.5 * ((2 * ma * ma - (1_i128 << 106)) as f64) * 2.0_f64.powi(-106);
+    let expected_re = reference_log_radius(a, a);
     let got_ln = C::new(a, a).ln();
 
     assert!(
-        got_ln.re.to_bits().abs_diff(exact_ln_re.to_bits()) <= 1,
-        "ln(|z|) near 45 deg: got {}, expected {}",
-        got_ln.re,
-        exact_ln_re
+        got_ln.re.to_bits().abs_diff(expected_re.to_bits()) <= 1,
+        "ln(|z|) near 45 deg: got {}, expected {expected_re}",
+        got_ln.re
     );
 
     // Points on |1 + z| ~ 1 with |y| > 0.5 on both sides of x = -0.5.
     for x in [-0.25_f64, -1.75_f64] {
         let u = (1.0 + x).abs(); // 0.75 in [0.5, 1.0)
         let y = (1.0 - u * u).sqrt(); // sqrt(7)/4 ~ 0.6614 > 0.5
-        let mu = half_mantissa(u);
-        let my = half_mantissa(y);
-        let delta = ((mu * mu + my * my - (1_i128 << 106)) as f64) * 2.0_f64.powi(-106);
-        let expected_re = 0.5 * delta;
+        let expected_re = reference_log_radius(u, y);
         let got = C::new(x, y).ln_1p();
 
         assert!(

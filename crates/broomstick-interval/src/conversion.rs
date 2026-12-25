@@ -34,6 +34,7 @@ use std::cmp::Ordering;
 
 use crate::{EnclosureError, EnclosureScalar, kernel as k};
 
+pub use crate::hardware::with_nearest;
 pub use k::Endpoint;
 
 /// Direction in which an inexact result is rounded.

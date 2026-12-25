@@ -24,6 +24,7 @@ use kernel as k;
 pub use batch::{
     BatchError, add_into, checked_div_into, dot, dot_view, gemm, mul_into, sub_into, sum,
 };
+pub use hardware::with_nearest;
 pub use kernel::EnclosureScalar;
 
 /// Errors in construction or arithmetic on closed intervals.

@@ -15,11 +15,13 @@ pub mod checked;
 pub mod compensated;
 mod field;
 mod identity;
+pub mod product;
 pub mod scaled;
 
 pub use compensated::DoubleDouble;
 pub use field::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, Real, Scalar};
 pub use identity::{One, Zero};
+pub use product::ProductBounds;
 pub use scaled::Scaled;
 
 /// A linear coordinate stored in a canonical real representation.

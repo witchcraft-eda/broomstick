@@ -1,4 +1,6 @@
-use broomstick_core::{Arithmetic, Elementary, Float, Magnitude, One, Scaled, Zero};
+use broomstick_core::{
+    Arithmetic, Elementary, Float, Magnitude, One, ProductBounds, Scaled, Zero,
+};
 
 use crate::{LengthMismatch, ProductAccumulator, ProductElement};
 
@@ -89,12 +91,6 @@ impl<T: ProductElement> ScaledDot<T> {
     }
 }
 
-#[inline]
-fn in_range<R: Float>(v: R, lower: R, upper: R) -> bool {
-    let magnitude = v.abs();
-    (v == R::ZERO) | ((magnitude >= lower) & (magnitude <= upper))
-}
-
 #[cold]
 fn inf_norm<T: ProductElement>(values: &[T]) -> T::Real {
     let mut max = T::Real::ZERO;
@@ -120,13 +116,11 @@ fn direct_dot<T: ProductElement, const NORMS: bool>(
     a: &[T],
     b: &[T],
 ) -> (Option<T>, T::Real, T::Real) {
-    let lower = T::Real::MIN_POSITIVE.sqrt();
-    // Reserve headroom for up to 2*n real products (accounting for complex FMA
-    // intermediates) plus squared-magnitude tracking without overflow.
-    let depth = (a.len().max(1) as f64) * 2.0;
-    let upper = (T::Real::MAX / T::Real::from_f64(depth)).sqrt() * T::Real::from_f64(0.5);
+    // Reserve headroom for all n complex products (4 real products each) plus
+    // squared-magnitude tracking without intermediate overflow or underflow.
+    let bounds = ProductBounds::for_dot(T::Real::ONE, a.len());
 
-    if lower > upper {
+    if bounds.lower() > bounds.upper() {
         let (sa, sb) = if NORMS {
             (inf_norm(a), inf_norm(b))
         } else {
@@ -145,17 +139,11 @@ fn direct_dot<T: ProductElement, const NORMS: bool>(
     let mut sum = T::ZERO;
 
     for (&x, &y) in a.iter().zip(b) {
-        let (ar, ai) = (x.real(), x.imag());
-        let (br, bi) = (y.real(), y.imag());
-
-        ok &= in_range(ar, lower, upper)
-            & in_range(ai, lower, upper)
-            & in_range(br, lower, upper)
-            & in_range(bi, lower, upper);
+        ok &= bounds.contains(x) & bounds.contains(y);
 
         if NORMS {
-            let (aar, aai) = (ar.abs(), ai.abs());
-            let (bbr, bbi) = (br.abs(), bi.abs());
+            let (aar, aai) = (x.real().abs(), x.imag().abs());
+            let (bbr, bbi) = (y.real().abs(), y.imag().abs());
 
             ca = ca.max(aar).max(aai);
             cb = cb.max(bbr).max(bbi);

@@ -1,7 +1,94 @@
-//! Private arithmetic scope. No user callbacks run with directed rounding.
+//! Hardware floating-point environment control for interval kernels and adapters.
+//!
+//! [`Batch`] is a private arithmetic scope holding directed upward rounding for
+//! library-controlled kernels; no user callbacks run with directed rounding.
+//! [`with_nearest`] temporarily restores Rust's default round-to-nearest-even
+//! environment with gradual underflow for string-based converters invoked from
+//! an enclosing non-default FP environment.
 
 use super::{EnclosureScalar, kernel as k};
 use k::Endpoint;
+
+/// Run `f(lower, upper)` under Rust's default floating-point control state
+/// (round-to-nearest-even with gradual underflow and masked exceptions),
+/// restoring the caller's control register on normal return and panic unwind.
+///
+/// The string slices are threaded through the entry barrier and the return
+/// value through the exit barrier so the compiler cannot hoist dependent
+/// parsing before the environment switch or sink it after restoration.
+pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T) -> T {
+    #[cfg(target_arch = "aarch64")]
+    {
+        struct Restore {
+            saved: u64,
+            active: bool,
+        }
+
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if self.active {
+                    arch::set_control(self.saved);
+                }
+            }
+        }
+
+        let saved: u64;
+        let mut lp = lower.as_ptr();
+        let mut ll = lower.len();
+        let mut up = upper.as_ptr();
+        let mut ul = upper.len();
+
+        // SAFETY: the assembly preserves all four pointer/length inputs while
+        // masking traps and setting RNE with gradual underflow. Opaque outputs
+        // establish compiler dependencies for dependent string parsing.
+        unsafe {
+            std::arch::asm!(
+                "mrs {saved}, fpcr",
+                "msr fpcr, xzr",
+                "/* {lp} {ll} {up} {ul} */",
+                saved = out(reg) saved,
+                lp = inout(reg) lp,
+                ll = inout(reg) ll,
+                up = inout(reg) up,
+                ul = inout(reg) ul,
+                options(nostack, preserves_flags)
+            );
+        }
+
+        let mut restore = Restore {
+            saved,
+            active: true,
+        };
+
+        // SAFETY: entry assembly left both valid UTF-8 slices unchanged.
+        let (lower, upper) = unsafe {
+            (
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(lp, ll)),
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(up, ul)),
+            )
+        };
+
+        let result = f(lower, upper);
+
+        // SAFETY: `result` is initialized before this opaque memory access.
+        // The scope restores exactly the control word captured at entry.
+        unsafe {
+            std::arch::asm!(
+                "msr fpcr, {saved}",
+                "/* {result} */",
+                saved = in(reg) saved,
+                result = in(reg) &result,
+                options(nostack, preserves_flags)
+            );
+        }
+
+        restore.active = false;
+        result
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    f(lower, upper)
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
@@ -245,8 +332,17 @@ mod arch {
     );
 }
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(test)]
 mod tests {
+    #[test]
+    fn with_nearest_forwards_inputs_and_result() {
+        let parsed: (f64, f64) = super::with_nearest("1.25", "2.5", |a, b| {
+            (a.parse().unwrap(), b.parse().unwrap())
+        });
+        assert_eq!(parsed, (1.25, 2.5));
+    }
+
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn control_is_restored_on_unwind() {
         let saved = super::arch::control();
@@ -257,5 +353,30 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(super::arch::control(), saved);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn nearest_scope_restores_an_enclosing_scope_on_success_and_unwind() {
+        let original = super::arch::control();
+        super::arch::set_control(super::arch::UPWARD);
+        let saved = super::arch::control();
+
+        let pair = super::with_nearest("1.25", "2.5", |a, b| {
+            assert_eq!((a, b), ("1.25", "2.5"));
+            assert_eq!(super::arch::control(), 0);
+            (a.len(), b.len())
+        });
+        assert_eq!(pair, (4, 3));
+        assert_eq!(super::arch::control(), saved);
+
+        let result = std::panic::catch_unwind(|| {
+            super::with_nearest("", "", |_, _| panic!("nearest unwind"));
+        });
+        assert!(result.is_err());
+        assert_eq!(super::arch::control(), saved);
+
+        super::arch::set_control(original);
+        assert_eq!(super::arch::control(), original);
     }
 }

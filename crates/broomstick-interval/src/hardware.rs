@@ -280,7 +280,8 @@ mod arch {
     pub(super) fn control() -> u64 {
         let value;
 
-        // Control access is volatile and acts as a compiler memory barrier.
+        // SAFETY: reading FPCR has no memory or architectural side effects and
+        // acts as a compiler barrier across the control-word read.
         unsafe {
             asm!("mrs {v}, fpcr", v = out(reg) value, options(nostack, preserves_flags));
         }
@@ -289,7 +290,8 @@ mod arch {
     }
 
     pub(super) fn set_control(value: u64) {
-        // UPWARD masks traps and disables input/output flush controls.
+        // SAFETY: updates only this thread's FPCR rounding/FTZ control bits
+        // (with traps masked when entering UPWARD or restoring the saved word).
         unsafe {
             asm!("msr fpcr, {v}", v = in(reg) value, options(nostack, preserves_flags));
         }

@@ -41,11 +41,13 @@ pub(crate) struct Exclusive<'a, T> {
     marker: PhantomData<&'a mut T>,
 }
 
-// SAFETY: Shared handles expose only shared element references; Exclusive handles
-// own disjoint reachable elements and mutate only through &mut self.
-// Send/Sync bounds mirror Rust slices `&'a [T]` and `&'a mut [T]`.
+// SAFETY: Shared handles expose only shared element references;
+// Send/Sync bounds mirror Rust's `&'a [T]`.
 unsafe impl<T: Sync> Send for Shared<'_, T> {}
 unsafe impl<T: Sync> Sync for Shared<'_, T> {}
+
+// SAFETY: Exclusive handles own disjoint reachable elements and mutate only
+// through `&mut self`; Send/Sync bounds mirror Rust's `&'a mut [T]`.
 unsafe impl<T: Send> Send for Exclusive<'_, T> {}
 unsafe impl<T: Sync> Sync for Exclusive<'_, T> {}
 

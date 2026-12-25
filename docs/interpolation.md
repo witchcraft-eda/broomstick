@@ -2,7 +2,7 @@ Linear, PCHIP, Modified Akima, C² cubic splines, Chebyshev barycentric curves, 
 
 Enable `interpolation`. A `Curve` validates samples once, supports root
 crossings, and accelerates monotone batches with `sample_many_into`;
-`ChebyshevCurve` offers $O(N)$ barycentric evaluation, analytic derivatives,
+`ChebyshevCurve` offers `O(N)` barycentric evaluation, analytic derivatives,
 and exact Clenshaw–Curtis integration; `BicubicGrid` provides smooth 2D
 interpolation with gradients.
 

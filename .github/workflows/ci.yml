@@ -41,10 +41,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
-      - run: MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test -p broomstick-views --lib --tests
-      - run: cargo miri test -p broomstick-core --lib --tests
-      - run: cargo miri test -p broomstick-core --no-default-features --lib
-      - run: cargo miri test -p broomstick-simd --lib
+      - run: MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test -p broomstick-views --all-features
+      - run: MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test -p broomstick-simd --lib
+      - run: MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-deterministic-floats" cargo miri test -p broomstick-core --lib --tests
+      - run: MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-deterministic-floats" cargo miri test -p broomstick-core --no-default-features --lib
+      - run: MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-deterministic-floats" cargo miri test -p broomstick-sum -p broomstick-complex -p broomstick-differentiation -p broomstick-roots --lib
 
   x86_64:
     runs-on: ubuntu-latest

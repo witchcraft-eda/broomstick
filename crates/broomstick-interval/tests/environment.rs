@@ -9,7 +9,7 @@ use broomstick_views::{MatrixView, MatrixViewMut};
 fn read_control() -> u64 {
     let value;
 
-    // Read the thread's architectural FP control register.
+    // SAFETY: reads this thread's architectural FP control register with no memory effects.
     unsafe {
         std::arch::asm!("mrs {value}, fpcr", value = out(reg) value, options(nostack, preserves_flags));
     }
@@ -19,7 +19,7 @@ fn read_control() -> u64 {
 
 #[cfg(target_arch = "aarch64")]
 fn write_control(value: u64) {
-    // Changes affect this thread only; Restore restores the original on unwind.
+    // SAFETY: updates only this thread's FPCR; `Restore` restores the original on unwind.
     unsafe {
         std::arch::asm!("msr fpcr, {value}", value = in(reg) value, options(nostack, preserves_flags));
     }
@@ -39,7 +39,7 @@ fn control_matches(actual: u64, expected: u64) -> bool {
 fn read_control() -> u64 {
     let mut value: u32 = 0;
 
-    // Read the thread's architectural MXCSR control register.
+    // SAFETY: reads this thread's architectural MXCSR into a local stack slot.
     unsafe {
         std::arch::asm!("stmxcsr [{ptr}]", ptr = in(reg) &mut value, options(nostack, preserves_flags));
     }
@@ -51,7 +51,7 @@ fn read_control() -> u64 {
 fn write_control(value: u64) {
     let word = value as u32;
 
-    // Changes affect this thread only; Restore restores the original on unwind.
+    // SAFETY: updates only this thread's MXCSR; `Restore` restores the original on unwind.
     unsafe {
         std::arch::asm!("ldmxcsr [{ptr}]", ptr = in(reg) &word, options(nostack, preserves_flags));
     }

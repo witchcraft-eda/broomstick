@@ -2,9 +2,14 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod dual;
+pub mod jet;
+
 pub use broomstick_core::checked::perturb;
 use broomstick_core::{Float, Scaled};
 use broomstick_views::MatrixViewMut;
+pub use dual::{Dual, derivative};
+pub use jet::{Jet, gradient, jacobian_forward};
 
 /// Failure to construct a finite numerical derivative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

@@ -52,6 +52,7 @@ differentiation = ["dep:broomstick-differentiation", "core", "views"]
 full = ["core", "differentiation", "sum", "complex", "views", "interpolation", "interval", "quadrature", "roots", "simd"]
 serde = [
     "broomstick-complex?/serde",
+    "broomstick-differentiation?/serde",
     "broomstick-interpolation?/serde",
     "broomstick-interval?/serde",
 ]

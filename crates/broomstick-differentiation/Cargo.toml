@@ -7,7 +7,14 @@ license.workspace = true
 repository.workspace = true
 description = "Checked finite differences, sampled derivatives and Jacobians"
 
+[features]
+serde = ["dep:serde"]
+
 [dependencies]
 broomstick-core.workspace = true
 broomstick-views.workspace = true
+serde = { workspace = true, optional = true, features = ["derive"] }
 thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

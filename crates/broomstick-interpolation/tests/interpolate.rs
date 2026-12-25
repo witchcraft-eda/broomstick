@@ -203,3 +203,58 @@ fn grid_validation_locates_the_invalid_input() {
         Error::NonFiniteSample { index: 3 }
     );
 }
+
+#[test]
+fn borrowed_slices_domains_and_batch_sampling() {
+    let x = [0., 1., 2., 4.];
+    let y = [0., 1., 4., 16.];
+
+    let linear = Curve::from_slices(&x, &y, Boundary::Reject, Interpolation::Linear).unwrap();
+    let cubic = Curve::from_slices(&x, &y, Boundary::Clamp, Interpolation::MonotoneCubic).unwrap();
+
+    assert_eq!(linear.domain(), (0., 4.));
+    assert_eq!(linear.interpolation(), Interpolation::Linear);
+    assert_eq!(cubic.domain(), (0., 4.));
+    assert_eq!(cubic.interpolation(), Interpolation::MonotoneCubic);
+
+    let queries = [0., 0.5, 1.5, 3.0, 4.0];
+    let mut out = [0.; 5];
+    linear.sample_many(&queries, &mut out).unwrap();
+    for (&q, &v) in queries.iter().zip(&out) {
+        assert_eq!(v, linear.sample(q).unwrap());
+    }
+    assert_eq!(
+        linear.sample_many(&queries, &mut out[..4]),
+        Err(Error::SampleCount {
+            expected: 5,
+            actual: 4
+        })
+    );
+
+    let x0 = [1., 3.];
+    let x1 = [-2., 2.];
+    let z = [0., 4., 2., 6.];
+    let grid = Grid::from_slices(
+        [
+            SliceAxis::new(&x0, Boundary::Reject),
+            SliceAxis::new(&x1, Boundary::Clamp),
+        ],
+        &z,
+    )
+    .unwrap();
+    assert_eq!(grid.domains(), [(1., 3.), (-2., 2.)]);
+
+    let pts = [[1., -2.], [2., 0.], [3., 10.]];
+    let mut gout = [0.; 3];
+    grid.sample_many(&pts, &mut gout).unwrap();
+    for (&p, &v) in pts.iter().zip(&gout) {
+        assert_eq!(v, grid.sample(p).unwrap());
+    }
+    assert_eq!(
+        grid.sample_many(&pts, &mut gout[..2]),
+        Err(Error::SampleCount {
+            expected: 3,
+            actual: 2
+        })
+    );
+}

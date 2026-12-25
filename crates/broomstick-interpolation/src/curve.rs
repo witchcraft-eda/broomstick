@@ -1,7 +1,8 @@
 use super::cell::locate;
 use super::cubic::slopes;
 use super::{
-    Axis, Boundary, Cursor, Data, Error, Interpolation, Samples, finite, secant, validate,
+    Axis, Boundary, Cursor, Data, Error, Interpolation, Samples, SliceAxis, SliceData, finite,
+    secant, validate,
 };
 
 /// Linear or shape-preserving piecewise cubic interpolation.
@@ -21,6 +22,28 @@ impl Curve {
         Self::from_data(
             Data {
                 axes: [axis],
+                values,
+            },
+            kind,
+        )
+    }
+}
+
+impl<'a> Curve<SliceData<'a, 1>> {
+    /// Borrow knots and sample values directly without copying them.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, mismatched sample counts, nonfinite values and open periodic seams.
+    pub fn from_slices(
+        knots: &'a [f64],
+        values: &'a [f64],
+        boundary: Boundary,
+        kind: Interpolation,
+    ) -> Result<Self, Error> {
+        Self::from_data(
+            SliceData {
+                axes: [SliceAxis::new(knots, boundary)],
                 values,
             },
             kind,
@@ -53,6 +76,47 @@ impl<D: Samples<1>> Curve<D> {
     /// Borrow the original sample source.
     pub fn data(&self) -> &D {
         &self.data
+    }
+
+    /// Inclusive `(min, max)` knot range of the curve.
+    #[inline]
+    pub fn domain(&self) -> (f64, f64) {
+        (
+            self.data.knot(0, 0),
+            self.data.knot(0, self.data.count(0) - 1),
+        )
+    }
+
+    /// Interpolation mode used between knots.
+    #[inline]
+    pub fn interpolation(&self) -> Interpolation {
+        if self.tangents.is_empty() {
+            Interpolation::Linear
+        } else {
+            Interpolation::MonotoneCubic
+        }
+    }
+
+    /// Interpolate a batch of coordinates into `out`, reusing a single segment cursor
+    /// without heap allocation. Stops on the first lookup error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, or any lookup error from [`Self::sample`].
+    pub fn sample_many(&self, xs: &[f64], out: &mut [f64]) -> Result<(), Error> {
+        if xs.len() != out.len() {
+            return Err(Error::SampleCount {
+                expected: xs.len(),
+                actual: out.len(),
+            });
+        }
+
+        let mut cursor = Cursor::default();
+        for (&x, dst) in xs.iter().zip(out.iter_mut()) {
+            *dst = self.sample_with_cursor(x, &mut cursor)?;
+        }
+
+        Ok(())
     }
 
     /// Interpolate a value along the curve.

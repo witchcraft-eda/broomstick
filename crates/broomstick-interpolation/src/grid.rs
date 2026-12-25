@@ -1,5 +1,5 @@
 use super::cell::{Cell, locate};
-use super::{Axis, Cursor, Data, Error, Samples, finite, secant, validate};
+use super::{Axis, Cursor, Data, Error, Samples, SliceAxis, SliceData, finite, secant, validate};
 
 /// Multilinear interpolation on a rectilinear grid with analytic partials.
 #[derive(Clone, Debug)]
@@ -15,6 +15,17 @@ impl<const N: usize> Grid<N> {
     /// Rejects invalid axes, mismatched sample counts, nonfinite values and open periodic seams.
     pub fn new(axes: [Axis; N], values: Vec<f64>) -> Result<Self, Error> {
         Self::from_data(Data { axes, values })
+    }
+}
+
+impl<'a, const N: usize> Grid<N, SliceData<'a, N>> {
+    /// Borrow axis knots and flattened sample values directly without copying them.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, mismatched sample counts, nonfinite values and open periodic seams.
+    pub fn from_slices(axes: [SliceAxis<'a>; N], values: &'a [f64]) -> Result<Self, Error> {
+        Self::from_data(SliceData { axes, values })
     }
 }
 
@@ -34,6 +45,39 @@ impl<const N: usize, D: Samples<N>> Grid<N, D> {
     pub fn from_data(data: D) -> Result<Self, Error> {
         validate(&data)?;
         Ok(Self { data })
+    }
+
+    /// Inclusive `(min, max)` knot range for each axis.
+    #[inline]
+    pub fn domains(&self) -> [(f64, f64); N] {
+        std::array::from_fn(|axis| {
+            (
+                self.data.knot(axis, 0),
+                self.data.knot(axis, self.data.count(axis) - 1),
+            )
+        })
+    }
+
+    /// Interpolate a batch of points into `out`, reusing a single cell cursor
+    /// without heap allocation. Stops on the first lookup error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `points.len() != out.len()`, or any lookup error from [`Self::sample`].
+    pub fn sample_many(&self, points: &[[f64; N]], out: &mut [f64]) -> Result<(), Error> {
+        if points.len() != out.len() {
+            return Err(Error::SampleCount {
+                expected: points.len(),
+                actual: out.len(),
+            });
+        }
+
+        let mut cursor = Cursor::default();
+        for (&point, dst) in points.iter().zip(out.iter_mut()) {
+            *dst = self.sample_with_cursor(point, &mut cursor)?;
+        }
+
+        Ok(())
     }
 
     /// Interpolate the value at a point.

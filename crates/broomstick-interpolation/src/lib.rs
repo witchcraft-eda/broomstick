@@ -159,6 +159,53 @@ pub trait Samples<const N: usize> {
     fn value(&self, index: usize) -> f64;
 }
 
+/// A borrowed rectilinear axis. Construction of a curve or grid validates its knots.
+#[derive(Clone, Copy, Debug)]
+pub struct SliceAxis<'a> {
+    /// Finite coordinates in strictly increasing order.
+    pub knots: &'a [f64],
+    /// Lookup behavior outside the axis.
+    pub boundary: Boundary,
+}
+
+impl<'a> SliceAxis<'a> {
+    /// Pair borrowed knots with a boundary policy. The interpolant validates both.
+    pub const fn new(knots: &'a [f64], boundary: Boundary) -> Self {
+        Self { knots, boundary }
+    }
+}
+
+/// Borrowed samples for a curve or grid without copying the backing slices.
+#[derive(Clone, Copy, Debug)]
+pub struct SliceData<'a, const N: usize> {
+    /// One borrowed knot sequence per coordinate.
+    pub axes: [SliceAxis<'a>; N],
+    /// Borrowed sample values, with the last axis varying fastest.
+    pub values: &'a [f64],
+}
+
+impl<const N: usize> Samples<N> for SliceData<'_, N> {
+    fn count(&self, a: usize) -> usize {
+        self.axes[a].knots.len()
+    }
+
+    fn boundary(&self, a: usize) -> Boundary {
+        self.axes[a].boundary
+    }
+
+    fn knot(&self, a: usize, i: usize) -> f64 {
+        self.axes[a].knots[i]
+    }
+
+    fn sample_count(&self) -> usize {
+        self.values.len()
+    }
+
+    fn value(&self, i: usize) -> f64 {
+        self.values[i]
+    }
+}
+
 /// Owned samples for a curve or grid.
 #[derive(Clone, Debug)]
 pub struct Data<const N: usize> {

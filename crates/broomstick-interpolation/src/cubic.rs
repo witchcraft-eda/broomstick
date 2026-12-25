@@ -15,12 +15,7 @@ fn interior(a: f64, b: f64, h: f64, k: f64) -> f64 {
     }
 }
 
-fn endpoint(a: f64, b: f64, h: f64, k: f64) -> f64 {
-    if a == 0. {
-        return 0.;
-    }
-
-    let w = h / (h + k);
+fn endpoint_unscaled(a: f64, b: f64, w: f64) -> f64 {
     let m = if a.signum() == b.signum() {
         a + w * (a - b)
     } else {
@@ -33,6 +28,32 @@ fn endpoint(a: f64, b: f64, h: f64, k: f64) -> f64 {
         3. * a
     } else {
         m
+    }
+}
+
+fn endpoint(a: f64, b: f64, h: f64, k: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() {
+        return f64::NAN;
+    }
+
+    if a == 0. {
+        return 0.;
+    }
+
+    let w = h / (h + k);
+    if a.abs().max(b.abs()) <= f64::MAX / 4. {
+        return endpoint_unscaled(a, b, w);
+    }
+
+    // Power-of-two scaling avoids intermediate overflow in `3 * a` and
+    // `a + w * (a - b)` without rounding the significands. If the clamped
+    // PCHIP tangent still exceeds MAX, saturating to ±MAX preserves
+    // monotonicity because 1 <= |m / a| <= 3.
+    let m = endpoint_unscaled(a * 0.25, b * 0.25, w) * 4.;
+    if m.is_finite() {
+        m
+    } else {
+        f64::MAX.copysign(a)
     }
 }
 
@@ -122,7 +143,15 @@ pub(super) fn evaluate_hermite<const SLOPE: bool>(
 
     let r = 1. - t;
     let s = t * t * (3. - 2. * t);
-    let value = (h * t * r).mul_add(r * m - t * k, lerp(a, b, s));
+    let base = lerp(a, b, s);
+    let hm = h * m;
+    let hk = h * k;
+    let scaled_slope = r * hm - t * hk;
+    let value = if hm.is_finite() && hk.is_finite() && scaled_slope.is_finite() {
+        (t * r).mul_add(scaled_slope, base)
+    } else {
+        (h * t * r).mul_add(r * m - t * k, base)
+    };
 
     if !SLOPE {
         return (value, 0.);

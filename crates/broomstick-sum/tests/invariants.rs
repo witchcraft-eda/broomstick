@@ -1,0 +1,121 @@
+use broomstick_sum::{OnlineCovariance, OnlineStats};
+
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn unit(&mut self) -> f64 {
+        let bits = (self.next_u64() >> 11) as f64 * (1.0 / (1_u64 << 53) as f64);
+        2.0 * bits - 1.0
+    }
+}
+
+#[test]
+fn online_stats_merges_are_associative_and_order_independent_across_scales() {
+    let mut rng = Rng(0x2026_1225_0000_0001);
+
+    for (offset, scale) in [(0.0_f64, 1.0_f64), (1e9, 1.0), (0.0, 1e150), (0.0, 1e-150)] {
+        let data: Vec<f64> = (0..120).map(|_| offset + rng.unit() * scale).collect();
+
+        let single: OnlineStats<f64> = data.iter().copied().collect();
+
+        // Split into uneven chunks, merge left-to-right and right-to-left.
+        let cuts = [0, 1, 7, 19, 19, 53, 97, 120];
+        let chunks: Vec<OnlineStats<f64>> = cuts
+            .windows(2)
+            .map(|w| data[w[0]..w[1]].iter().copied().collect())
+            .collect();
+
+        let mut forward = OnlineStats::new();
+
+        for &chunk in &chunks {
+            forward.merge(chunk);
+        }
+
+        let mut backward = OnlineStats::new();
+
+        for &chunk in chunks.iter().rev() {
+            backward.merge(chunk);
+        }
+
+        // Balanced pairwise tree merge.
+        let mut tree = chunks;
+
+        while tree.len() > 1 {
+            let mut next = Vec::new();
+            let mut i = 0;
+
+            while i + 1 < tree.len() {
+                let mut merged = tree[i];
+                merged.merge(tree[i + 1]);
+                next.push(merged);
+                i += 2;
+            }
+
+            if i < tree.len() {
+                next.push(tree[i]);
+            }
+
+            tree = next;
+        }
+
+        let balanced = tree[0];
+
+        for merged in [forward, backward, balanced] {
+            assert_eq!(merged.count(), single.count());
+            assert_eq!(merged.min(), single.min());
+            assert_eq!(merged.max(), single.max());
+
+            let mean_tol = 1e-12 * (offset.abs() + scale);
+            let sd_tol = 1e-11 * scale;
+
+            assert!(
+                (merged.mean().unwrap() - single.mean().unwrap()).abs() <= mean_tol,
+                "mean drift for offset={offset:e}, scale={scale:e}"
+            );
+            assert!(
+                (merged.std_dev().unwrap() - single.std_dev().unwrap()).abs() <= sd_tol,
+                "std_dev drift for offset={offset:e}, scale={scale:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn online_covariance_merges_preserve_symmetry_and_correlation_bounds() {
+    let mut rng = Rng(0x2026_1225_0000_0002);
+
+    for (offset, scale) in [(0.0_f64, 1.0_f64), (1e8, 1.0), (0.0, 1e120)] {
+        let pairs: Vec<(f64, f64)> = (0..100)
+            .map(|_| {
+                let x = rng.unit() * scale;
+                let y = 0.7 * x + 0.3 * rng.unit() * scale;
+                (offset + x, -offset + y)
+            })
+            .collect();
+
+        let single: OnlineCovariance<f64> = pairs.iter().copied().collect();
+        let swapped: OnlineCovariance<f64> = pairs.iter().map(|&(x, y)| (y, x)).collect();
+
+        let mut left: OnlineCovariance<f64> = pairs[..37].iter().copied().collect();
+        let right: OnlineCovariance<f64> = pairs[37..].iter().copied().collect();
+        left.merge(right);
+
+        assert_eq!(left.count(), single.count());
+
+        let corr = single.correlation().unwrap();
+        let corr_merged = left.correlation().unwrap();
+        let corr_swapped = swapped.correlation().unwrap();
+
+        assert!((-1.0..=1.0).contains(&corr));
+        assert!((corr - corr_merged).abs() <= 1e-11);
+        assert!((corr - corr_swapped).abs() <= 1e-12);
+    }
+}

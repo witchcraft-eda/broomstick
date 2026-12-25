@@ -148,13 +148,29 @@ impl MatrixLayout {
         Self::from_layout(raw)
     }
 
-    /// A tight row-major layout.
+    /// A tight row-major layout with no padding between rows.
     ///
     /// # Errors
     ///
     /// Rejects an overflowing element count or unrepresentable stride.
-    pub fn packed(rows: usize, cols: usize) -> Result<Self, ShapeError> {
+    pub fn packed_row_major(rows: usize, cols: usize) -> Result<Self, ShapeError> {
         let raw = Layout::try_row_major(rows, cols)?;
+        let buffer_len = count(rows, cols)?;
+
+        Ok(Self {
+            raw,
+            offset: 0,
+            buffer_len,
+        })
+    }
+
+    /// A tight column-major layout with no padding between columns.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an overflowing element count or unrepresentable stride.
+    pub fn packed_col_major(rows: usize, cols: usize) -> Result<Self, ShapeError> {
+        let raw = Layout::try_col_major(rows, cols)?;
         let buffer_len = count(rows, cols)?;
 
         Ok(Self {
@@ -474,7 +490,7 @@ impl<T> MatrixStorage<T> {
         cols: usize,
         mut f: impl FnMut(usize, usize) -> T,
     ) -> Result<(), ShapeError> {
-        let layout = MatrixLayout::packed(rows, cols)?;
+        let layout = MatrixLayout::packed_row_major(rows, cols)?;
         self.prepare_refill(layout.len())?;
 
         if !layout.is_empty() {
@@ -505,7 +521,7 @@ impl<T> MatrixStorage<T> {
         cols: usize,
         mut f: impl FnMut(usize, usize) -> T,
     ) -> Result<(), ShapeError> {
-        let layout = MatrixLayout::from_layout(Layout::try_col_major(rows, cols)?)?;
+        let layout = MatrixLayout::packed_col_major(rows, cols)?;
         self.prepare_refill(layout.len())?;
 
         if !layout.is_empty() {
@@ -537,7 +553,7 @@ impl<T> MatrixStorage<T> {
         let (rows, cols) = view.shape();
 
         if let Some(slice) = view.as_row_major_slice() {
-            let layout = MatrixLayout::packed(rows, cols)?;
+            let layout = MatrixLayout::packed_row_major(rows, cols)?;
             self.prepare_refill(layout.len())?;
             self.data.extend_from_slice(slice);
             self.layout = layout;

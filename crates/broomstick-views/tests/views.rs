@@ -387,3 +387,15 @@ fn layout_errors_refer_to_the_callers_coordinates() {
         })
     );
 }
+
+#[test]
+fn vector_views_convert_from_slices() {
+    let mut data = [10, 20, 30];
+    let view: VectorView<'_, i32> = data.as_slice().into();
+    assert_eq!(view.len(), 3);
+    assert_eq!(view.as_slice(), Some(&[10, 20, 30][..]));
+
+    let mut mut_view = VectorViewMut::from(data.as_mut_slice());
+    mut_view[1] = 25;
+    assert_eq!(data, [10, 25, 30]);
+}

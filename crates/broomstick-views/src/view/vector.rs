@@ -439,6 +439,20 @@ impl<'a, T> VectorViewMut<'a, T> {
     }
 }
 
+impl<'a, T> From<&'a [T]> for VectorView<'a, T> {
+    #[inline]
+    fn from(data: &'a [T]) -> Self {
+        Self::from_slice(data)
+    }
+}
+
+impl<'a, T> From<&'a mut [T]> for VectorViewMut<'a, T> {
+    #[inline]
+    fn from(data: &'a mut [T]) -> Self {
+        Self::from_slice(data)
+    }
+}
+
 impl<T> Index<usize> for VectorView<'_, T> {
     type Output = T;
 

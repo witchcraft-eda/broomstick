@@ -82,3 +82,32 @@ fn byte_capacity_overflow_preserves_the_previous_matrix() {
     assert_eq!(matrix.layout().shape(), (1, 1));
     assert_eq!(matrix[(0, 0)], 42);
 }
+
+#[test]
+fn packed_row_and_col_major_layouts_match_expected_orientation() {
+    let row = MatrixLayout::packed_row_major(2, 3).unwrap();
+    assert_eq!(row.shape(), (2, 3));
+    assert_eq!(row.strides(), (3, 1));
+    assert_eq!(row.buffer_len(), 6);
+    assert_eq!(row.row_major_leading_dimension(), Some(3));
+    assert_eq!(row.col_major_leading_dimension(), None);
+
+    let col = MatrixLayout::packed_col_major(2, 3).unwrap();
+    assert_eq!(col.shape(), (2, 3));
+    assert_eq!(col.strides(), (1, 2));
+    assert_eq!(col.buffer_len(), 6);
+    assert_eq!(col.col_major_leading_dimension(), Some(2));
+    assert_eq!(col.row_major_leading_dimension(), None);
+
+    let data = [1, 2, 3, 4, 5, 6];
+    let row_view = row.view(&data).unwrap();
+    let col_view = col.view(&data).unwrap();
+    assert_eq!(row_view[(1, 0)], 4);
+    assert_eq!(col_view[(1, 0)], 2);
+    assert_eq!(col_view[(0, 1)], 3);
+
+    let empty_row = MatrixLayout::packed_row_major(0, 5).unwrap();
+    let empty_col = MatrixLayout::packed_col_major(5, 0).unwrap();
+    assert_eq!(empty_row.buffer_len(), 0);
+    assert_eq!(empty_col.buffer_len(), 0);
+}

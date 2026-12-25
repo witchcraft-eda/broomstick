@@ -198,8 +198,10 @@ fn complex_dot_conjugates_the_left_argument() {
 #[test]
 fn differentiate_a_curve() {
     let slope = broomstick::differentiation::central(|x| x * x, 3.0, 0.5).unwrap();
+    let (v, d1, d2) = broomstick::differentiation::second_derivative(|x| x * x * x, 2.0_f64);
 
     assert_eq!(slope, 6.0);
+    assert_eq!((v, d1, d2), (8.0, 12.0, 12.0));
 }
 
 #[cfg(feature = "core")]

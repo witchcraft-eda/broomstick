@@ -1,4 +1,6 @@
-use broomstick_differentiation::{Dual, Jet, jacobian, jacobian_forward};
+use broomstick_differentiation::{
+    Dual, HyperDual, Jet, gradient, hessian_forward, jacobian, jacobian_forward,
+};
 
 /// Minimal complex arithmetic for complex-step derivative verification
 /// (`f'(x) ≈ Im(f(x + i*h)) / h` with `h = 1e-30`, free of subtractive cancellation).
@@ -147,6 +149,49 @@ fn jet_forward_jacobian_matches_central_finite_differences_and_chain_rule() {
                 (got - approx).abs() <= 1e-8 * got.abs().max(1.0),
                 "row={row}, col={col}: ad={got}, fd={approx}"
             );
+        }
+    }
+}
+
+#[test]
+fn hyper_dual_hessian_matches_finite_difference_jacobian_of_exact_gradient() {
+    fn eval<T: broomstick_core::Elementary + From<f64> + Copy>(x: [T; 3]) -> T {
+        let [a, b, c] = x;
+        (a * b).sin() * (c * c + T::from(1.0)).sqrt()
+            + (a * a + b * b + T::from(2.0)).ln() * c.tanh()
+            + (a + c).exp() / (b * b + T::from(1.5))
+    }
+
+    let points = [[0.7_f64, -0.4, 0.9], [-1.1, 0.85, -0.35], [0.15, 1.3, 0.6]];
+
+    for point in points {
+        let (val_h, grad_h, hess_h) = hessian_forward(|x: [HyperDual<f64>; 3]| eval(x), point);
+        let (val_j, grad_j) = gradient(|x: [Jet<f64, 3>; 3]| eval(x), point);
+
+        assert!((val_h - val_j).abs() <= 1e-14 * val_j.abs().max(1.0));
+
+        for i in 0..3 {
+            assert!((grad_h[i] - grad_j[i]).abs() <= 1e-13 * grad_j[i].abs().max(1.0));
+        }
+
+        // Exact Hessian must match the finite-difference Jacobian of the exact gradient.
+        let hess_fd = jacobian(
+            |p: [f64; 3]| gradient(|x: [Jet<f64, 3>; 3]| eval(x), p).1,
+            point,
+            [1e-6; 3],
+        )
+        .unwrap();
+
+        for i in 0..3 {
+            for j in 0..3 {
+                assert_eq!(hess_h[i][j], hess_h[j][i]);
+                assert!(
+                    (hess_h[i][j] - hess_fd[i][j]).abs() <= 1e-8 * hess_h[i][j].abs().max(1.0),
+                    "point={point:?} H[{i}][{j}]: ad={}, fd={}",
+                    hess_h[i][j],
+                    hess_fd[i][j]
+                );
+            }
         }
     }
 }

@@ -10,6 +10,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod dual;
+pub mod hyper_dual;
 pub mod jet;
 
 #[cfg(feature = "alloc")]
@@ -23,6 +24,7 @@ use broomstick_views::MatrixViewMut;
 
 pub use broomstick_core::checked::perturb;
 pub use dual::{Dual, derivative};
+pub use hyper_dual::{HyperDual, hessian_forward, second_derivative};
 pub use jet::{Jet, gradient, jacobian_forward};
 
 /// Failure to construct a finite numerical derivative.

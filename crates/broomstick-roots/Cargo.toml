@@ -7,6 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 description = "Bracketed scalar root finding with fallible callbacks"
 
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std"]
+alloc = []
+std = ["alloc", "broomstick-core/std", "thiserror/std"]
+
 [dependencies]
-broomstick-core.workspace = true
-thiserror.workspace = true
+broomstick-core = { workspace = true, default-features = false }
+thiserror = { workspace = true, default-features = false }

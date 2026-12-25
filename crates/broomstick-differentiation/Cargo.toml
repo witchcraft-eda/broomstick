@@ -7,14 +7,23 @@ license.workspace = true
 repository.workspace = true
 description = "Checked finite differences, sampled derivatives and Jacobians"
 
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
+default = ["std"]
+alloc = ["broomstick-views/alloc"]
+std = ["alloc", "broomstick-core/std", "broomstick-views/std", "thiserror/std"]
 serde = ["dep:serde"]
 
 [dependencies]
-broomstick-core.workspace = true
-broomstick-views.workspace = true
-serde = { workspace = true, optional = true, features = ["derive"] }
-thiserror.workspace = true
+broomstick-core = { workspace = true, default-features = false }
+broomstick-views = { workspace = true, default-features = false }
+serde = { workspace = true, optional = true, default-features = false, features = ["derive"] }
+thiserror = { workspace = true, default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true

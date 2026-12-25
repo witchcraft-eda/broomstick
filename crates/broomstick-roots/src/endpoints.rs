@@ -1,6 +1,6 @@
 //! Shared entry and termination rules for sign-changing searches.
 
-use std::ops::ControlFlow;
+use core::ops::ControlFlow;
 
 use broomstick_core::{Float, checked::next_toward};
 

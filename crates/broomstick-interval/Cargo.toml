@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 description = "Outward-rounded scalar intervals and exact endpoints"
 
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = ["exact"]
 exact = ["dep:num-bigint", "dep:num-rational", "dep:num-integer", "dep:num-traits"]

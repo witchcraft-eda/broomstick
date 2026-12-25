@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 description = "Scalar traits, identities and extended-range floating-point arithmetic"
 
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = ["std"]
 alloc = []

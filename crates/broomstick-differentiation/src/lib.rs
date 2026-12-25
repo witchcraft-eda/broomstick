@@ -1,11 +1,24 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 pub mod dual;
 pub mod jet;
 
+#[cfg(feature = "alloc")]
+use alloc::vec;
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
+
 use broomstick_core::{Float, Scaled};
+#[cfg(feature = "alloc")]
 use broomstick_views::MatrixViewMut;
 
 pub use broomstick_core::checked::perturb;
@@ -14,7 +27,7 @@ pub use jet::{Jet, gradient, jacobian_forward};
 
 /// Failure to construct a finite numerical derivative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Error<E = std::convert::Infallible> {
+pub enum Error<E = core::convert::Infallible> {
     /// An offset was invalid or did not change its coordinate.
     #[error("step must produce distinct finite samples")]
     Step,
@@ -212,6 +225,7 @@ fn central_from_points<F: Float, E>(
 ///
 /// # Errors
 /// Rejects invalid lengths, non-increasing knots and nonfinite or unrepresentable results.
+#[cfg(feature = "alloc")]
 pub fn sampled<F: Float>(x: &[F], y: &[F]) -> Result<Vec<F>, Error> {
     if x.len() < 2 || x.len() != y.len() {
         return Err(Error::Shape);
@@ -353,6 +367,7 @@ pub fn try_directional<F: Float, E, const N: usize, const M: usize>(
 ///
 /// # Errors
 /// Rejects mismatched slice lengths, invalid steps/directions, and out-of-range results.
+#[cfg(feature = "alloc")]
 pub fn directional_into<F: Float>(
     mut f: impl FnMut(&[F], &mut [F]),
     x: &[F],
@@ -378,6 +393,7 @@ pub fn directional_into<F: Float>(
 ///
 /// # Errors
 /// Propagates callback failures and rejects mismatched lengths, invalid steps, or nonfinite outputs.
+#[cfg(feature = "alloc")]
 pub fn try_directional_into<F: Float, E>(
     mut f: impl FnMut(&[F], &mut [F]) -> Result<(), E>,
     x: &[F],
@@ -473,6 +489,7 @@ pub fn try_jacobian<F: Float, E, const N: usize, const M: usize>(
 ///
 /// # Errors
 /// Rejects shape mismatches, unresolved offsets, and nonfinite derivatives.
+#[cfg(feature = "alloc")]
 pub fn jacobian_into<F: Float>(
     mut f: impl FnMut(&[F], &mut [F]),
     x: &[F],
@@ -496,6 +513,7 @@ pub fn jacobian_into<F: Float>(
 ///
 /// # Errors
 /// Propagates callback failures and rejects shape mismatches, unresolved offsets, or nonfinite outputs.
+#[cfg(feature = "alloc")]
 pub fn try_jacobian_into<F: Float, E>(
     mut f: impl FnMut(&[F], &mut [F]) -> Result<(), E>,
     x: &[F],

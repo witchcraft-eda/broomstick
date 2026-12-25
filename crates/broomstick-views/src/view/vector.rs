@@ -1,4 +1,4 @@
-use std::ops::{Index, IndexMut, Range};
+use core::ops::{Index, IndexMut, Range};
 
 use super::{MatrixView, MatrixViewMut, VectorView, VectorViewMut, ViewIter, ViewIterMut};
 use crate::layout::{Layout, ShapeError};

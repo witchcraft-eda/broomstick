@@ -1,3 +1,6 @@
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
+
 use broomstick_core::Float;
 
 use super::{Bracket, Error};
@@ -114,6 +117,7 @@ pub fn try_bracket_outward<F: Float, E>(
 /// # Errors
 ///
 /// Rejects nonfinite grid coordinates or callback values.
+#[cfg(feature = "alloc")]
 pub fn scan_brackets<F: Float>(
     grid: &[F],
     mut f: impl FnMut(F) -> F,
@@ -126,6 +130,7 @@ pub fn scan_brackets<F: Float>(
 /// # Errors
 ///
 /// Propagates callback failures and rejects nonfinite grid coordinates or values.
+#[cfg(feature = "alloc")]
 pub fn try_scan_brackets<F: Float, E>(
     grid: &[F],
     mut f: impl FnMut(F) -> Result<F, E>,

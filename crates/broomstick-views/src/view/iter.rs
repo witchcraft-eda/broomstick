@@ -1,11 +1,11 @@
-use std::iter::FusedIterator;
+use core::iter::FusedIterator;
 
 use super::{MatrixView, MatrixViewMut, VectorView, VectorViewMut, ViewIter, ViewIterMut};
 
 macro_rules! forward_iterator {
     ($name:ident, $item:ty) => {
-        impl<T> std::fmt::Debug for $name<'_, T> {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        impl<T> core::fmt::Debug for $name<'_, T> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_struct(stringify!($name))
                     .field("remaining", &self.len())
                     .finish_non_exhaustive()

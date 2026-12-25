@@ -1,6 +1,6 @@
 //! Scaled and compensated complex multiplication and division.
 
-use std::ops::{Div, Mul};
+use core::ops::{Div, Mul};
 
 use broomstick_core::compensated::two_prod;
 use broomstick_core::scaled::{product_sum, scale_pow2};

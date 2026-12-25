@@ -123,20 +123,58 @@ impl<F: serde::Serialize, const N: usize> serde::Serialize for Jet<F, N> {
 #[cfg(feature = "serde")]
 impl<'de, F: serde::Deserialize<'de>, const N: usize> serde::Deserialize<'de> for Jet<F, N> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        struct JetHelper<F> {
-            value: F,
-            partials: Vec<F>,
+        struct ArrayVisitor<F, const N: usize>(core::marker::PhantomData<F>);
+
+        impl<'de, F: serde::Deserialize<'de>, const N: usize> serde::de::Visitor<'de>
+            for ArrayVisitor<F, N>
+        {
+            type Value = [F; N];
+
+            fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(formatter, "an array of length {N}")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut items: [Option<F>; N] = core::array::from_fn(|_| None);
+
+                for (index, slot) in items.iter_mut().enumerate() {
+                    let Some(value) = seq.next_element()? else {
+                        return Err(serde::de::Error::invalid_length(index, &self));
+                    };
+
+                    *slot = Some(value);
+                }
+
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::invalid_length(N + 1, &self));
+                }
+
+                Ok(items.map(|slot| slot.expect("every slot populated above")))
+            }
         }
 
-        let helper = JetHelper::<F>::deserialize(deserializer)?;
-        let len = helper.partials.len();
-        let partials: [F; N] = helper
-            .partials
-            .try_into()
-            .map_err(|_| serde::de::Error::invalid_length(len, &"an array of length N"))?;
+        struct Partials<F, const N: usize>([F; N]);
 
-        Ok(Self::new(helper.value, partials))
+        impl<'de, F: serde::Deserialize<'de>, const N: usize> serde::Deserialize<'de> for Partials<F, N> {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                deserializer
+                    .deserialize_seq(ArrayVisitor::<F, N>(core::marker::PhantomData))
+                    .map(Self)
+            }
+        }
+
+        #[derive(serde::Deserialize)]
+        struct JetHelper<F, const N: usize> {
+            value: F,
+            partials: Partials<F, N>,
+        }
+
+        let helper = JetHelper::<F, N>::deserialize(deserializer)?;
+
+        Ok(Self::new(helper.value, helper.partials.0))
     }
 }
 

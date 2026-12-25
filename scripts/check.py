@@ -113,7 +113,48 @@ def main():
     cargo("test", "--workspace", "--all-features")
     cargo("test", "--workspace", "--release", "--all-features")
 
-    for feature in ["", *features, "serde", "complex,serde", "interpolation,serde", "full"]:
+    # Verify no_std, alloc, and minimal feature builds on component crates.
+    no_std_lib_checks = [
+        ("broomstick-roots", []),
+        ("broomstick-views", []),
+        ("broomstick-differentiation", []),
+        ("broomstick-differentiation", ["--features", "serde"]),
+    ]
+    for crate, extra in no_std_lib_checks:
+        cargo(
+            "clippy", "-p", crate, "--no-default-features", *extra, "--lib",
+            "--", "-D", "warnings",
+        )
+
+    no_std_full_checks = [
+        ("broomstick-core", []),
+        ("broomstick-core", ["--features", "alloc"]),
+        ("broomstick-sum", []),
+        ("broomstick-simd", []),
+        ("broomstick-complex", []),
+        ("broomstick-complex", ["--features", "serde"]),
+        ("broomstick-roots", ["--features", "alloc"]),
+        ("broomstick-views", ["--features", "alloc"]),
+        ("broomstick-differentiation", ["--features", "alloc,serde"]),
+        ("broomstick-interval", []),
+    ]
+    for crate, extra in no_std_full_checks:
+        cargo(
+            "clippy", "-p", crate, "--no-default-features", *extra, "--all-targets",
+            "--", "-D", "warnings",
+        )
+        cargo("test", "-p", crate, "--no-default-features", *extra)
+
+    for feature in [
+        "",
+        *features,
+        "serde",
+        "complex,serde",
+        "differentiation,serde",
+        "interpolation,serde",
+        "interval,serde",
+        "full",
+    ]:
         flags = ["-p", "broomstick", "--no-default-features"]
         if feature:
             flags.extend(["--features", feature])

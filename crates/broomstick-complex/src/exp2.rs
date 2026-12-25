@@ -2,6 +2,9 @@
 
 use core::f64::consts::{FRAC_PI_2, LN_2};
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Arithmetic as _, Elementary as _};
 use broomstick_core::{Scaled, scaled::scale_pow2};
 
 use super::float::LN_2_LO;

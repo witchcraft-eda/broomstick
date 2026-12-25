@@ -24,6 +24,16 @@ jobs:
         with:
           components: miri
       - run: cargo miri test -p broomstick-views --lib --tests
+      - run: cargo miri test -p broomstick-core --lib --tests
+      - run: cargo miri test -p broomstick-core --no-default-features --lib
+      - run: cargo miri test -p broomstick-simd --lib
+  x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: test "$(uname -m)" = x86_64
+      - run: cargo test --release --all-features -p broomstick-simd -p broomstick-interval
   aarch64:
     runs-on: macos-15
     steps:

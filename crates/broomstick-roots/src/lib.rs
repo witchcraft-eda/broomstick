@@ -1,6 +1,13 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 mod bracket;
 mod brent;
@@ -19,7 +26,9 @@ pub use minimize::{
     MinimizeError, MinimizeOptions, MinimizeReport, MinimizeStop, minimize_brent,
     try_minimize_brent,
 };
-pub use search::{bracket_outward, scan_brackets, try_bracket_outward, try_scan_brackets};
+pub use search::{bracket_outward, try_bracket_outward};
+#[cfg(feature = "alloc")]
+pub use search::{scan_brackets, try_scan_brackets};
 
 /// Absolute tolerances in the independent and dependent coordinates.
 /// Defaults continue until an exact zero or two adjacent floats.
@@ -102,7 +111,7 @@ pub struct Report<F> {
 
 /// Invalid inputs or failure to locate a zero.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub enum Error<E = std::convert::Infallible> {
+pub enum Error<E = core::convert::Infallible> {
     /// A tolerance was negative or nonfinite.
     #[error("root tolerances must be finite and nonnegative")]
     InvalidTolerance,

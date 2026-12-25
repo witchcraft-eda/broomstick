@@ -1,5 +1,5 @@
-use std::iter::FusedIterator;
-use std::ops::{Index, IndexMut, Range};
+use core::iter::FusedIterator;
+use core::ops::{Index, IndexMut, Range};
 
 use super::iter::axis_views;
 use super::{MatrixView, MatrixViewMut, VectorView, VectorViewMut, ViewIter, ViewIterMut};

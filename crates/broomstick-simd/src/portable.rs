@@ -280,7 +280,7 @@ pub(crate) fn dot_blocked_neumaier_f64(left: &[f64], right: &[f64]) -> f64 {
     let (r_chunks, r_rem) = right.as_chunks::<4>();
 
     for (a, b) in l_chunks.iter().zip(r_chunks) {
-        state.add_block(std::array::from_fn(|i| a[i] * b[i]));
+        state.add_block(core::array::from_fn(|i| a[i] * b[i]));
     }
 
     for (&a, &b) in l_rem.iter().zip(r_rem) {
@@ -300,7 +300,7 @@ pub(crate) fn dot_blocked_neumaier_f32(left: &[f32], right: &[f32]) -> f32 {
     let (r_chunks, r_rem) = right.as_chunks::<4>();
 
     for (a, b) in l_chunks.iter().zip(r_chunks) {
-        state.add_block(std::array::from_fn(|i| a[i] * b[i]));
+        state.add_block(core::array::from_fn(|i| a[i] * b[i]));
     }
 
     for (&a, &b) in l_rem.iter().zip(r_rem) {

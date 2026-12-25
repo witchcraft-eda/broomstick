@@ -1,7 +1,16 @@
 //! Checked physical layout for owned matrices, independent of component type.
 
-use std::marker::PhantomData;
-use std::ops::{Deref, DerefMut, Index, IndexMut, Range};
+#[cfg(feature = "alloc")]
+use alloc::boxed::Box;
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+use alloc::sync::Arc;
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
+#[cfg(feature = "alloc")]
+use core::marker::PhantomData;
+use core::ops::Range;
+#[cfg(feature = "alloc")]
+use core::ops::{Deref, DerefMut, Index, IndexMut};
 
 use crate::{Layout, LayoutError, MatrixView, MatrixViewMut, ShapeError, checked_count as count};
 
@@ -285,12 +294,14 @@ impl MatrixLayout {
 /// Checked, allocation-independent matrix storage. The buffer may be a
 /// `Vec<T>`, a boxed slice, a borrowed slice, or a shared boxed slice.
 /// Physical storage includes padding and any prefix before the first entry.
+#[cfg(feature = "alloc")]
 pub struct MatrixStorage<T, B = Vec<T>> {
     data: B,
     layout: MatrixLayout,
     component: PhantomData<T>,
 }
 
+#[cfg(feature = "alloc")]
 impl<T, B: Clone> Clone for MatrixStorage<T, B> {
     fn clone(&self) -> Self {
         Self {
@@ -301,8 +312,9 @@ impl<T, B: Clone> Clone for MatrixStorage<T, B> {
     }
 }
 
-impl<T, B: std::fmt::Debug> std::fmt::Debug for MatrixStorage<T, B> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+#[cfg(feature = "alloc")]
+impl<T, B: core::fmt::Debug> core::fmt::Debug for MatrixStorage<T, B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("MatrixStorage")
             .field("layout", &self.layout)
             .field("data", &self.data)
@@ -310,6 +322,7 @@ impl<T, B: std::fmt::Debug> std::fmt::Debug for MatrixStorage<T, B> {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<T, B> MatrixStorage<T, B> {
     /// Allocation descriptor including the logical origin.
     pub fn layout(&self) -> MatrixLayout {
@@ -327,6 +340,7 @@ impl<T, B> MatrixStorage<T, B> {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<T, B: Deref> MatrixStorage<T, B>
 where
     B::Target: AsRef<[T]>,
@@ -389,6 +403,7 @@ where
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<T, B: DerefMut> MatrixStorage<T, B>
 where
     B::Target: AsMut<[T]>,
@@ -431,6 +446,7 @@ where
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<T, B: Deref> Index<(usize, usize)> for MatrixStorage<T, B>
 where
     B::Target: AsRef<[T]>,
@@ -442,6 +458,7 @@ where
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<T, B: DerefMut> IndexMut<(usize, usize)> for MatrixStorage<T, B>
 where
     B::Target: AsRef<[T]> + AsMut<[T]>,
@@ -452,6 +469,7 @@ where
     }
 }
 
+#[cfg(feature = "alloc")]
 impl<T> MatrixStorage<T> {
     /// Empty reusable storage.
     pub const fn empty() -> Self {
@@ -565,10 +583,11 @@ impl<T> MatrixStorage<T> {
     }
 }
 
-impl<T> MatrixStorage<T, std::sync::Arc<Box<[T]>>> {
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+impl<T> MatrixStorage<T, Arc<Box<[T]>>> {
     /// Borrow shared storage mutably only when no other handle exists.
     pub fn try_view_mut(&mut self) -> Option<MatrixViewMut<'_, T>> {
-        let data = std::sync::Arc::get_mut(&mut self.data)?;
+        let data = Arc::get_mut(&mut self.data)?;
 
         Some(
             self.layout
@@ -583,7 +602,7 @@ impl<T> MatrixStorage<T, std::sync::Arc<Box<[T]>>> {
         T: Clone,
     {
         self.layout
-            .view_mut(std::sync::Arc::make_mut(&mut self.data).as_mut())
+            .view_mut(Arc::make_mut(&mut self.data).as_mut())
             .expect("validated matrix storage")
     }
 }

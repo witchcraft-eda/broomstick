@@ -1,6 +1,10 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 mod accumulation;
 mod exp2;
@@ -14,7 +18,7 @@ mod product;
 mod scalar;
 mod trig;
 
-use std::ops::{Mul, Neg};
+use core::ops::{Mul, Neg};
 
 use broomstick_core::{One, Zero};
 
@@ -182,7 +186,7 @@ impl<Q: Neg<Output = Q>> Complex<Q> {
     }
 }
 
-impl<Q: Coordinate> std::iter::Sum for Complex<Q> {
+impl<Q: Coordinate> core::iter::Sum for Complex<Q> {
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
         use broomstick_sum::{Neumaier, SumAlgorithm};
 
@@ -201,7 +205,7 @@ impl<Q: Coordinate> std::iter::Sum for Complex<Q> {
     }
 }
 
-impl<'a, Q: Coordinate + 'a> std::iter::Sum<&'a Complex<Q>> for Complex<Q> {
+impl<'a, Q: Coordinate + 'a> core::iter::Sum<&'a Complex<Q>> for Complex<Q> {
     fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
         iter.copied().sum()
     }
@@ -227,6 +231,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::format;
+
     use super::*;
 
     #[test]

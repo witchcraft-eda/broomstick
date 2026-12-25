@@ -1,6 +1,6 @@
 //! Bounded 1D minimization via Brent's parabolic/golden-section method.
 
-use std::convert::Infallible;
+use core::convert::Infallible;
 
 use broomstick_core::{Float, Scaled};
 

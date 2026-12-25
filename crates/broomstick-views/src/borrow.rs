@@ -13,7 +13,7 @@
 mod iter;
 mod raw;
 
-use std::{marker::PhantomData, ops::Range, ptr::NonNull};
+use core::{marker::PhantomData, ops::Range, ptr::NonNull};
 
 use super::layout::{Layout, ShapeError};
 pub(crate) use iter::{Elements, ElementsMut};
@@ -185,8 +185,8 @@ impl<'a, T> Shared<'a, T> {
     /// The caller must uphold the full contract of `MatrixView::cast`.
     #[inline]
     pub(crate) unsafe fn cast<U>(self) -> Shared<'a, U> {
-        debug_assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<U>());
-        debug_assert_eq!(std::mem::align_of::<T>(), std::mem::align_of::<U>());
+        debug_assert_eq!(core::mem::size_of::<T>(), core::mem::size_of::<U>());
+        debug_assert_eq!(core::mem::align_of::<T>(), core::mem::align_of::<U>());
 
         Shared {
             ptr: self.ptr.cast::<U>(),
@@ -222,7 +222,7 @@ impl<'a, T> Shared<'a, T> {
         self.layout.contiguous().then(|| {
             // SAFETY: non-empty contiguous layout has non-negative unit strides and no holes
             // or sibling cells; ptr is non-null, aligned, and live for `'a`.
-            unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.layout.len()) }
+            unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.layout.len()) }
         })
     }
 
@@ -290,8 +290,8 @@ impl<'a, T> Exclusive<'a, T> {
     /// The caller must uphold the full contract of `MatrixViewMut::cast`.
     #[inline]
     pub(crate) unsafe fn cast<U>(self) -> Exclusive<'a, U> {
-        debug_assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<U>());
-        debug_assert_eq!(std::mem::align_of::<T>(), std::mem::align_of::<U>());
+        debug_assert_eq!(core::mem::size_of::<T>(), core::mem::size_of::<U>());
+        debug_assert_eq!(core::mem::align_of::<T>(), core::mem::align_of::<U>());
 
         Exclusive {
             ptr: self.ptr.cast::<U>(),
@@ -355,7 +355,7 @@ impl<'a, T> Exclusive<'a, T> {
         self.layout.contiguous().then(|| {
             // SAFETY: only non-empty contiguous logical elements are borrowed, never holes
             // or sibling cells; &mut self guarantees exclusive access.
-            unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.layout.len()) }
+            unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.layout.len()) }
         })
     }
 

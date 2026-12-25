@@ -1,5 +1,8 @@
 //! Integer powers of complex numbers.
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::Elementary as _;
 use broomstick_core::Scaled;
 use broomstick_core::compensated::DoubleDouble;
 

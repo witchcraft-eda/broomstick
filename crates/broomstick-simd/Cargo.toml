@@ -7,6 +7,16 @@ rust-version.workspace = true
 license.workspace = true
 description = "Bulk floating-point transforms, scans and compensated reductions"
 
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std"]
+std = ["broomstick-core/std", "broomstick-sum/std"]
+
 [dependencies]
-broomstick-core.workspace = true
-broomstick-sum.workspace = true
+broomstick-core = { workspace = true, default-features = false }
+broomstick-sum = { workspace = true, default-features = false }

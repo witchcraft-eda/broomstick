@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 description = "Streaming, compensated and extended-range sums and products"
 
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = ["std"]
 std = ["broomstick-core/std", "thiserror/std"]

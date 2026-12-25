@@ -1,6 +1,6 @@
 //! Strided 2D layout validation with signed `(rs, cs)` strides.
 
-use std::ops::Range;
+use core::ops::Range;
 
 mod error;
 mod shape;

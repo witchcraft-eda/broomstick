@@ -1,7 +1,7 @@
 //! `aarch64` ARM NEON 4-lane vector kernels matching [`super::portable`] bit-for-bit.
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::arch::aarch64::*;
+use core::arch::aarch64::*;
 
 use broomstick_sum::lanes::BlockedCompensated;
 

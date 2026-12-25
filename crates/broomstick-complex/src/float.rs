@@ -1,6 +1,9 @@
 //! Operations on dimensionless, floating-point complex values.
 
 use broomstick_core::compensated::{DoubleDouble, fast_two_sum, two_prod, two_sum};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Arithmetic as _, Elementary as _};
 use broomstick_sum::ProductAccumulator;
 
 use super::{Complex, Float};
@@ -403,7 +406,7 @@ pub(super) fn log_radius_near_one(x: f64, y: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::Complex;
-    use std::f64::consts::{FRAC_PI_2, LN_2};
+    use core::f64::consts::{FRAC_PI_2, LN_2};
 
     type C = Complex<f64>;
 

@@ -7,17 +7,21 @@ rust-version.workspace = true
 license.workspace = true
 description = "Cartesian complex numbers, elementary functions and typed coordinates"
 
+[lints]
+workspace = true
+
 [package.metadata.docs.rs]
 all-features = true
 
 [features]
-default = []
+default = ["std"]
+std = ["broomstick-core/std", "broomstick-sum/std"]
 serde = ["dep:serde"]
 
 [dependencies]
-broomstick-core.workspace = true
-broomstick-sum.workspace = true
-serde = { workspace = true, optional = true, features = ["derive"] }
+broomstick-core = { workspace = true, default-features = false }
+broomstick-sum = { workspace = true, default-features = false }
+serde = { workspace = true, optional = true, default-features = false, features = ["derive"] }
 
 [dev-dependencies]
 serde_json.workspace = true

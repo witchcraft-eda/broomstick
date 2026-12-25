@@ -160,7 +160,13 @@ fn phasors_conversions_formatting_and_iterator_products() {
     assert_eq!(format!("{:e}", C::new(1.0, -0.0)), "1e0 + 0e0i");
 
     assert_eq!(C::cis(0.0), C::ONE);
-    assert_eq!(C::cis(0.75), C::new(0.75_f64.cos(), 0.75_f64.sin()));
+    assert_eq!(
+        C::cis(0.75),
+        C::new(
+            broomstick_complex::Elementary::cos(0.75),
+            broomstick_complex::Elementary::sin(0.75)
+        )
+    );
 
     let values = [C::I, z, C::I];
 

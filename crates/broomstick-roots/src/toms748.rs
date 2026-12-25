@@ -1,6 +1,6 @@
 //! Alefeld-Potra-Shi (ACM TOMS Algorithm 748) bracketed root finder.
 
-use std::ops::ControlFlow;
+use core::ops::ControlFlow;
 
 use broomstick_core::Float;
 

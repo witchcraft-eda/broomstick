@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -9,6 +10,9 @@
 //! The separate NEON and portable Rust backends keep this crate usable on
 //! stable Rust while `std::simd` remains nightly-only
 //! ([rust-lang/rust#86656](https://github.com/rust-lang/rust/issues/86656)).
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 use broomstick_core::Float;
 

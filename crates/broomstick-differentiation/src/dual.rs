@@ -959,6 +959,7 @@ pub fn derivative<F: Float>(mut f: impl FnMut(Dual<F>) -> Dual<F>, x: F) -> (F, 
 #[cfg(test)]
 mod tests {
     use core::ops::{Add, Div, Mul, Sub};
+    use std::format;
 
     use super::*;
 

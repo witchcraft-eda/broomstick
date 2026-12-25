@@ -1,6 +1,9 @@
 //! Principal powers for real and complex exponents.
 
 use broomstick_core::scaled::{decompose, exp_product, scale_pow2};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Arithmetic as _, Elementary as _};
 use broomstick_core::{Scaled, compensated::DoubleDouble};
 
 use super::float::{LN_2_LO, log_radius_near_one};
@@ -247,7 +250,7 @@ fn scale_exp_dd(direction: Complex<f64>, log_radius: DoubleDouble) -> Complex<f6
         if v == 0.0 {
             v
         } else {
-            exp_product(hi, v * corr, f64::exp)
+            exp_product(hi, v * corr, <f64 as broomstick_core::Elementary>::exp)
         }
     })
 }

@@ -1,6 +1,6 @@
 //! Traverse only logical cells, keeping mutable front and back cursors disjoint.
 
-use std::{iter::FusedIterator, ops::Range};
+use core::{iter::FusedIterator, ops::Range};
 
 use super::{Exclusive, Shared};
 use crate::layout::Layout;
@@ -28,7 +28,7 @@ impl<'a, T> Exclusive<'a, T> {
             ElementsMutState::Contiguous([].iter_mut())
         } else if self.layout.contiguous() {
             // SAFETY: consumes self; borrows only non-empty contiguous logical elements.
-            let slice = unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), len) };
+            let slice = unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), len) };
             ElementsMutState::Contiguous(slice.iter_mut())
         } else {
             ElementsMutState::Strided {
@@ -130,7 +130,7 @@ impl Coordinates {
 }
 
 enum ElementsState<'a, T> {
-    Contiguous(std::slice::Iter<'a, T>),
+    Contiguous(core::slice::Iter<'a, T>),
     Strided {
         parent: Shared<'a, T>,
         remaining: Coordinates,
@@ -244,7 +244,7 @@ pub(crate) struct ElementsMut<'a, T> {
 }
 
 enum ElementsMutState<'a, T> {
-    Contiguous(std::slice::IterMut<'a, T>),
+    Contiguous(core::slice::IterMut<'a, T>),
     Strided {
         parent: Exclusive<'a, T>,
         remaining: Coordinates,

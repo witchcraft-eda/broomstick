@@ -1,3 +1,6 @@
+use std::vec;
+use std::vec::Vec;
+
 use super::{neon, portable};
 
 #[test]

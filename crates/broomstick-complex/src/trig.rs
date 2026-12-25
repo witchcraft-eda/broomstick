@@ -1,8 +1,11 @@
 //! Circular and hyperbolic functions of dimensionless complex numbers.
 
-use std::f64::consts::{FRAC_PI_2, LN_2};
+use core::f64::consts::{FRAC_PI_2, LN_2};
 
 use broomstick_core::scaled::scaled_exp_product;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Arithmetic as _, Elementary as _};
 
 use super::{Complex, Float};
 

@@ -96,9 +96,17 @@ macro_rules! reference {
                     let x = Interval::point(decode(c[2])).unwrap();
                     let actual = match c[1] {
                         "exp" => x.exp(),
+                        "exp2" => x.exp2(),
                         "ln" => x.ln().unwrap(),
+                        "log2" => x.log2().unwrap(),
+                        "log10" => x.log10().unwrap(),
                         "tan" => x.tan().unwrap(),
                         "atan" => x.atan(),
+                        "asin" => x.asin().unwrap(),
+                        "acos" => x.acos().unwrap(),
+                        "sinh" => x.sinh(),
+                        "cosh" => x.cosh(),
+                        "tanh" => x.tanh(),
                         _ => unreachable!(),
                     };
                     let reference = Interval::from_bounds(decode(c[3]), decode(c[4])).unwrap();

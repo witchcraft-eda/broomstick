@@ -129,5 +129,92 @@ fn elementary_interval_functions_enclose_interior_samples() {
                 "tan({x}) not in {tiv_tan}"
             );
         }
+
+        // Hyperbolic, exp2/log2/log10, powf, asin/acos, and atan2 isotonicity.
+        let iv_sinh = iv.sinh();
+        let iv_cosh = iv.cosh();
+        let iv_tanh = iv.tanh();
+        let iv_exp2 = iv.exp2();
+        let piv_log2 = piv.log2().unwrap();
+        let piv_log10 = piv.log10().unwrap();
+        let piv_powf = piv.powf(iv).unwrap();
+
+        for k in 0..=4 {
+            let x = a + f64::from(k) * 0.25 * (b - a);
+            let px = pa + f64::from(k) * 0.25 * (pb - pa);
+            let pt = Interval::point(x).unwrap();
+            let ppt = Interval::point(px).unwrap();
+
+            assert!(pt.sinh().is_subset_of(iv_sinh));
+            assert!(pt.cosh().is_subset_of(iv_cosh));
+            assert!(pt.tanh().is_subset_of(iv_tanh));
+            assert!(pt.exp2().is_subset_of(iv_exp2));
+            assert!(ppt.log2().unwrap().is_subset_of(piv_log2));
+            assert!(ppt.log10().unwrap().is_subset_of(piv_log10));
+            assert!(ppt.powf(pt).unwrap().is_subset_of(piv_powf));
+        }
+
+        let ua = rng.range(-0.95, 0.5);
+        let ub = (ua + rng.range(0.0, 0.45)).min(0.95);
+        let uiv = Interval::from_bounds(ua, ub).unwrap();
+        let uiv_asin = uiv.asin().unwrap();
+        let uiv_acos = uiv.acos().unwrap();
+
+        for k in 0..=4 {
+            let x = ua + f64::from(k) * 0.25 * (ub - ua);
+            let pt = Interval::point(x).unwrap();
+
+            assert!(pt.asin().unwrap().is_subset_of(uiv_asin));
+            assert!(pt.acos().unwrap().is_subset_of(uiv_acos));
+        }
+
+        let xa = rng.range(-3.0, 3.0);
+        let xb = xa + rng.range(0.0, 2.0);
+        let xiv = Interval::from_bounds(xa, xb).unwrap();
+        let iv_atan2 = iv.atan2(xiv);
+
+        for k in 0..=4 {
+            let y = a + f64::from(k) * 0.25 * (b - a);
+            let x = xa + f64::from(k) * 0.25 * (xb - xa);
+
+            if x != 0.0 || y != 0.0 {
+                let pt = Interval::point(y)
+                    .unwrap()
+                    .atan2(Interval::point(x).unwrap());
+
+                assert!(
+                    pt.is_subset_of(iv_atan2),
+                    "atan2({y}, {x}) = {pt} not in {iv_atan2} for {iv}, {xiv}"
+                );
+            }
+        }
     }
+
+    // Domain errors on asin, acos, log2, log10, powf, and empty atan2([0,0], [0,0]).
+    assert!(
+        Interval::from_bounds(-1.5_f64, 0.5)
+            .unwrap()
+            .asin()
+            .is_err()
+    );
+    assert!(Interval::from_bounds(0.5_f64, 1.5).unwrap().acos().is_err());
+    assert!(
+        Interval::from_bounds(-1.0_f64, 2.0)
+            .unwrap()
+            .log2()
+            .is_err()
+    );
+    assert!(
+        Interval::from_bounds(0.0_f64, 2.0)
+            .unwrap()
+            .log10()
+            .is_err()
+    );
+    assert!(
+        Interval::from_bounds(-1.0_f64, 2.0)
+            .unwrap()
+            .powf(Interval::ONE)
+            .is_err()
+    );
+    assert!(Interval::<f64>::ZERO.atan2(Interval::ZERO).is_empty());
 }

@@ -30,7 +30,7 @@
 //! }
 //! ```
 
-use std::cmp::Ordering;
+use core::cmp::Ordering;
 
 use crate::{EnclosureError, EnclosureScalar, kernel as k};
 
@@ -163,7 +163,7 @@ impl<F: EnclosureScalar> Endpoint<F> {
     }
 }
 
-impl<F: EnclosureScalar> std::ops::Neg for Endpoint<F> {
+impl<F: EnclosureScalar> core::ops::Neg for Endpoint<F> {
     type Output = Self;
 
     fn neg(self) -> Self {

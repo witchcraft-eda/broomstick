@@ -249,7 +249,7 @@ assert abs(atan_ref_frac(D(1))[0] - F(PI[0]) / 4) < F(1, 10 ** 400)
 
 elem_rows = [
     '# precision op input_bits reference_lower_bits reference_upper_bits',
-    '# 1200-digit directed Decimal intervals with proven series remainders for exp, ln, tan, atan.',
+    '# 1200-digit directed Decimal intervals with proven series remainders for certified elementary functions.',
 ]
 for precision in [32, 64]:
     inf = 0x7f800000 if precision == 32 else 0x7ff0000000000000
@@ -276,6 +276,102 @@ for precision in [32, 64]:
     for bits in atan_inputs:
         lo_f, hi_f = atan_ref_frac(D.from_float(value(bits, precision)))
         elem_rows.append(f'{precision} atan {bits:x} {rounded(lo_f, precision)[0]:x} {rounded(hi_f, precision)[1]:x}')
+
+    # Additional certified elementary functions: exp2, log2, log10, sinh, cosh, tanh, asin, acos.
+    exp2_inputs = [to_bits(-10.5), to_bits(-1.0), to_bits(-0.25), to_bits(0.0), to_bits(0.5), to_bits(3.0), to_bits(10.25)]
+    for bits in exp2_inputs:
+        x_dec = D.from_float(value(bits, precision))
+        if x_dec == int(x_dec):
+            k = int(x_dec)
+            lo_f = hi_f = F(1 << k) if k >= 0 else F(1, 1 << (-k))
+        else:
+            x_ln2 = mul(point(x_dec), LN2)
+            lo_f = exp_ref_frac(x_ln2[0])[0]
+            hi_f = exp_ref_frac(x_ln2[1])[1]
+        elem_rows.append(f'{precision} exp2 {bits:x} {rounded(lo_f, precision)[0]:x} {rounded(hi_f, precision)[1]:x}')
+
+    ln10_lo_f, ln10_hi_f = ln_ref_frac(10.0)
+    ln2_lo_f, ln2_hi_f = F(LN2[0]), F(LN2[1])
+    for bits in [1, to_bits(0.25), to_bits(0.5), to_bits(1.0), to_bits(2.0), to_bits(3.0), to_bits(10.0), to_bits(100.0)]:
+        v = value(bits, precision)
+        m, e = math.frexp(v)
+        lo_ln, hi_ln = ln_ref_frac(v)
+        if m == 0.5:
+            l2_lo = l2_hi = F(e - 1)
+        else:
+            l2_lo = lo_ln / ln2_lo_f if lo_ln < 0 else lo_ln / ln2_hi_f
+            l2_hi = hi_ln / ln2_hi_f if hi_ln < 0 else hi_ln / ln2_lo_f
+        if v == 1.0:
+            l10_lo = l10_hi = F(0)
+        elif v == 10.0:
+            l10_lo = l10_hi = F(1)
+        elif v == 100.0:
+            l10_lo = l10_hi = F(2)
+        else:
+            l10_lo = lo_ln / ln10_lo_f if lo_ln < 0 else lo_ln / ln10_hi_f
+            l10_hi = hi_ln / ln10_hi_f if hi_ln < 0 else hi_ln / ln10_lo_f
+        elem_rows.append(f'{precision} log2 {bits:x} {rounded(l2_lo, precision)[0]:x} {rounded(l2_hi, precision)[1]:x}')
+        elem_rows.append(f'{precision} log10 {bits:x} {rounded(l10_lo, precision)[0]:x} {rounded(l10_hi, precision)[1]:x}')
+
+    for bits in [1, to_bits(0.0), to_bits(-1e-6), to_bits(1e-6), to_bits(-0.5), to_bits(0.5), to_bits(-2.0), to_bits(2.0), to_bits(10.0), to_bits(-10.0)]:
+        x_dec = D.from_float(value(bits, precision))
+        if x_dec == 0:
+            sh_lo = sh_hi = th_lo = th_hi = F(0)
+            ch_lo = ch_hi = F(1)
+        elif x_dec.copy_abs() < D('1e-20'):
+            u = F(x_dec.copy_abs())
+            u2 = u * u
+            u3 = u2 * u
+            sh_lo, sh_hi = u + u3 / 6, u + u3 / 5
+            ch_lo, ch_hi = F(1) + u2 / 2, F(1) + u2 / 2 + u2 * u2 / 20
+            th_lo, th_hi = u - u3 / 3, u - u3 / 4
+            if x_dec < 0:
+                sh_lo, sh_hi = -sh_hi, -sh_lo
+                th_lo, th_hi = -th_hi, -th_lo
+        else:
+            e_lo, e_hi = exp_ref_frac(x_dec)
+            sh_lo = (e_lo - F(1) / e_lo) / 2
+            sh_hi = (e_hi - F(1) / e_hi) / 2
+            ax_lo, ax_hi = exp_ref_frac(x_dec.copy_abs())
+            ch_lo = (ax_lo + F(1) / ax_lo) / 2
+            ch_hi = (ax_hi + F(1) / ax_hi) / 2
+            two_x = UP.multiply(x_dec, D(2))
+            assert two_x == DOWN.multiply(x_dec, D(2))
+            e2_lo, e2_hi = exp_ref_frac(two_x)
+            th_lo = (e2_lo - 1) / (e2_lo + 1)
+            th_hi = (e2_hi - 1) / (e2_hi + 1)
+        elem_rows.append(f'{precision} sinh {bits:x} {rounded(sh_lo, precision)[0]:x} {rounded(sh_hi, precision)[1]:x}')
+        elem_rows.append(f'{precision} cosh {bits:x} {rounded(ch_lo, precision)[0]:x} {rounded(ch_hi, precision)[1]:x}')
+        elem_rows.append(f'{precision} tanh {bits:x} {rounded(th_lo, precision)[0]:x} {rounded(th_hi, precision)[1]:x}')
+
+    for bits in [1, to_bits(-1.0), to_bits(-0.9), to_bits(-0.5), to_bits(-1e-6), to_bits(0.0), to_bits(1e-6), to_bits(0.5), to_bits(0.9), to_bits(1.0)]:
+        x_dec = D.from_float(value(bits, precision))
+        if x_dec == 0:
+            as_lo = as_hi = F(0)
+            ac_lo, ac_hi = F(PI[0]) / 2, F(PI[1]) / 2
+        elif x_dec == 1:
+            as_lo, as_hi = F(PI[0]) / 2, F(PI[1]) / 2
+            ac_lo = ac_hi = F(0)
+        elif x_dec == -1:
+            as_lo, as_hi = -F(PI[1]) / 2, -F(PI[0]) / 2
+            ac_lo, ac_hi = F(PI[0]), F(PI[1])
+        else:
+            root = sqrt_iv(sub(point(1), mul(point(x_dec), point(x_dec))))
+            ratio_as = div(point(x_dec), root)
+            as_lo = atan_ref_frac(ratio_as[0])[0]
+            as_hi = atan_ref_frac(ratio_as[1])[1]
+            if x_dec > 0:
+                ratio_ac = div(root, point(x_dec))
+                ac_lo = atan_ref_frac(ratio_ac[0])[0]
+                ac_hi = atan_ref_frac(ratio_ac[1])[1]
+            else:
+                ratio_ac = div(root, point(x_dec.copy_negate()))
+                a_lo = atan_ref_frac(ratio_ac[0])[0]
+                a_hi = atan_ref_frac(ratio_ac[1])[1]
+                ac_lo = F(PI[0]) - a_hi
+                ac_hi = F(PI[1]) - a_lo
+        elem_rows.append(f'{precision} asin {bits:x} {rounded(as_lo, precision)[0]:x} {rounded(as_hi, precision)[1]:x}')
+        elem_rows.append(f'{precision} acos {bits:x} {rounded(ac_lo, precision)[0]:x} {rounded(ac_hi, precision)[1]:x}')
 
 ROOT.joinpath('enclosure_elem_reference.txt').write_text('\n'.join(elem_rows) + '\n')
 print('Wrote exact arithmetic and bounded high-precision trig and elementary fixtures.')

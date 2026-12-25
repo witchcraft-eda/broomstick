@@ -3,7 +3,7 @@
 //! Integer quotient and remainder select adjacent representable endpoints, including gradual
 //! underflow and overflow.
 
-use std::cmp::Ordering;
+use core::cmp::Ordering;
 
 #[cfg(feature = "exact")]
 use num_bigint::{BigInt, BigUint};
@@ -97,8 +97,8 @@ impl<F: EnclosureScalar> Binary for Endpoint<F> {
 
 // The private kernel also operates on integer encodings. Keep those
 // implementation details out of the public scalar contract.
-pub trait Binary: Copy + std::fmt::Debug + std::fmt::Display {
-    type Encoding: Copy + std::fmt::Debug;
+pub trait Binary: Copy + core::fmt::Debug + core::fmt::Display {
+    type Encoding: Copy + core::fmt::Debug;
     const ZERO_BOUNDS: (Self::Encoding, Self::Encoding);
     const ONE_BITS: Self::Encoding;
     const FRACTION: u32;
@@ -112,9 +112,9 @@ pub trait Binary: Copy + std::fmt::Debug + std::fmt::Display {
     fn encoding_bits(bits: Self::Encoding) -> u64;
 }
 
-impl<F: EnclosureScalar> std::fmt::Display for Endpoint<F> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.to_float(), f)
+impl<F: EnclosureScalar> core::fmt::Display for Endpoint<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.to_float(), f)
     }
 }
 

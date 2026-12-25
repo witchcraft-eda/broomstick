@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
@@ -5,6 +6,9 @@
 //! Basic arithmetic works on fixed-size binary endpoints. Decimal parsing,
 //! formatting and trigonometric range reduction can allocate for exact arithmetic.
 //! Use [`Interval::square`] for a repeated factor whose two occurrences must agree.
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 mod batch;
 pub mod conversion;
@@ -16,8 +20,8 @@ mod functions;
 mod hardware;
 mod kernel;
 
-use std::fmt::{self, Display};
-use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+use core::fmt::{self, Display};
+use core::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use kernel as k;
 
@@ -549,6 +553,12 @@ impl<F: EnclosureScalar> Interval<F> {
         Self::raw(functions::exp(self.bounds))
     }
 
+    /// Base-two exponential `2^x`.
+    #[cfg(feature = "exact")]
+    pub fn exp2(self) -> Self {
+        Self::raw(functions::exp2(self.bounds))
+    }
+
     /// Natural logarithm `ln(x)`.
     ///
     /// # Errors
@@ -559,10 +569,87 @@ impl<F: EnclosureScalar> Interval<F> {
         Ok(Self::raw(functions::ln(self.bounds)?))
     }
 
+    /// Base-two logarithm `log2(x)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if any part of a nonempty interval is `<= 0`.
+    #[cfg(feature = "exact")]
+    pub fn log2(self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::log2(self.bounds)?))
+    }
+
+    /// Base-ten logarithm `log10(x)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if any part of a nonempty interval is `<= 0`.
+    #[cfg(feature = "exact")]
+    pub fn log10(self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::log10(self.bounds)?))
+    }
+
+    /// General real power `self^exp` for strictly positive bases (`self > 0`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if `self` is nonempty and contains values `<= 0`.
+    #[cfg(feature = "exact")]
+    pub fn powf(self, exp: Self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::powf(self.bounds, exp.bounds)?))
+    }
+
+    /// Principal inverse sine `asin(x)` in radians.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if any part of a nonempty interval lies outside `[-1, 1]`.
+    #[cfg(feature = "exact")]
+    pub fn asin(self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::asin(self.bounds)?))
+    }
+
+    /// Principal inverse cosine `acos(x)` in radians.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if any part of a nonempty interval lies outside `[-1, 1]`.
+    #[cfg(feature = "exact")]
+    pub fn acos(self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::acos(self.bounds)?))
+    }
+
     /// Principal inverse tangent `atan(x)` in radians.
     #[cfg(feature = "exact")]
     pub fn atan(self) -> Self {
         Self::raw(functions::atan(self.bounds))
+    }
+
+    /// Four-quadrant inverse tangent `atan2(self, x)` in radians.
+    ///
+    /// Returns empty when either operand is empty or both operands are `[0, 0]`.
+    /// Boxes crossing the negative real branch cut or containing the origin enclose `[-π, π]`.
+    #[cfg(feature = "exact")]
+    pub fn atan2(self, x: Self) -> Self {
+        Self::raw(functions::atan2(self.bounds, x.bounds))
+    }
+
+    /// Hyperbolic sine `sinh(x)`.
+    #[cfg(feature = "exact")]
+    pub fn sinh(self) -> Self {
+        Self::raw(functions::sinh(self.bounds))
+    }
+
+    /// Hyperbolic cosine `cosh(x)`.
+    #[cfg(feature = "exact")]
+    pub fn cosh(self) -> Self {
+        Self::raw(functions::cosh(self.bounds))
+    }
+
+    /// Hyperbolic tangent `tanh(x)`.
+    #[cfg(feature = "exact")]
+    pub fn tanh(self) -> Self {
+        Self::raw(functions::tanh(self.bounds))
     }
 }
 

@@ -42,7 +42,7 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
         // masking traps and setting RNE with gradual underflow. Opaque outputs
         // establish compiler dependencies for dependent string parsing.
         unsafe {
-            std::arch::asm!(
+            core::arch::asm!(
                 "mrs {saved}, fpcr",
                 "msr fpcr, xzr",
                 "/* {lp} {ll} {up} {ul} */",
@@ -63,8 +63,8 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
         // SAFETY: entry assembly left both valid UTF-8 slices unchanged.
         let (lower, upper) = unsafe {
             (
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(lp, ll)),
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(up, ul)),
+                core::str::from_utf8_unchecked(core::slice::from_raw_parts(lp, ll)),
+                core::str::from_utf8_unchecked(core::slice::from_raw_parts(up, ul)),
             )
         };
 
@@ -73,7 +73,7 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
         // SAFETY: `result` is initialized before this opaque memory access.
         // The scope restores exactly the control word captured at entry.
         unsafe {
-            std::arch::asm!(
+            core::arch::asm!(
                 "msr fpcr, {saved}",
                 "/* {result} */",
                 saved = in(reg) saved,
@@ -104,7 +104,7 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
 
                     // SAFETY: restores the thread's original MXCSR saved on entry.
                     unsafe {
-                        std::arch::asm!(
+                        core::arch::asm!(
                             "ldmxcsr [{ptr}]",
                             ptr = in(reg) &saved,
                             options(nostack, preserves_flags)
@@ -125,7 +125,7 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
         // underflow state while preserving all four slice pointer/length registers
         // as opaque compiler barriers so parsing cannot be hoisted before ldmxcsr.
         unsafe {
-            std::arch::asm!(
+            core::arch::asm!(
                 "stmxcsr [{saved}]",
                 "ldmxcsr [{default_word}]",
                 "/* {lp} {ll} {up} {ul} */",
@@ -147,8 +147,8 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
         // SAFETY: entry assembly left both valid UTF-8 slices unchanged.
         let (lower, upper) = unsafe {
             (
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(lp, ll)),
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(up, ul)),
+                core::str::from_utf8_unchecked(core::slice::from_raw_parts(lp, ll)),
+                core::str::from_utf8_unchecked(core::slice::from_raw_parts(up, ul)),
             )
         };
 
@@ -157,7 +157,7 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
         // SAFETY: `result` is initialized before this opaque memory dependency,
         // preventing parsing from sinking past the MXCSR restoration.
         unsafe {
-            std::arch::asm!(
+            core::arch::asm!(
                 "ldmxcsr [{saved}]",
                 "/* {result} */",
                 saved = in(reg) &saved,
@@ -189,7 +189,7 @@ pub(super) struct Batch {
     saved: u64,
     // The rounding state belongs to this thread; neither the token nor a
     // reference to it may cross a thread boundary. This marker allocates nothing.
-    thread: std::marker::PhantomData<*mut ()>,
+    thread: core::marker::PhantomData<*mut ()>,
 }
 
 impl Batch {
@@ -202,13 +202,13 @@ impl Batch {
 
             Self {
                 saved,
-                thread: std::marker::PhantomData,
+                thread: core::marker::PhantomData,
             }
         }
 
         #[cfg(not(target_arch = "aarch64"))]
         Self {
-            thread: std::marker::PhantomData,
+            thread: core::marker::PhantomData,
         }
     }
 
@@ -271,7 +271,7 @@ impl Drop for Batch {
 
 #[cfg(target_arch = "aarch64")]
 mod arch {
-    use std::arch::{aarch64::*, asm};
+    use core::arch::{aarch64::*, asm};
 
     use super::Operation;
 

@@ -117,6 +117,45 @@ fn ln2() -> &'static (Rational, Rational) {
     &LN2
 }
 
+// ln(10) = 3 * ln(2) + ln(5/4), with ln(5/4) = 2 * sum_{i >= 0} 1 / ((2i + 1) * 9^(2i + 1)).
+// Width < 2^-238.
+fn ln10() -> &'static (Rational, Rational) {
+    static LN10: LazyLock<(Rational, Rational)> = LazyLock::new(|| {
+        let scale = BigUint::one() << 256usize;
+        let mut power = BigUint::from(9u32);
+        let mut lower = BigInt::zero();
+        let mut upper = BigInt::zero();
+
+        for i in 0u32.. {
+            let d = &power * BigUint::from(2 * i + 1);
+            let term = &scale / &d;
+            let lo = BigInt::from(term.clone());
+            let hi = &lo + if &term * &d == scale { 0 } else { 1 };
+
+            if term.is_zero() {
+                upper += 2;
+                break;
+            }
+
+            lower += lo;
+            upper += hi;
+            power *= 81u32;
+        }
+
+        let denominator = BigInt::from(scale);
+        let l54_lo = Rational::new(2 * lower, denominator.clone());
+        let l54_hi = Rational::new(2 * upper, denominator);
+        let (l2_lo, l2_hi) = ln2();
+
+        (
+            l2_lo * k::integer(3) + l54_lo,
+            l2_hi * k::integer(3) + l54_hi,
+        )
+    });
+
+    &LN10
+}
+
 type Fixed = (BigInt, BigInt);
 
 fn fixed(value: &Rational, scale: &BigInt) -> Fixed {
@@ -355,6 +394,62 @@ fn exp_taylor(range: &(Rational, Rational)) -> (Rational, Rational) {
     )
 }
 
+fn exp_rat(rx: &Rational) -> (Rational, Rational) {
+    if rx.is_zero() {
+        return (k::integer(1), k::integer(1));
+    }
+
+    let (l2_lo, l2_hi) = ln2();
+    let l2_mid = (l2_lo + l2_hi) / k::integer(2);
+    let q = rx / &l2_mid + Rational::new(BigInt::one(), BigInt::from(2));
+    let k_int = q.numer().div_floor(q.denom());
+    let k_rat = Rational::from_integer(k_int.clone());
+
+    let r = if k_rat.is_negative() {
+        (rx - &k_rat * l2_lo, rx - &k_rat * l2_hi)
+    } else {
+        (rx - &k_rat * l2_hi, rx - &k_rat * l2_lo)
+    };
+
+    let (lo, hi) = exp_taylor(&r);
+    let k_i32 = k_int
+        .to_string()
+        .parse::<i32>()
+        .expect("reduced exp exponent fits i32");
+
+    let scale_pow2 = |v: Rational| -> Rational {
+        if k_i32 >= 0 {
+            v * Rational::from_integer(BigInt::one() << k_i32 as usize)
+        } else {
+            v / Rational::from_integer(BigInt::one() << (-k_i32) as usize)
+        }
+    };
+
+    (scale_pow2(lo), scale_pow2(hi))
+}
+
+fn exp_rat_to_float<F: k::Binary>(rx: &Rational, up: bool) -> F {
+    if rx.is_zero() {
+        return k::one();
+    }
+
+    if *rx >= k::integer(1024) {
+        return if up {
+            k::infinity(false)
+        } else {
+            F::from_bits(F::INFINITY_BITS - 1)
+        };
+    }
+
+    if *rx <= k::integer(-1024) {
+        return if up { F::from_bits(1) } else { k::zero() };
+    }
+
+    let (lo, hi) = exp_rat(rx);
+
+    k::round(if up { &hi } else { &lo }, up)
+}
+
 fn exp_point<F: k::Binary>(x: F, up: bool) -> F {
     if k::is_zero(x) {
         return k::one();
@@ -398,48 +493,94 @@ fn exp_point<F: k::Binary>(x: F, up: bool) -> F {
         return k::round(&val, up);
     }
 
-    let (l2_lo, l2_hi) = ln2();
-    let l2_mid = (l2_lo + l2_hi) / k::integer(2);
-    let q = &rx / &l2_mid + Rational::new(BigInt::one(), BigInt::from(2));
-    let k_int = q.numer().div_floor(q.denom());
-    let k_rat = Rational::from_integer(k_int.clone());
+    let (lo, hi) = exp_rat(&rx);
 
-    let r = if k_rat.is_negative() {
-        (&rx - &k_rat * l2_lo, &rx - &k_rat * l2_hi)
-    } else {
-        (&rx - &k_rat * l2_hi, &rx - &k_rat * l2_lo)
-    };
-
-    let (lo, hi) = exp_taylor(&r);
-    let k_i32 = k_int
-        .to_string()
-        .parse::<i32>()
-        .expect("reduced exp exponent fits i32");
-
-    let scale_pow2 = |v: Rational| -> Rational {
-        if k_i32 >= 0 {
-            v * Rational::from_integer(BigInt::one() << k_i32 as usize)
-        } else {
-            v / Rational::from_integer(BigInt::one() << (-k_i32) as usize)
-        }
-    };
-
-    let val = scale_pow2(if up { hi } else { lo });
-
-    k::round(&val, up)
+    k::round(if up { &hi } else { &lo }, up)
 }
 
 pub(super) fn exp<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
     bounds.map(|(a, b)| (exp_point(a, false), exp_point(b, true)))
 }
 
-fn ln_point<F: k::Binary>(x: F, up: bool) -> F {
-    if !k::is_finite(x) {
-        return k::infinity(false);
+fn exp2_point<F: k::Binary>(x: F, up: bool) -> F {
+    if k::is_zero(x) {
+        return k::one();
     }
 
+    if !k::is_finite(x) {
+        return if k::negative(x) {
+            k::zero()
+        } else {
+            k::infinity(false)
+        };
+    }
+
+    let (sig, pow) = k::decode(x);
+    let e_log2 = pow + sig.ilog2() as i32;
+
+    if e_log2 >= 11 {
+        return if k::negative(x) {
+            if up { F::from_bits(1) } else { k::zero() }
+        } else if up {
+            k::infinity(false)
+        } else {
+            F::from_bits(F::INFINITY_BITS - 1)
+        };
+    }
+
+    let rx = k::rational(x);
+    let half = Rational::new(BigInt::one(), BigInt::from(2));
+    let shifted = &rx + &half;
+    let k_int = shifted.numer().div_floor(shifted.denom());
+    let k_i32 = k_int
+        .to_string()
+        .parse::<i32>()
+        .expect("reduced exp2 exponent fits i32");
+
+    if k_i32 > F::BIAS + 2 {
+        return if up {
+            k::infinity(false)
+        } else {
+            F::from_bits(F::INFINITY_BITS - 1)
+        };
+    }
+
+    if k_i32 < -1080 {
+        return if up { F::from_bits(1) } else { k::zero() };
+    }
+
+    let frac = &rx - Rational::from_integer(k_int);
+
+    let (lo, hi) = if frac.is_zero() {
+        (k::integer(1), k::integer(1))
+    } else {
+        let (l2_lo, l2_hi) = ln2();
+        let r = if frac.is_negative() {
+            (&frac * l2_hi, &frac * l2_lo)
+        } else {
+            (&frac * l2_lo, &frac * l2_hi)
+        };
+
+        exp_taylor(&r)
+    };
+
+    let base = if up { hi } else { lo };
+    let val = if k_i32 >= 0 {
+        base * Rational::from_integer(BigInt::one() << k_i32 as usize)
+    } else {
+        base / Rational::from_integer(BigInt::one() << (-k_i32) as usize)
+    };
+
+    k::round(&val, up)
+}
+
+pub(super) fn exp2<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
+    bounds.map(|(a, b)| (exp2_point(a, false), exp2_point(b, true)))
+}
+
+fn ln_rat<F: k::Binary>(x: F) -> (Rational, Rational) {
     if k::cmp(x, k::one()).is_eq() {
-        return k::zero();
+        return (k::integer(0), k::integer(0));
     }
 
     let (sig, pow) = k::decode(x);
@@ -489,23 +630,35 @@ fn ln_point<F: k::Binary>(x: F, up: bool) -> F {
 
     let (l2_lo, l2_hi) = ln2();
     let e_rat = k::integer(i64::from(e));
-    let val = if up {
-        ln_m_hi
-            + if e >= 0 {
-                &e_rat * l2_hi
-            } else {
-                &e_rat * l2_lo
-            }
-    } else {
+
+    (
         ln_m_lo
             + if e >= 0 {
                 &e_rat * l2_lo
             } else {
                 &e_rat * l2_hi
-            }
-    };
+            },
+        ln_m_hi
+            + if e >= 0 {
+                &e_rat * l2_hi
+            } else {
+                &e_rat * l2_lo
+            },
+    )
+}
 
-    k::round(&val, up)
+fn ln_point<F: k::Binary>(x: F, up: bool) -> F {
+    if !k::is_finite(x) {
+        return k::infinity(false);
+    }
+
+    if k::cmp(x, k::one()).is_eq() {
+        return k::zero();
+    }
+
+    let (lo, hi) = ln_rat(x);
+
+    k::round(if up { &hi } else { &lo }, up)
 }
 
 pub(super) fn ln<F: k::Binary>(
@@ -520,6 +673,111 @@ pub(super) fn ln<F: k::Binary>(
     }
 
     Ok(Some((ln_point(a, false), ln_point(b, true))))
+}
+
+fn log_base_point<F: k::Binary>(x: F, base_ln: &(Rational, Rational), up: bool) -> F {
+    if !k::is_finite(x) {
+        return k::infinity(false);
+    }
+
+    if k::cmp(x, k::one()).is_eq() {
+        return k::zero();
+    }
+
+    let (ln_lo, ln_hi) = ln_rat(x);
+    let val = if up {
+        if ln_hi.is_negative() {
+            &ln_hi / &base_ln.1
+        } else {
+            &ln_hi / &base_ln.0
+        }
+    } else if ln_lo.is_negative() {
+        &ln_lo / &base_ln.0
+    } else {
+        &ln_lo / &base_ln.1
+    };
+
+    k::round(&val, up)
+}
+
+pub(super) fn log2<F: k::Binary>(
+    bounds: Option<(F, F)>,
+) -> Result<Option<(F, F)>, super::EnclosureError> {
+    let Some((a, b)) = bounds else {
+        return Ok(None);
+    };
+
+    if k::cmp(a, k::zero()).is_le() {
+        return Err(super::EnclosureError::OutsideDomain);
+    }
+
+    let eval = |x: F, up: bool| {
+        if k::is_finite(x) {
+            let (sig, pow) = k::decode(x);
+
+            if sig.is_power_of_two() {
+                let exact = pow + sig.ilog2() as i32;
+                return k::round(&k::integer(i64::from(exact)), up);
+            }
+        }
+
+        log_base_point(x, ln2(), up)
+    };
+
+    Ok(Some((eval(a, false), eval(b, true))))
+}
+
+pub(super) fn log10<F: k::Binary>(
+    bounds: Option<(F, F)>,
+) -> Result<Option<(F, F)>, super::EnclosureError> {
+    let Some((a, b)) = bounds else {
+        return Ok(None);
+    };
+
+    if k::cmp(a, k::zero()).is_le() {
+        return Err(super::EnclosureError::OutsideDomain);
+    }
+
+    let base = ln10();
+
+    Ok(Some((
+        log_base_point(a, base, false),
+        log_base_point(b, base, true),
+    )))
+}
+
+pub(super) fn powf<F: k::Binary>(
+    base: Option<(F, F)>,
+    exponent: Option<(F, F)>,
+) -> Result<Option<(F, F)>, super::EnclosureError> {
+    let (Some((a, b)), Some((c, d))) = (base, exponent) else {
+        return Ok(None);
+    };
+
+    if k::cmp(a, k::zero()).is_le() {
+        return Err(super::EnclosureError::OutsideDomain);
+    }
+
+    if k::is_finite(a) && k::is_finite(b) && k::is_finite(c) && k::is_finite(d) {
+        let ln_lo = ln_rat(a).0;
+        let ln_hi = ln_rat(b).1;
+        let rc = k::rational(c);
+        let rd = k::rational(d);
+        let products = [&ln_lo * &rc, &ln_lo * &rd, &ln_hi * &rc, &ln_hi * &rd];
+        let p_lo = products.iter().min().unwrap();
+        let p_hi = products.iter().max().unwrap();
+
+        return Ok(Some((
+            exp_rat_to_float(p_lo, false),
+            exp_rat_to_float(p_hi, true),
+        )));
+    }
+
+    // Unbounded inputs fall back to certified interval composition exp(ln(base) * exponent).
+    let (la, lb) = (ln_point(a, false), ln_point(b, true));
+    let (pa, pb) = super::corners((la, lb), (c, d), k::multiply);
+
+    Ok(Some((exp_point(pa, false), exp_point(pb, true))))
 }
 
 fn atan_small(v: &Rational) -> (Rational, Rational) {
@@ -638,6 +896,469 @@ fn atan_point<F: k::Binary>(x: F, up: bool) -> F {
 
 pub(super) fn atan<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
     bounds.map(|(a, b)| (atan_point(a, false), atan_point(b, true)))
+}
+
+fn atan_rat(rx: &Rational) -> (Rational, Rational) {
+    if rx.is_zero() {
+        return (k::integer(0), k::integer(0));
+    }
+
+    if rx.is_negative() {
+        let (lo, hi) = atan_rat(&(-rx));
+        return (-hi, -lo);
+    }
+
+    if *rx <= k::integer(1) {
+        atan_unit(rx)
+    } else {
+        let (pl, pu) = pi();
+        let half_pi_lo = pl / k::integer(2);
+        let half_pi_hi = pu / k::integer(2);
+        let (u_lo, u_hi) = atan_unit(&rx.recip());
+
+        (half_pi_lo - u_hi, half_pi_hi - u_lo)
+    }
+}
+
+fn sqrt_rat(w: &Rational) -> (Rational, Rational) {
+    if w.is_zero() {
+        return (k::integer(0), k::integer(0));
+    }
+
+    let shift = 200usize;
+    let num_shifted = w.numer().magnitude() << (2 * shift);
+    let den = w.denom().magnitude();
+    let (q_floor, rem) = num_shifted.div_rem(den);
+    let s_lo = q_floor.sqrt();
+    let exact = &s_lo * &s_lo == q_floor && rem.is_zero();
+    let s_hi = if exact { s_lo.clone() } else { &s_lo + 1u32 };
+    let scale = BigInt::one() << shift;
+
+    (
+        Rational::new(BigInt::from(s_lo), scale.clone()),
+        Rational::new(BigInt::from(s_hi), scale),
+    )
+}
+
+fn asin_point<F: k::Binary>(x: F, up: bool) -> F {
+    if k::is_zero(x) {
+        return k::zero();
+    }
+
+    if k::negative(x) {
+        return k::negate(asin_point(k::abs_bits(x), !up));
+    }
+
+    if k::cmp(x, k::one()).is_eq() {
+        let (pl, pu) = pi();
+        let half_pi = if up { pu } else { pl } / k::integer(2);
+        return k::round(&half_pi, up);
+    }
+
+    let (sig, pow) = k::decode(x);
+    let e = pow + sig.ilog2() as i32;
+    let rx = k::rational(x);
+
+    if e < -32 {
+        let val = if up {
+            &rx + &rx * &rx * &rx / k::integer(4)
+        } else {
+            rx
+        };
+
+        return k::round(&val, up);
+    }
+
+    let w = k::integer(1) - &rx * &rx;
+    let (s_lo, s_hi) = sqrt_rat(&w);
+    let val = if up {
+        atan_rat(&(&rx / &s_lo)).1
+    } else {
+        atan_rat(&(&rx / &s_hi)).0
+    };
+
+    k::round(&val, up)
+}
+
+pub(super) fn asin<F: k::Binary>(
+    bounds: Option<(F, F)>,
+) -> Result<Option<(F, F)>, super::EnclosureError> {
+    let Some((a, b)) = bounds else {
+        return Ok(None);
+    };
+
+    let neg_one = k::negate(k::one());
+
+    if k::cmp(a, neg_one).is_lt() || k::cmp(b, k::one()).is_gt() {
+        return Err(super::EnclosureError::OutsideDomain);
+    }
+
+    Ok(Some((asin_point(a, false), asin_point(b, true))))
+}
+
+fn acos_point<F: k::Binary>(x: F, up: bool) -> F {
+    if k::cmp(x, k::one()).is_eq() {
+        return k::zero();
+    }
+
+    let (pl, pu) = pi();
+
+    if k::is_zero(x) {
+        let half_pi = if up { pu } else { pl } / k::integer(2);
+        return k::round(&half_pi, up);
+    }
+
+    let neg_one = k::negate(k::one());
+
+    if k::cmp(x, neg_one).is_eq() {
+        return k::round(if up { pu } else { pl }, up);
+    }
+
+    let rx = k::rational(x);
+    let w = k::integer(1) - &rx * &rx;
+    let (s_lo, s_hi) = sqrt_rat(&w);
+
+    let val = if !k::negative(x) {
+        if up {
+            atan_rat(&(&s_hi / &rx)).1
+        } else {
+            atan_rat(&(&s_lo / &rx)).0
+        }
+    } else {
+        let ax = -rx;
+
+        if up {
+            pu - atan_rat(&(&s_lo / &ax)).0
+        } else {
+            pl - atan_rat(&(&s_hi / &ax)).1
+        }
+    };
+
+    k::round(&val, up)
+}
+
+pub(super) fn acos<F: k::Binary>(
+    bounds: Option<(F, F)>,
+) -> Result<Option<(F, F)>, super::EnclosureError> {
+    let Some((a, b)) = bounds else {
+        return Ok(None);
+    };
+
+    let neg_one = k::negate(k::one());
+
+    if k::cmp(a, neg_one).is_lt() || k::cmp(b, k::one()).is_gt() {
+        return Err(super::EnclosureError::OutsideDomain);
+    }
+
+    Ok(Some((acos_point(b, false), acos_point(a, true))))
+}
+
+fn atan2_point<F: k::Binary>(y: F, x: F, up: bool) -> F {
+    let (pl, pu) = pi();
+    let pi_up = if up { pu } else { pl };
+    let pi_dn = if up { pl } else { pu };
+    let half_pi = pi_up / k::integer(2);
+    let neg_half_pi = -(pi_dn / k::integer(2));
+
+    if k::is_zero(y) {
+        return if k::cmp(x, k::zero()).is_gt() {
+            k::zero()
+        } else {
+            k::round(pi_up, up)
+        };
+    }
+
+    let y_neg = k::negative(y);
+
+    if k::is_zero(x) {
+        return k::round(if y_neg { &neg_half_pi } else { &half_pi }, up);
+    }
+
+    if !k::is_finite(y) || !k::is_finite(x) {
+        let val = match (!k::is_finite(y), !k::is_finite(x), y_neg, k::negative(x)) {
+            (true, false, false, _) => half_pi,
+            (true, false, true, _) => neg_half_pi,
+            (false, true, _, false) => k::integer(0),
+            (false, true, false, true) => pi_up.clone(),
+            (false, true, true, true) => -pi_dn,
+            (true, true, false, false) => pi_up / k::integer(4),
+            (true, true, true, false) => -(pi_dn / k::integer(4)),
+            (true, true, false, true) => pi_up * k::integer(3) / k::integer(4),
+            (true, true, true, true) => -(pi_dn * k::integer(3) / k::integer(4)),
+            (false, false, _, _) => unreachable!(),
+        };
+
+        return k::round(&val, up);
+    }
+
+    let ratio = k::rational(y) / k::rational(x);
+    let (a_lo, a_hi) = atan_rat(&ratio);
+
+    let val = if !k::negative(x) {
+        if up { a_hi } else { a_lo }
+    } else if !y_neg {
+        if up { pu + a_hi } else { pl + a_lo }
+    } else if up {
+        a_hi - pl
+    } else {
+        a_lo - pu
+    };
+
+    k::round(&val, up)
+}
+
+pub(super) fn atan2<F: k::Binary>(
+    y_bounds: Option<(F, F)>,
+    x_bounds: Option<(F, F)>,
+) -> Option<(F, F)> {
+    let (Some((y_lo, y_hi)), Some((x_lo, x_hi))) = (y_bounds, x_bounds) else {
+        return None;
+    };
+
+    let zero = k::zero();
+
+    if k::is_zero(y_lo) && k::is_zero(y_hi) && k::is_zero(x_lo) && k::is_zero(x_hi) {
+        return None;
+    }
+
+    if k::cmp(x_lo, zero).is_gt() {
+        let lo = atan2_point(
+            y_lo,
+            if k::cmp(y_lo, zero).is_lt() {
+                x_lo
+            } else {
+                x_hi
+            },
+            false,
+        );
+        let hi = atan2_point(
+            y_hi,
+            if k::cmp(y_hi, zero).is_gt() {
+                x_lo
+            } else {
+                x_hi
+            },
+            true,
+        );
+
+        return Some((lo, hi));
+    }
+
+    if k::cmp(y_lo, zero).is_gt() {
+        let lo = atan2_point(
+            if k::cmp(x_hi, zero).is_ge() {
+                y_lo
+            } else {
+                y_hi
+            },
+            x_hi,
+            false,
+        );
+        let hi = atan2_point(
+            if k::cmp(x_lo, zero).is_ge() {
+                y_hi
+            } else {
+                y_lo
+            },
+            x_lo,
+            true,
+        );
+
+        return Some((lo, hi));
+    }
+
+    if k::cmp(y_hi, zero).is_lt() {
+        let lo = atan2_point(
+            if k::cmp(x_lo, zero).is_ge() {
+                y_lo
+            } else {
+                y_hi
+            },
+            x_lo,
+            false,
+        );
+        let hi = atan2_point(
+            if k::cmp(x_hi, zero).is_ge() {
+                y_hi
+            } else {
+                y_lo
+            },
+            x_hi,
+            true,
+        );
+
+        return Some((lo, hi));
+    }
+
+    if k::cmp(x_hi, zero).is_lt() && k::cmp(y_lo, zero).is_ge() {
+        let (_, pu) = pi();
+        let lo = atan2_point(y_hi, x_hi, false);
+        let hi = if k::is_zero(y_lo) {
+            k::round(pu, true)
+        } else {
+            atan2_point(y_lo, x_lo, true)
+        };
+
+        return Some((lo, hi));
+    }
+
+    // Box crosses the negative real branch cut or contains the origin.
+    let (_, pu) = pi();
+
+    Some((k::round(&(-pu), false), k::round(pu, true)))
+}
+
+fn sinh_point<F: k::Binary>(x: F, up: bool) -> F {
+    if k::is_zero(x) {
+        return k::zero();
+    }
+
+    if k::negative(x) {
+        return k::negate(sinh_point(k::abs_bits(x), !up));
+    }
+
+    if !k::is_finite(x) {
+        return k::infinity(false);
+    }
+
+    let (sig, pow) = k::decode(x);
+    let e_log2 = pow + sig.ilog2() as i32;
+
+    if e_log2 >= 10 {
+        return if up {
+            k::infinity(false)
+        } else {
+            F::from_bits(F::INFINITY_BITS - 1)
+        };
+    }
+
+    let rx = k::rational(x);
+
+    if e_log2 < -32 {
+        let val = if up {
+            &rx + &rx * &rx * &rx / k::integer(4)
+        } else {
+            rx
+        };
+
+        return k::round(&val, up);
+    }
+
+    let (e_lo, e_hi) = exp_rat(&rx);
+    let t = if up { e_hi } else { e_lo };
+    let val = (&t - t.recip()) / k::integer(2);
+
+    k::round(&val, up)
+}
+
+pub(super) fn sinh<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
+    bounds.map(|(a, b)| (sinh_point(a, false), sinh_point(b, true)))
+}
+
+fn cosh_point<F: k::Binary>(x: F, up: bool) -> F {
+    let ax = k::abs_bits(x);
+
+    if k::is_zero(ax) {
+        return k::one();
+    }
+
+    if !k::is_finite(ax) {
+        return k::infinity(false);
+    }
+
+    let (sig, pow) = k::decode(ax);
+    let e_log2 = pow + sig.ilog2() as i32;
+
+    if e_log2 >= 10 {
+        return if up {
+            k::infinity(false)
+        } else {
+            F::from_bits(F::INFINITY_BITS - 1)
+        };
+    }
+
+    let rx = k::rational(ax);
+
+    if e_log2 < -32 {
+        let one = k::integer(1);
+        let x2 = &rx * &rx;
+        let val = if up {
+            one + x2
+        } else {
+            one + x2 / k::integer(2)
+        };
+
+        return k::round(&val, up);
+    }
+
+    let (e_lo, e_hi) = exp_rat(&rx);
+    let t = if up { e_hi } else { e_lo.max(k::integer(1)) };
+    let val = (&t + t.recip()) / k::integer(2);
+
+    k::round(&val, up)
+}
+
+pub(super) fn cosh<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
+    bounds.map(|(a, b)| {
+        let zero = k::zero();
+        let hi_arg = k::max(k::abs_bits(a), k::abs_bits(b));
+
+        if k::cmp(a, zero).is_le() && k::cmp(b, zero).is_ge() {
+            (k::one(), cosh_point(hi_arg, true))
+        } else {
+            let lo_arg = k::min(k::abs_bits(a), k::abs_bits(b));
+            (cosh_point(lo_arg, false), cosh_point(hi_arg, true))
+        }
+    })
+}
+
+fn tanh_point<F: k::Binary>(x: F, up: bool) -> F {
+    if k::is_zero(x) {
+        return k::zero();
+    }
+
+    if k::negative(x) {
+        return k::negate(tanh_point(k::abs_bits(x), !up));
+    }
+
+    if !k::is_finite(x) {
+        return k::one();
+    }
+
+    let (sig, pow) = k::decode(x);
+    let e_log2 = pow + sig.ilog2() as i32;
+
+    if e_log2 >= 6 {
+        return if up {
+            k::one()
+        } else {
+            F::from_bits(F::encoding_bits(F::ONE_BITS) - 1)
+        };
+    }
+
+    let rx = k::rational(x);
+
+    if e_log2 < -32 {
+        let val = if up {
+            rx
+        } else {
+            &rx - &rx * &rx * &rx / k::integer(3)
+        };
+
+        return k::round(&val, up);
+    }
+
+    let two_x = &rx * k::integer(2);
+    let (e2_lo, e2_hi) = exp_rat(&two_x);
+    let t = if up { e2_hi } else { e2_lo };
+    let one = k::integer(1);
+    let val = (&t - &one) / (t + one);
+
+    k::round(&val, up)
+}
+
+pub(super) fn tanh<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
+    bounds.map(|(a, b)| (tanh_point(a, false), tanh_point(b, true)))
 }
 
 #[cfg(test)]

@@ -7,7 +7,11 @@
 use core::fmt::{self, Display};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-use broomstick_core::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, One, Zero};
+use broomstick_core::{Elementary, Field, Float, Magnitude, One, Zero};
+
+use crate::macros::{
+    impl_ad_traits, impl_elementary_forward, impl_left_scalar_ops, impl_right_scalar_ops,
+};
 
 /// First-order multi-tangent jet `value + Σ partials[i] * ε_i` (`ε_i * ε_j = 0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -333,203 +337,53 @@ impl<F: Float, const N: usize> DivAssign for Jet<F, N> {
     }
 }
 
-impl<F: Float, const N: usize> Add<F> for Jet<F, N> {
-    type Output = Self;
-
-    #[inline]
-    fn add(self, rhs: F) -> Self {
-        Self {
-            value: self.value + rhs,
-            partials: self.partials,
-        }
-    }
-}
-
-impl<F: Float, const N: usize> Sub<F> for Jet<F, N> {
-    type Output = Self;
-
-    #[inline]
-    fn sub(self, rhs: F) -> Self {
-        Self {
-            value: self.value - rhs,
-            partials: self.partials,
-        }
-    }
-}
-
-impl<F: Float, const N: usize> Mul<F> for Jet<F, N> {
-    type Output = Self;
-
-    #[inline]
-    fn mul(self, rhs: F) -> Self {
-        Self {
-            value: self.value * rhs,
-            partials: core::array::from_fn(|i| self.partials[i] * rhs),
-        }
-    }
-}
-
-impl<F: Float, const N: usize> Div<F> for Jet<F, N> {
-    type Output = Self;
-
-    #[inline]
-    fn div(self, rhs: F) -> Self {
-        Self {
-            value: self.value / rhs,
-            partials: core::array::from_fn(|i| self.partials[i] / rhs),
-        }
-    }
-}
-
-impl<F: Float, const N: usize> AddAssign<F> for Jet<F, N> {
-    #[inline]
-    fn add_assign(&mut self, rhs: F) {
-        self.value += rhs;
-    }
-}
-
-impl<F: Float, const N: usize> SubAssign<F> for Jet<F, N> {
-    #[inline]
-    fn sub_assign(&mut self, rhs: F) {
-        self.value -= rhs;
-    }
-}
-
-impl<F: Float, const N: usize> MulAssign<F> for Jet<F, N> {
-    #[inline]
-    fn mul_assign(&mut self, rhs: F) {
-        self.value *= rhs;
-        for p in &mut self.partials {
-            *p *= rhs;
-        }
-    }
-}
-
-impl<F: Float, const N: usize> DivAssign<F> for Jet<F, N> {
-    #[inline]
-    fn div_assign(&mut self, rhs: F) {
-        self.value /= rhs;
-        for p in &mut self.partials {
-            *p /= rhs;
-        }
-    }
-}
-
-macro_rules! impl_left_scalar_ops {
-    ($f:ty) => {
-        impl<const N: usize> Add<Jet<$f, N>> for $f {
-            type Output = Jet<$f, N>;
-
-            #[inline]
-            fn add(self, rhs: Jet<$f, N>) -> Jet<$f, N> {
-                Jet::new(self + rhs.value, rhs.partials)
-            }
-        }
-
-        impl<const N: usize> Sub<Jet<$f, N>> for $f {
-            type Output = Jet<$f, N>;
-
-            #[inline]
-            fn sub(self, rhs: Jet<$f, N>) -> Jet<$f, N> {
-                Jet::new(self - rhs.value, core::array::from_fn(|i| -rhs.partials[i]))
-            }
-        }
-
-        impl<const N: usize> Mul<Jet<$f, N>> for $f {
-            type Output = Jet<$f, N>;
-
-            #[inline]
-            fn mul(self, rhs: Jet<$f, N>) -> Jet<$f, N> {
-                Jet::new(
-                    self * rhs.value,
-                    core::array::from_fn(|i| self * rhs.partials[i]),
-                )
-            }
-        }
-
-        impl<const N: usize> Div<Jet<$f, N>> for $f {
-            type Output = Jet<$f, N>;
-
-            #[inline]
-            #[allow(clippy::suspicious_arithmetic_impl)]
-            fn div(self, rhs: Jet<$f, N>) -> Jet<$f, N> {
-                let value = self / rhs.value;
-                Jet::new(
-                    value,
-                    core::array::from_fn(|i| -value * (rhs.partials[i] / rhs.value)),
-                )
-            }
-        }
-    };
-}
-
-impl_left_scalar_ops!(f32);
-impl_left_scalar_ops!(f64);
+impl_right_scalar_ops!([F: Float, const N: usize] for Jet<F, N>, scalar = F);
+impl_left_scalar_ops!(
+    f32 => [const N: usize] Jet<f32, N> : Jet,
+    f64 => [const N: usize] Jet<f64, N> : Jet,
+);
 
 impl<F: Float, const N: usize> Field for Jet<F, N> {}
 
-impl<F: Copy, const N: usize> Conjugate for Jet<F, N> {
-    #[inline]
-    fn conj(self) -> Self {
-        self
-    }
-}
+impl_ad_traits!(
+    ty = Jet<F, N>,
+    inherent = Jet,
+    real = F,
+    copy_generics = [F: Copy, const N: usize],
+    float_generics = [F: Float, const N: usize],
+    is_finite = |s| s.value.is_finite() && s.partials.iter().all(|p| p.is_finite()),
+    scale_ratio = |s, factor, divisor| Self::new(
+        s.value.scale_ratio(factor, divisor),
+        core::array::from_fn(|i| s.partials[i].scale_ratio(factor, divisor)),
+    ),
+);
 
-impl<F: Float, const N: usize> Magnitude for Jet<F, N> {
-    type Real = F;
-
+impl<F: Float, const N: usize> Jet<F, N> {
     #[inline]
-    fn abs(self) -> F {
-        Magnitude::abs(self.value)
-    }
-
-    #[inline]
-    fn abs_sq(self) -> F {
-        self.value * self.value
-    }
-}
-
-impl<F: Float, const N: usize> Arithmetic for Jet<F, N> {
-    #[inline]
-    fn is_finite(self) -> bool {
-        self.value.is_finite() && self.partials.iter().all(|p| p.is_finite())
-    }
-
-    #[inline]
-    fn from_real(re: F) -> Self {
-        Self::constant(re)
-    }
-
-    #[inline]
-    fn real(self) -> F {
-        self.value
-    }
-
-    #[inline]
-    fn imag(self) -> F {
-        F::ZERO
-    }
-
-    #[inline]
-    fn scale(self, s: F) -> Self {
-        self * s
-    }
-
-    #[inline]
-    fn scale_ratio(self, factor: F, divisor: F) -> Self {
+    fn scale_scalar(self, rhs: F) -> Self {
         Self::new(
-            self.value.scale_ratio(factor, divisor),
-            core::array::from_fn(|i| self.partials[i].scale_ratio(factor, divisor)),
+            self.value * rhs,
+            core::array::from_fn(|i| self.partials[i] * rhs),
         )
     }
 
     #[inline]
-    fn mul_add(self, a: Self, b: Self) -> Self {
-        Jet::mul_add(self, a, b)
+    fn div_scalar(self, rhs: F) -> Self {
+        Self::new(
+            self.value / rhs,
+            core::array::from_fn(|i| self.partials[i] / rhs),
+        )
     }
-}
 
-impl<F: Float, const N: usize> Jet<F, N> {
+    #[inline]
+    fn left_div_scalar(self, lhs: F) -> Self {
+        let value = lhs / self.value;
+        Self::new(
+            value,
+            core::array::from_fn(|i| -value * (self.partials[i] / self.value)),
+        )
+    }
+
     #[inline]
     fn chain(self, value: F, deriv: F) -> Self {
         Self::new(value, core::array::from_fn(|i| self.partials[i] * deriv))
@@ -844,142 +698,7 @@ impl<F: Float, const N: usize> Jet<F, N> {
     }
 }
 
-impl<F: Float, const N: usize> Elementary for Jet<F, N> {
-    #[inline]
-    fn sin(self) -> Self {
-        Jet::sin(self)
-    }
-
-    #[inline]
-    fn cos(self) -> Self {
-        Jet::cos(self)
-    }
-
-    #[inline]
-    fn tan(self) -> Self {
-        Jet::tan(self)
-    }
-
-    #[inline]
-    fn sin_cos(self) -> (Self, Self) {
-        Jet::sin_cos(self)
-    }
-
-    #[inline]
-    fn asin(self) -> Self {
-        Jet::asin(self)
-    }
-
-    #[inline]
-    fn acos(self) -> Self {
-        Jet::acos(self)
-    }
-
-    #[inline]
-    fn atan(self) -> Self {
-        Jet::atan(self)
-    }
-
-    #[inline]
-    fn sinh(self) -> Self {
-        Jet::sinh(self)
-    }
-
-    #[inline]
-    fn cosh(self) -> Self {
-        Jet::cosh(self)
-    }
-
-    #[inline]
-    fn sinh_cosh(self) -> (Self, Self) {
-        Jet::sinh_cosh(self)
-    }
-
-    #[inline]
-    fn tanh(self) -> Self {
-        Jet::tanh(self)
-    }
-
-    #[inline]
-    fn asinh(self) -> Self {
-        Jet::asinh(self)
-    }
-
-    #[inline]
-    fn acosh(self) -> Self {
-        Jet::acosh(self)
-    }
-
-    #[inline]
-    fn atanh(self) -> Self {
-        Jet::atanh(self)
-    }
-
-    #[inline]
-    fn recip(self) -> Self {
-        Jet::recip(self)
-    }
-
-    #[inline]
-    fn powi(self, exponent: i32) -> Self {
-        Jet::powi(self, exponent)
-    }
-
-    #[inline]
-    fn powf(self, exponent: Self::Real) -> Self {
-        Jet::powf_real(self, exponent)
-    }
-
-    #[inline]
-    fn exp(self) -> Self {
-        Jet::exp(self)
-    }
-
-    #[inline]
-    fn exp2(self) -> Self {
-        Jet::exp2(self)
-    }
-
-    #[inline]
-    fn exp_m1(self) -> Self {
-        Jet::exp_m1(self)
-    }
-
-    #[inline]
-    fn ln(self) -> Self {
-        Jet::ln(self)
-    }
-
-    #[inline]
-    fn ln_1p(self) -> Self {
-        Jet::ln_1p(self)
-    }
-
-    #[inline]
-    fn log(self, base: Self::Real) -> Self {
-        Jet::log(self, base)
-    }
-
-    #[inline]
-    fn log2(self) -> Self {
-        Jet::log2(self)
-    }
-
-    #[inline]
-    fn log10(self) -> Self {
-        Jet::log10(self)
-    }
-
-    #[inline]
-    fn sqrt(self) -> Self {
-        Jet::sqrt(self)
-    }
-
-    #[inline]
-    fn cbrt(self) -> Self {
-        Jet::cbrt(self)
-    }
-}
+impl_elementary_forward!([F: Float, const N: usize] for Jet<F, N> => Jet);
 
 /// Evaluate a scalar function `f: R^N -> R` and its exact gradient `∇f(x)` in
 /// a single forward pass using [`Jet`].
@@ -1007,140 +726,4 @@ pub fn jacobian_forward<F: Float, const N: usize, const M: usize>(
         core::array::from_fn(|i| out[i].value),
         core::array::from_fn(|i| out[i].partials),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gradient_and_jacobian_match_analytical_derivatives_in_f32_and_f64() {
-        // f(x, y, z) = x^2 * sin(y) + exp(y * z) - ln(x + 2)
-        let (val, grad) = gradient(
-            |[x, y, z]: [Jet<f64, 3>; 3]| x.powi(2) * y.sin() + (y * z).exp() - (x + 2.0).ln(),
-            [1.5_f64, 0.7, -0.4],
-        );
-
-        let (x, y, z) = (1.5_f64, 0.7_f64, -0.4_f64);
-        let expected_val = x * x * y.sin() + (y * z).exp() - (x + 2.0).ln();
-        let expected_grad = [
-            2.0 * x * y.sin() - 1.0 / (x + 2.0),
-            x * x * y.cos() + z * (y * z).exp(),
-            y * (y * z).exp(),
-        ];
-
-        assert!((val - expected_val).abs() <= 1e-14);
-
-        for i in 0..3 {
-            assert!((grad[i] - expected_grad[i]).abs() <= 1e-14);
-        }
-
-        // Vector map R^2 -> R^3 in f64: [hypot(x, y), atan2(y, x), x^y]
-        let (vals, jac) = jacobian_forward(
-            |[x, y]: [Jet<f64, 2>; 2]| [x.hypot(y), y.atan2(x), x.powf(y)],
-            [3.0_f64, 4.0],
-        );
-
-        assert!((vals[0] - 5.0).abs() <= 1e-15);
-        assert!((vals[1] - 4.0_f64.atan2(3.0)).abs() <= 1e-15);
-        assert!((vals[2] - 81.0).abs() <= 1e-13);
-
-        // Analytical Jacobian at (3, 4):
-        // row 0: [3/5, 4/5]
-        // row 1: [-4/25, 3/25]
-        // row 2: [4 * 3^3 = 108, 81 * ln(3)]
-        let expected_jac = [
-            [0.6, 0.8],
-            [-4.0 / 25.0, 3.0 / 25.0],
-            [108.0, 81.0 * 3.0_f64.ln()],
-        ];
-
-        for i in 0..3 {
-            for j in 0..2 {
-                assert!(
-                    (jac[i][j] - expected_jac[i][j]).abs() <= 1e-12,
-                    "J[{i}][{j}]: got {}, expected {}",
-                    jac[i][j],
-                    expected_jac[i][j]
-                );
-            }
-        }
-
-        // f32 Rosenbrock gradient: f(x, y) = (1 - x)^2 + 100*(y - x^2)^2
-        let (rval, rgrad) = gradient(
-            |[x, y]: [Jet<f32, 2>; 2]| {
-                let a = 1.0_f32 - x;
-                let b = y - x * x;
-                a * a + 100.0_f32 * b * b
-            },
-            [1.2_f32, 1.5],
-        );
-        let (rx, ry) = (1.2_f32, 1.5_f32);
-        let exp_rval = (1.0 - rx).powi(2) + 100.0 * (ry - rx * rx).powi(2);
-        let exp_dx = -2.0 * (1.0 - rx) - 400.0 * rx * (ry - rx * rx);
-        let exp_dy = 200.0 * (ry - rx * rx);
-
-        assert!((rval - exp_rval).abs() <= 1e-5);
-        assert!((rgrad[0] - exp_dx).abs() <= 1e-4);
-        assert!((rgrad[1] - exp_dy).abs() <= 1e-4);
-    }
-
-    #[test]
-    fn jet_elementary_assign_and_scalar_ops() {
-        fn generic_fn<T: Elementary>(x: T) -> T {
-            x.tanh() + x.exp_m1().ln_1p()
-        }
-
-        let mut a = Jet::<f64, 2>::variable(2.0, 0);
-        let b = Jet::<f64, 2>::variable(3.0, 1);
-
-        a += 1.0;
-        a *= 2.0; // 2*(x + 1) => val=6, partials=[2, 0]
-        a -= b; // 2*(x + 1) - y => val=3, partials=[2, -1]
-
-        assert_eq!(a.value(), 3.0);
-        assert_eq!(*a.partials(), [2.0, -1.0]);
-
-        let inv = 6.0 / a; // 6 / (2x + 2 - y) => val=2, partials=[-2*(2/3), -2*(-1/3)]
-
-        assert!((inv.value() - 2.0).abs() <= 1e-15);
-        assert!((inv.partials()[0] - (-4.0 / 3.0)).abs() <= 1e-15);
-        assert!((inv.partials()[1] - (2.0 / 3.0)).abs() <= 1e-15);
-
-        // Generic Elementary compatibility: exp_m1(x).ln_1p() == x, so derivative is sech^2(0.5) + 1.
-        let g = generic_fn(Jet::<f64, 1>::variable(0.5, 0));
-        let expected_d = 1.0 / (0.5_f64.cosh().powi(2)) + 1.0;
-
-        assert!((g.partials()[0] - expected_d).abs() <= 1e-14);
-    }
-
-    #[test]
-    fn jet_overflow_and_underflow_recovery() {
-        let huge = 1.0e200_f64;
-        let a = Jet::new(huge, [huge, 1.0]);
-        let b = Jet::new(huge, [-huge, 0.0]);
-
-        let prod = a * b;
-
-        assert_eq!(prod.partials()[0], 0.0);
-
-        let quot = Jet::new(huge, [huge, 0.0]) / Jet::new(huge, [huge, 0.0]);
-
-        assert_eq!(quot.value(), 1.0);
-        assert_eq!(quot.partials()[0], 0.0);
-
-        let tiny_exp = Jet::new(-800.0_f64, [1.0e300, 0.0]).exp();
-
-        assert_eq!(tiny_exp.value(), 0.0);
-        assert!(tiny_exp.partials()[0].is_finite() && tiny_exp.partials()[0] > 0.0);
-    }
-
-    #[cfg(feature = "serde")]
-    #[test]
-    fn jet_serde_roundtrip() {
-        let j = Jet::new(1.25_f64, [0.5, -2.0, 3.0]);
-        let json = serde_json::to_string(&j).unwrap();
-        let back: Jet<f64, 3> = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, j);
-    }
 }

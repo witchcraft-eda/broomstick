@@ -2,9 +2,10 @@
 
 Finite differences (with actual representable spacings, fallible callbacks,
 and view-backed Jacobians) and forward-mode automatic differentiation via
-`Dual`, `Jet` (`gradient`, `jacobian_forward`), and `HyperDual`
-(`second_derivative`, `hessian_forward`). Supports `#![no_std]` and optional
-`alloc`/`serde`.
+`Dual` (`derivative`, plus runtime-sized `gradient_into` and
+`jacobian_forward_into`), `Jet` (`gradient`, `jacobian_forward`), and
+`HyperDual` (`second_derivative`, `hessian_forward`, and runtime-sized
+`hessian_forward_into`). Supports `#![no_std]` and optional `alloc`/`serde`.
 
 ```rust
 use broomstick_differentiation::{HyperDual, central, derivative, hessian_forward};

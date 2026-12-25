@@ -9,6 +9,8 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+mod macros;
+
 pub mod dual;
 pub mod hyper_dual;
 pub mod jet;
@@ -24,6 +26,10 @@ use broomstick_views::MatrixViewMut;
 
 pub use broomstick_core::checked::perturb;
 pub use dual::{Dual, derivative};
+#[cfg(feature = "alloc")]
+pub use dual::{gradient_into, jacobian_forward_into};
+#[cfg(feature = "alloc")]
+pub use hyper_dual::hessian_forward_into;
 pub use hyper_dual::{HyperDual, hessian_forward, second_derivative};
 pub use jet::{Jet, gradient, jacobian_forward};
 

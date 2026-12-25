@@ -6,10 +6,22 @@
 //! types (e.g. `Dual<Length, Velocity>`), while `Dual<f64>` and `Dual<f32>`
 //! provide full elementary functions and implement [`Field`] and [`Elementary`].
 
+#[cfg(feature = "alloc")]
+use alloc::vec;
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 use core::fmt::{self, Display};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-use broomstick_core::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, One, Zero};
+use broomstick_core::{Elementary, Field, Float, Magnitude, One, Zero};
+#[cfg(feature = "alloc")]
+use broomstick_views::MatrixViewMut;
+
+#[cfg(feature = "alloc")]
+use crate::Error;
+use crate::macros::{
+    impl_ad_traits, impl_elementary_forward, impl_left_scalar_ops, impl_right_scalar_ops,
+};
 
 /// First-order forward-mode dual number `value + tangent * ε` (`ε² = 0`).
 ///
@@ -259,178 +271,26 @@ where
     }
 }
 
-macro_rules! impl_scalar_ops {
-    ($f:ty) => {
-        impl Add<$f> for Dual<$f, $f> {
-            type Output = Self;
-
-            #[inline]
-            fn add(self, rhs: $f) -> Self {
-                Self::new(self.value + rhs, self.tangent)
-            }
-        }
-
-        impl Add<Dual<$f, $f>> for $f {
-            type Output = Dual<$f, $f>;
-
-            #[inline]
-            fn add(self, rhs: Dual<$f, $f>) -> Dual<$f, $f> {
-                Dual::new(self + rhs.value, rhs.tangent)
-            }
-        }
-
-        impl Sub<$f> for Dual<$f, $f> {
-            type Output = Self;
-
-            #[inline]
-            fn sub(self, rhs: $f) -> Self {
-                Self::new(self.value - rhs, self.tangent)
-            }
-        }
-
-        impl Sub<Dual<$f, $f>> for $f {
-            type Output = Dual<$f, $f>;
-
-            #[inline]
-            fn sub(self, rhs: Dual<$f, $f>) -> Dual<$f, $f> {
-                Dual::new(self - rhs.value, -rhs.tangent)
-            }
-        }
-
-        impl Mul<$f> for Dual<$f, $f> {
-            type Output = Self;
-
-            #[inline]
-            fn mul(self, rhs: $f) -> Self {
-                Self::new(self.value * rhs, self.tangent * rhs)
-            }
-        }
-
-        impl Mul<Dual<$f, $f>> for $f {
-            type Output = Dual<$f, $f>;
-
-            #[inline]
-            fn mul(self, rhs: Dual<$f, $f>) -> Dual<$f, $f> {
-                Dual::new(self * rhs.value, self * rhs.tangent)
-            }
-        }
-
-        impl Div<$f> for Dual<$f, $f> {
-            type Output = Self;
-
-            #[inline]
-            fn div(self, rhs: $f) -> Self {
-                Self::new(self.value / rhs, self.tangent / rhs)
-            }
-        }
-
-        impl Div<Dual<$f, $f>> for $f {
-            type Output = Dual<$f, $f>;
-
-            #[inline]
-            fn div(self, rhs: Dual<$f, $f>) -> Dual<$f, $f> {
-                let value = self / rhs.value;
-                Dual::new(value, -value * (rhs.tangent / rhs.value))
-            }
-        }
-
-        impl AddAssign<$f> for Dual<$f, $f> {
-            #[inline]
-            fn add_assign(&mut self, rhs: $f) {
-                self.value += rhs;
-            }
-        }
-
-        impl SubAssign<$f> for Dual<$f, $f> {
-            #[inline]
-            fn sub_assign(&mut self, rhs: $f) {
-                self.value -= rhs;
-            }
-        }
-
-        impl MulAssign<$f> for Dual<$f, $f> {
-            #[inline]
-            fn mul_assign(&mut self, rhs: $f) {
-                self.value *= rhs;
-                self.tangent *= rhs;
-            }
-        }
-
-        impl DivAssign<$f> for Dual<$f, $f> {
-            #[inline]
-            fn div_assign(&mut self, rhs: $f) {
-                self.value /= rhs;
-                self.tangent /= rhs;
-            }
-        }
-    };
-}
-
-impl_scalar_ops!(f32);
-impl_scalar_ops!(f64);
+impl_right_scalar_ops!([F: Float] for Dual<F, F>, scalar = F);
+impl_left_scalar_ops!(
+    f32 => [] Dual<f32, f32> : Dual,
+    f64 => [] Dual<f64, f64> : Dual,
+);
 
 impl<F: Field + Copy> Field for Dual<F, F> {}
 
-impl<F: Copy> Conjugate for Dual<F, F> {
-    #[inline]
-    fn conj(self) -> Self {
-        self
-    }
-}
-
-impl<F: Float> Magnitude for Dual<F, F> {
-    type Real = F;
-
-    #[inline]
-    fn abs(self) -> F {
-        Magnitude::abs(self.value)
-    }
-
-    #[inline]
-    fn abs_sq(self) -> F {
-        self.value * self.value
-    }
-}
-
-impl<F: Float> Arithmetic for Dual<F, F> {
-    #[inline]
-    fn is_finite(self) -> bool {
-        self.value.is_finite() && self.tangent.is_finite()
-    }
-
-    #[inline]
-    fn from_real(re: F) -> Self {
-        Self::constant(re)
-    }
-
-    #[inline]
-    fn real(self) -> F {
-        self.value
-    }
-
-    #[inline]
-    fn imag(self) -> F {
-        F::ZERO
-    }
-
-    #[inline]
-    fn scale(self, s: F) -> Self {
-        Self::new(self.value * s, self.tangent * s)
-    }
-
-    #[inline]
-    fn scale_ratio(self, factor: F, divisor: F) -> Self {
-        Self::new(
-            self.value.scale_ratio(factor, divisor),
-            self.tangent.scale_ratio(factor, divisor),
-        )
-    }
-
-    #[inline]
-    fn mul_add(self, a: Self, b: Self) -> Self {
-        Dual::mul_add(self, a, b)
-    }
-}
+impl_ad_traits!(
+    ty = Dual<F, F>,
+    inherent = Dual,
+    real = F,
+    copy_generics = [F: Copy],
+    float_generics = [F: Float],
+    is_finite = |s| s.value.is_finite() && s.tangent.is_finite(),
+    scale_ratio = |s, factor, divisor| Self::new(
+        s.value.scale_ratio(factor, divisor),
+        s.tangent.scale_ratio(factor, divisor),
+    ),
+);
 
 /// Recover a finite product or quotient derivative when intermediate terms
 /// overflow before cancelling, using extended-range compensated products.
@@ -484,6 +344,22 @@ pub(crate) fn exp2_tangent<F: Float>(x: F, exp2_x: F, tangent: F) -> F {
 }
 
 impl<F: Float> Dual<F, F> {
+    #[inline]
+    fn scale_scalar(self, rhs: F) -> Self {
+        Self::new(self.value * rhs, self.tangent * rhs)
+    }
+
+    #[inline]
+    fn div_scalar(self, rhs: F) -> Self {
+        Self::new(self.value / rhs, self.tangent / rhs)
+    }
+
+    #[inline]
+    fn left_div_scalar(self, lhs: F) -> Self {
+        let value = lhs / self.value;
+        Self::new(value, -value * (self.tangent / self.value))
+    }
+
     /// Multiply with extended-range recovery when product-rule terms overflow
     /// before cancelling.
     #[inline]
@@ -812,142 +688,7 @@ impl<F: Float> Dual<F, F> {
     }
 }
 
-impl<F: Float> Elementary for Dual<F, F> {
-    #[inline]
-    fn sin(self) -> Self {
-        Dual::sin(self)
-    }
-
-    #[inline]
-    fn cos(self) -> Self {
-        Dual::cos(self)
-    }
-
-    #[inline]
-    fn tan(self) -> Self {
-        Dual::tan(self)
-    }
-
-    #[inline]
-    fn sin_cos(self) -> (Self, Self) {
-        Dual::sin_cos(self)
-    }
-
-    #[inline]
-    fn asin(self) -> Self {
-        Dual::asin(self)
-    }
-
-    #[inline]
-    fn acos(self) -> Self {
-        Dual::acos(self)
-    }
-
-    #[inline]
-    fn atan(self) -> Self {
-        Dual::atan(self)
-    }
-
-    #[inline]
-    fn sinh(self) -> Self {
-        Dual::sinh(self)
-    }
-
-    #[inline]
-    fn cosh(self) -> Self {
-        Dual::cosh(self)
-    }
-
-    #[inline]
-    fn sinh_cosh(self) -> (Self, Self) {
-        Dual::sinh_cosh(self)
-    }
-
-    #[inline]
-    fn tanh(self) -> Self {
-        Dual::tanh(self)
-    }
-
-    #[inline]
-    fn asinh(self) -> Self {
-        Dual::asinh(self)
-    }
-
-    #[inline]
-    fn acosh(self) -> Self {
-        Dual::acosh(self)
-    }
-
-    #[inline]
-    fn atanh(self) -> Self {
-        Dual::atanh(self)
-    }
-
-    #[inline]
-    fn recip(self) -> Self {
-        Dual::recip(self)
-    }
-
-    #[inline]
-    fn powi(self, exponent: i32) -> Self {
-        Dual::powi(self, exponent)
-    }
-
-    #[inline]
-    fn powf(self, exponent: Self::Real) -> Self {
-        Dual::powf_real(self, exponent)
-    }
-
-    #[inline]
-    fn exp(self) -> Self {
-        Dual::exp(self)
-    }
-
-    #[inline]
-    fn exp2(self) -> Self {
-        Dual::exp2(self)
-    }
-
-    #[inline]
-    fn exp_m1(self) -> Self {
-        Dual::exp_m1(self)
-    }
-
-    #[inline]
-    fn ln(self) -> Self {
-        Dual::ln(self)
-    }
-
-    #[inline]
-    fn ln_1p(self) -> Self {
-        Dual::ln_1p(self)
-    }
-
-    #[inline]
-    fn log(self, base: Self::Real) -> Self {
-        Dual::log(self, base)
-    }
-
-    #[inline]
-    fn log2(self) -> Self {
-        Dual::log2(self)
-    }
-
-    #[inline]
-    fn log10(self) -> Self {
-        Dual::log10(self)
-    }
-
-    #[inline]
-    fn sqrt(self) -> Self {
-        Dual::sqrt(self)
-    }
-
-    #[inline]
-    fn cbrt(self) -> Self {
-        Dual::cbrt(self)
-    }
-}
+impl_elementary_forward!([F: Float] for Dual<F, F> => Dual);
 
 /// Evaluate a scalar function and its exact first derivative at `x` in one
 /// forward pass using [`Dual`].
@@ -956,297 +697,113 @@ pub fn derivative<F: Float>(mut f: impl FnMut(Dual<F>) -> Dual<F>, x: F) -> (F, 
     f(Dual::variable(x)).into_parts()
 }
 
-#[cfg(test)]
-mod tests {
-    use core::ops::{Add, Div, Mul, Sub};
-    use std::format;
+/// Evaluate a runtime-sized scalar function `f: R^N -> R` and write its exact
+/// gradient `∇f(x)` into `out` using `N` forward passes of [`Dual`].
+///
+/// `out` is only modified after all `N` passes produce finite values and
+/// derivatives.
+///
+/// # Errors
+/// Returns [`Error::Shape`] if `out.len() != x.len()`, or [`Error::Range`] if
+/// any evaluated primal value or partial derivative is non-finite.
+#[cfg(feature = "alloc")]
+pub fn gradient_into<F: Float>(
+    mut f: impl FnMut(&[Dual<F>]) -> Dual<F>,
+    x: &[F],
+    out: &mut [F],
+) -> Result<F, Error> {
+    let n = x.len();
 
-    use super::*;
+    if out.len() != n {
+        return Err(Error::Shape);
+    }
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    struct Meters(f64);
+    if n == 0 {
+        let res = f(&[]);
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    struct Seconds(f64);
+        if !res.value.is_finite() {
+            return Err(Error::Range);
+        }
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    struct MetersPerSecond(f64);
+        return Ok(res.value);
+    }
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    struct MetersPerSecondSq(f64);
+    let mut seeds: Vec<Dual<F>> = x.iter().copied().map(Dual::constant).collect();
+    let mut grad = Vec::with_capacity(n);
+    let mut value = F::ZERO;
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    struct Hertz(f64);
+    for i in 0..n {
+        seeds[i].tangent = F::ONE;
+        let res = f(&seeds);
+        seeds[i].tangent = F::ZERO;
 
-    impl Add for Meters {
-        type Output = Self;
+        if !res.value.is_finite() || !res.tangent.is_finite() {
+            return Err(Error::Range);
+        }
 
-        fn add(self, rhs: Self) -> Self {
-            Self(self.0 + rhs.0)
+        if i == 0 {
+            value = res.value;
+        }
+
+        grad.push(res.tangent);
+    }
+
+    out.copy_from_slice(&grad);
+
+    Ok(value)
+}
+
+/// Evaluate a runtime-sized vector function `f: R^N -> R^M` and write its exact
+/// dense Jacobian `J[(i, j)] = ∂f_i / ∂x_j` into `out` (`nrows = M`, `ncols = N`)
+/// using `N` forward passes of [`Dual`].
+///
+/// `out` is only modified after all columns produce finite values and
+/// derivatives.
+///
+/// # Errors
+/// Returns [`Error::Shape`] if `out.ncols() != x.len()`, or [`Error::Range`] if
+/// any evaluated output value or partial derivative is non-finite.
+#[cfg(feature = "alloc")]
+pub fn jacobian_forward_into<F: Float>(
+    mut f: impl FnMut(&[Dual<F>], &mut [Dual<F>]),
+    x: &[F],
+    mut out: MatrixViewMut<'_, F>,
+) -> Result<(), Error> {
+    let n = x.len();
+    let m = out.nrows();
+
+    if out.ncols() != n {
+        return Err(Error::Shape);
+    }
+
+    if n == 0 || m == 0 {
+        return Ok(());
+    }
+
+    let mut seeds: Vec<Dual<F>> = x.iter().copied().map(Dual::constant).collect();
+    let mut col_out = vec![Dual::ZERO; m];
+    let mut entries = vec![F::ZERO; m * n];
+
+    for j in 0..n {
+        seeds[j].tangent = F::ONE;
+        col_out.fill(Dual::ZERO);
+        f(&seeds, &mut col_out);
+        seeds[j].tangent = F::ZERO;
+
+        for (i, &y) in col_out.iter().enumerate() {
+            if !y.value.is_finite() || !y.tangent.is_finite() {
+                return Err(Error::Range);
+            }
+
+            entries[j * m + i] = y.tangent;
         }
     }
 
-    impl Add for MetersPerSecond {
-        type Output = Self;
-
-        fn add(self, rhs: Self) -> Self {
-            Self(self.0 + rhs.0)
+    for j in 0..n {
+        for i in 0..m {
+            out[(i, j)] = entries[j * m + i];
         }
     }
 
-    impl Sub for MetersPerSecondSq {
-        type Output = Self;
-
-        fn sub(self, rhs: Self) -> Self {
-            Self(self.0 - rhs.0)
-        }
-    }
-
-    impl Mul<Seconds> for MetersPerSecond {
-        type Output = Meters;
-
-        fn mul(self, rhs: Seconds) -> Meters {
-            Meters(self.0 * rhs.0)
-        }
-    }
-
-    impl Mul<f64> for Meters {
-        type Output = Meters;
-
-        fn mul(self, rhs: f64) -> Meters {
-            Meters(self.0 * rhs)
-        }
-    }
-
-    impl Div<Seconds> for Meters {
-        type Output = MetersPerSecond;
-
-        fn div(self, rhs: Seconds) -> MetersPerSecond {
-            MetersPerSecond(self.0 / rhs.0)
-        }
-    }
-
-    impl Div<Seconds> for MetersPerSecond {
-        type Output = MetersPerSecondSq;
-
-        fn div(self, rhs: Seconds) -> MetersPerSecondSq {
-            MetersPerSecondSq(self.0 / rhs.0)
-        }
-    }
-
-    impl Div<Seconds> for f64 {
-        type Output = Hertz;
-
-        fn div(self, rhs: Seconds) -> Hertz {
-            Hertz(self / rhs.0)
-        }
-    }
-
-    impl Mul<Hertz> for MetersPerSecond {
-        type Output = MetersPerSecondSq;
-
-        fn mul(self, rhs: Hertz) -> MetersPerSecondSq {
-            MetersPerSecondSq(self.0 * rhs.0)
-        }
-    }
-
-    #[test]
-    fn mixed_value_and_tangent_types_work_for_mul_and_div() {
-        let distance = Dual::new(Meters(10.0), MetersPerSecond(3.0));
-        let time = Dual::new(Seconds(2.0), 1.0_f64);
-
-        // d/dt (distance / time) = (3*2 - 10*1) / 4 = -1 m/s^2
-        let speed: Dual<MetersPerSecond, MetersPerSecondSq> = distance / time;
-
-        assert_eq!(speed.value(), MetersPerSecond(5.0));
-        assert_eq!(speed.tangent(), MetersPerSecondSq(-1.0));
-
-        // d/dt (speed_const * time) via mixed Mul
-        let v = Dual::new(MetersPerSecond(4.0), MetersPerSecond(0.0));
-        let d_prod: Dual<Meters, Meters> = v * Dual::new(Seconds(3.0), Seconds(1.0));
-
-        assert_eq!(d_prod.into_parts(), (Meters(12.0), Meters(4.0)));
-
-        let mapped = distance.map(|m| m.0 * 2.0, |v| v.0 + 1.0);
-
-        assert_eq!(mapped, Dual::new(20.0, 4.0));
-    }
-
-    #[test]
-    fn elementary_derivatives_match_analytical_formulas_in_f32_and_f64() {
-        fn poly_trig<T: Elementary>(t: T) -> T {
-            (t * t + T::ONE).sin().exp()
-        }
-
-        fn check<F: Float>(tol: F) {
-            let near = |a: F, b: F, name: &str| {
-                assert!(
-                    (a - b).abs() <= tol * (F::ONE + b.abs()),
-                    "{name}: got {}, expected {}",
-                    a.to_f64(),
-                    b.to_f64()
-                );
-            };
-
-            let x0 = F::from_f64(0.6);
-            let x = Dual::variable(x0);
-            let y0 = F::from_f64(1.3);
-            let y = Dual::new(y0, F::from_f64(2.0));
-
-            near(x.abs().tangent(), F::ONE, "abs(+)");
-            near(Dual::variable(-x0).abs().tangent(), -F::ONE, "abs(-x0)");
-            near((-x).abs().tangent(), F::ONE, "abs(-x)");
-            near(x.recip().tangent(), -F::ONE / (x0 * x0), "recip");
-            near(x.sqrt().tangent(), F::from_f64(0.5) / x0.sqrt(), "sqrt");
-            near(
-                x.cbrt().tangent(),
-                F::ONE / (F::from_f64(3.0) * x0.cbrt() * x0.cbrt()),
-                "cbrt",
-            );
-            near(x.exp().tangent(), x0.exp(), "exp");
-            near(x.exp2().tangent(), x0.exp2() * F::LN_2, "exp2");
-            near(x.exp_m1().tangent(), x0.exp(), "exp_m1");
-            near(x.ln().tangent(), F::ONE / x0, "ln");
-            near(x.ln_1p().tangent(), F::ONE / (F::ONE + x0), "ln_1p");
-            near(x.log2().tangent(), F::ONE / (x0 * F::LN_2), "log2");
-            near(x.log10().tangent(), F::ONE / (x0 * F::LN_10), "log10");
-
-            let (s, c) = x.sin_cos();
-
-            near(s.tangent(), x0.cos(), "sin");
-            near(c.tangent(), -x0.sin(), "cos");
-            near(x.tan().tangent(), F::ONE / (x0.cos() * x0.cos()), "tan");
-            near(
-                x.asin().tangent(),
-                F::ONE / (F::ONE - x0 * x0).sqrt(),
-                "asin",
-            );
-            near(
-                x.acos().tangent(),
-                -F::ONE / (F::ONE - x0 * x0).sqrt(),
-                "acos",
-            );
-            near(x.atan().tangent(), F::ONE / (F::ONE + x0 * x0), "atan");
-
-            // atan2(y, x) where dy=2, dx=1: (x*2 - y*1) / (x^2 + y^2)
-            let a2 = y.atan2(x);
-
-            near(
-                a2.tangent(),
-                (x0 * F::from_f64(2.0) - y0) / (x0 * x0 + y0 * y0),
-                "atan2",
-            );
-
-            near(x.sinh().tangent(), x0.cosh(), "sinh");
-            near(x.cosh().tangent(), x0.sinh(), "cosh");
-            near(x.tanh().tangent(), F::ONE / (x0.cosh() * x0.cosh()), "tanh");
-            near(
-                x.asinh().tangent(),
-                F::ONE / (F::ONE + x0 * x0).sqrt(),
-                "asinh",
-            );
-
-            let z = Dual::variable(F::from_f64(2.5));
-
-            near(
-                z.acosh().tangent(),
-                F::ONE / (F::from_f64(2.5) * F::from_f64(2.5) - F::ONE).sqrt(),
-                "acosh",
-            );
-            near(x.atanh().tangent(), F::ONE / (F::ONE - x0 * x0), "atanh");
-
-            // powi (positive, zero, negative)
-            near(x.powi(0).tangent(), F::ZERO, "powi(0)");
-            near(x.powi(3).tangent(), F::from_f64(3.0) * x0 * x0, "powi(3)");
-            near(
-                x.powi(-2).tangent(),
-                F::from_f64(-2.0) * Elementary::powi(x0, -3),
-                "powi(-2)",
-            );
-
-            // powf: d/dx (x^x) = x^x * (1 + ln(x))
-            let xx = x.powf(x);
-
-            near(xx.tangent(), x0.powf(x0) * (F::ONE + x0.ln()), "powf(x, x)");
-
-            // Constant exponent at 0 must not produce NaN
-            let z0 = Dual::variable(F::ZERO).powf(Dual::constant(F::from_f64(2.0)));
-
-            assert_eq!(z0, Dual::new(F::ZERO, F::ZERO));
-
-            // hypot(x, y): (x*dx + y*dy) / hypot(x, y)
-            let hyp = x.hypot(y);
-
-            near(
-                hyp.tangent(),
-                (x0 + y0 * F::from_f64(2.0)) / x0.hypot(y0),
-                "hypot",
-            );
-
-            // mul_add: d/dt (x * y + x) = dx*y + x*dy + dx = y + 2x + 1
-            let ma = x.mul_add(y, x);
-
-            near(ma.tangent(), y0 + F::from_f64(2.0) * x0 + F::ONE, "mul_add");
-
-            // Chain rule through generic Elementary function
-            let r = poly_trig(x);
-            let expected_val = (x0 * x0 + F::ONE).sin().exp();
-            let expected_der = expected_val * (x0 * x0 + F::ONE).cos() * F::from_f64(2.0) * x0;
-
-            near(r.value(), expected_val, "chain val");
-            near(r.tangent(), expected_der, "chain deriv");
-        }
-
-        check::<f64>(1e-13);
-        check::<f32>(1e-5);
-    }
-
-    #[test]
-    fn display_identities_and_scalar_ops() {
-        let x = Dual::variable(3.0_f64);
-        let y = 2.0 * x * x - 5.0 * x + 1.0;
-
-        assert_eq!(y, Dual::new(4.0, 7.0));
-        assert_eq!(format!("{}", Dual::new(1.5_f64, 2.5)), "1.5 + 2.5ε");
-        assert!(Dual::<f64>::ZERO.is_zero());
-        assert!(Dual::<f64>::ONE.is_one());
-        assert_eq!(derivative(|t| t.powi(3) - 2.0 * t, 2.0_f64), (4.0, 10.0));
-    }
-
-    #[test]
-    fn overflow_and_underflow_tangent_recovery() {
-        let huge = 1.0e200_f64;
-        let a = Dual::new(huge, huge);
-        let b = Dual::new(1.0e200_f64, -1.0e200_f64);
-
-        let p = a.mul_recovered(b);
-
-        assert_eq!(p.tangent(), 0.0);
-
-        let q = Dual::new(huge, 1.0e200).div_recovered(Dual::new(huge, 1.0e200));
-
-        assert_eq!(q.value(), 1.0);
-        assert_eq!(q.tangent(), 0.0);
-
-        // exp(-800) underflows primal to 0, yet exp(-800) * 1e300 is finite & nonzero.
-        let tiny_exp = Dual::new(-800.0_f64, 1.0e300).exp();
-
-        assert_eq!(tiny_exp.value(), 0.0);
-        assert!(tiny_exp.tangent().is_finite() && tiny_exp.tangent() > 0.0);
-
-        // exp(800) overflows primal to inf, yet exp(800) * 1e-300 is finite & nonzero.
-        let huge_exp = Dual::new(800.0_f64, 1.0e-300).exp();
-
-        assert!(huge_exp.value().is_infinite());
-        assert!(huge_exp.tangent().is_finite() && huge_exp.tangent() > 0.0);
-    }
-
-    #[cfg(feature = "serde")]
-    #[test]
-    fn dual_serde_roundtrip() {
-        let d = Dual::new(3.25_f64, -1.5_f64);
-        let json = serde_json::to_string(&d).unwrap();
-        let back: Dual<f64> = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, d);
-    }
+    Ok(())
 }

@@ -20,6 +20,7 @@ broomstick-interval = { path = "crates/broomstick-interval", version = "0.2.0" }
 broomstick-quadrature = { path = "crates/broomstick-quadrature", version = "0.2.0" }
 broomstick-roots = { path = "crates/broomstick-roots", version = "0.2.0" }
 broomstick-simd = { path = "crates/broomstick-simd", version = "0.2.0" }
+broomstick-stats = { path = "crates/broomstick-stats", version = "0.2.0" }
 num-traits = "0.2"
 serde = "1"
 serde_json = "1"
@@ -66,6 +67,7 @@ std = [
     "broomstick-quadrature?/std",
     "broomstick-roots?/std",
     "broomstick-simd?/std",
+    "broomstick-stats?/std",
     "broomstick-sum?/std",
     "broomstick-views?/std",
 ]
@@ -74,6 +76,7 @@ alloc = [
     "broomstick-differentiation?/alloc",
     "broomstick-interval?/alloc",
     "broomstick-roots?/alloc",
+    "broomstick-stats?/alloc",
     "broomstick-views?/alloc",
 ]
 exact = ["alloc", "broomstick-interval?/exact"]
@@ -86,14 +89,16 @@ interval = ["dep:broomstick-interval", "views", "broomstick-roots?/interval"]
 quadrature = ["dep:broomstick-quadrature", "interpolation", "sum"]
 roots = ["dep:broomstick-roots", "core"]
 simd = ["dep:broomstick-simd", "sum"]
+stats = ["dep:broomstick-stats", "core"]
 differentiation = ["dep:broomstick-differentiation", "core", "views"]
-full = ["core", "differentiation", "sum", "complex", "views", "interpolation", "interval", "quadrature", "roots", "simd"]
+full = ["core", "differentiation", "sum", "complex", "views", "interpolation", "interval", "quadrature", "roots", "simd", "stats"]
 serde = [
     "broomstick-core?/serde",
     "broomstick-complex?/serde",
     "broomstick-differentiation?/serde",
     "broomstick-interpolation?/serde",
     "broomstick-interval?/serde",
+    "broomstick-stats?/serde",
     "broomstick-sum?/serde",
     "broomstick-views?/serde",
 ]
@@ -109,6 +114,7 @@ broomstick-interval = { workspace = true, default-features = false, optional = t
 broomstick-quadrature = { workspace = true, default-features = false, optional = true }
 broomstick-roots = { workspace = true, default-features = false, optional = true }
 broomstick-simd = { workspace = true, default-features = false, optional = true }
+broomstick-stats = { workspace = true, default-features = false, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
@@ -137,6 +143,10 @@ required-features = ["interval", "std"]
 [[test]]
 name = "quadpack_toms748"
 required-features = ["full", "std"]
+
+[[test]]
+name = "special_tier2_stats"
+required-features = ["core", "stats", "std"]
 
 [[example]]
 name = "engine_torque"

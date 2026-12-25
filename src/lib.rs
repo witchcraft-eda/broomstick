@@ -59,6 +59,13 @@ pub mod simd {
     pub use broomstick_simd::*;
 }
 
+#[cfg(feature = "stats")]
+#[doc = include_str!("../docs/stats.md")]
+pub mod stats {
+    #[doc(inline)]
+    pub use broomstick_stats::*;
+}
+
 #[cfg(feature = "sum")]
 #[doc = include_str!("../docs/sum.md")]
 pub mod sum {

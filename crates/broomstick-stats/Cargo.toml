@@ -1,0 +1,32 @@
+[package]
+name = "broomstick-stats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Continuous probability distributions and quasi-Monte Carlo low-discrepancy sequences"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["statistics", "distributions", "qmc", "sobol", "no-std"]
+exclude = [".github/*", "scripts/*"]
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std"]
+std = ["alloc", "broomstick-core/std"]
+alloc = ["broomstick-core/alloc"]
+serde = ["dep:serde", "broomstick-core/serde"]
+
+[dependencies]
+broomstick-core = { workspace = true, default-features = false }
+serde = { workspace = true, default-features = false, features = ["derive"], optional = true }
+thiserror = { workspace = true, default-features = false }
+
+[dev-dependencies]
+serde_json = { workspace = true }

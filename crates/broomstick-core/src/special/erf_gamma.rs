@@ -35,7 +35,7 @@ const DD_LN_PI: DoubleDouble =
 
 /// Exact 106-bit Euler–Mascheroni constant `γ`.
 #[allow(clippy::approx_constant)]
-const DD_EULER_GAMMA: DoubleDouble =
+pub(super) const DD_EULER_GAMMA: DoubleDouble =
     DoubleDouble::new(0.577_215_664_901_532_9, -4.942_914_575_377_215e-18);
 
 /// Exact `1 / sqrt(π)`.
@@ -469,7 +469,7 @@ fn stirling_correction_dd(x: DoubleDouble) -> DoubleDouble {
 }
 
 /// Compute `ln(Γ(x))` for `x > 0` in `DoubleDouble` precision (~65–100 bits).
-fn lgamma_pos_dd(x: f64) -> DoubleDouble {
+pub(super) fn lgamma_pos_dd(x: f64) -> DoubleDouble {
     // Near x = 1 and x = 2, ln(Γ(x)) has simple zeros; use the direct Taylor
     // expansion around x = 1 (truncation error < 1e-25 for |u| <= 0.004).
     if (x - 1.0).abs() <= 0.004 {
@@ -515,7 +515,7 @@ fn lgamma_pos_dd(x: f64) -> DoubleDouble {
 }
 
 /// Compute `sin(π * x)` accurately in `DoubleDouble` by reducing `x` mod 2 first.
-fn sin_pi_dd(x: f64) -> DoubleDouble {
+pub(super) fn sin_pi_dd(x: f64) -> DoubleDouble {
     let r = x.abs() % 2.0;
     let u = if r > 1.0 { 2.0 - r } else { r };
     let v = if u > 0.5 { 1.0 - u } else { u };
@@ -636,19 +636,11 @@ fn tgamma_f64(x: f64) -> f64 {
     mag.copysign(sign)
 }
 
-fn ln_beta_f64(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() || a <= 0.0 || b <= 0.0 {
-        return f64::NAN;
-    }
-
-    if a.is_infinite() || b.is_infinite() {
-        return f64::NEG_INFINITY;
-    }
-
+pub(super) fn ln_beta_dd(a: f64, b: f64) -> DoubleDouble {
     let (p, q) = if a <= b { (a, b) } else { (b, a) };
 
     if p < 12.0 && q < 12.0 {
-        return (lgamma_pos_dd(p) + lgamma_pos_dd(q) - lgamma_pos_dd(p + q)).rounded();
+        return lgamma_pos_dd(p) + lgamma_pos_dd(q) - lgamma_pos_dd(p + q);
     }
 
     let pd = DoubleDouble::from(p);
@@ -662,10 +654,9 @@ fn ln_beta_f64(a: f64, b: f64) -> f64 {
         let ln_pq = qd.ln() + u.ln_1p();
         let delta_diff = stirling_correction_dd(qd) - stirling_correction_dd(sum_pq);
 
-        return (lgamma_pos_dd(p) + (qd - DoubleDouble::from(0.5)) * ln_q_over_pq - pd * ln_pq
+        return lgamma_pos_dd(p) + (qd - DoubleDouble::from(0.5)) * ln_q_over_pq - pd * ln_pq
             + pd
-            + delta_diff)
-            .rounded();
+            + delta_diff;
     }
 
     // Both p >= 12 and q >= 12: scale by q so p + q cannot overflow even near f64::MAX.
@@ -687,11 +678,22 @@ fn ln_beta_f64(a: f64, b: f64) -> f64 {
 
     let delta = stirling_correction_dd(pd) + stirling_correction_dd(qd) - delta_pq;
 
-    ((pd - DoubleDouble::from(0.5)) * ln_p_over_pq + (qd - DoubleDouble::from(0.5)) * ln_q_over_pq
+    (pd - DoubleDouble::from(0.5)) * ln_p_over_pq + (qd - DoubleDouble::from(0.5)) * ln_q_over_pq
         - ln_pq.halved()
         + DD_HALF_LN_2PI
-        + delta)
-        .rounded()
+        + delta
+}
+
+fn ln_beta_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() || a <= 0.0 || b <= 0.0 {
+        return f64::NAN;
+    }
+
+    if a.is_infinite() || b.is_infinite() {
+        return f64::NEG_INFINITY;
+    }
+
+    ln_beta_dd(a, b).rounded()
 }
 
 fn normal_cdf_f64(x: f64) -> f64 {

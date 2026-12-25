@@ -1,0 +1,93 @@
+#![cfg_attr(not(feature = "std"), no_std)]
+#![doc = include_str!("../README.md")]
+#![deny(missing_docs)]
+#![forbid(unsafe_code)]
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
+mod distributions;
+pub mod qmc;
+
+pub use distributions::{
+    ChiSquared, ContinuousDistribution, Exponential, FDist, LogNormal, Normal, StudentT, Uniform,
+    Weibull,
+};
+
+/// Errors produced by distribution constructors, quantile inversion, and QMC generators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StatsError {
+    /// A distribution parameter was outside its mathematical domain (e.g. non-positive scale or df).
+    #[error("invalid distribution parameter")]
+    InvalidParameter,
+    /// A probability argument was outside `[0, 1]` or non-finite.
+    #[error("probability must lie in [0, 1]")]
+    InvalidProbability,
+    /// Requested dimensionality was zero or exceeded the supported table limit.
+    #[error("requested dimension {requested} is outside 1..={max}")]
+    InvalidDimension {
+        /// Requested dimensionality.
+        requested: usize,
+        /// Maximum supported dimensionality.
+        max: usize,
+    },
+    /// Sample count was zero when at least one sample is required.
+    #[error("sample count must be at least 1")]
+    InvalidSampleCount,
+    /// Output or scratch buffer did not match the required length.
+    #[error("buffer length mismatch: expected {expected}, got {actual}")]
+    LengthMismatch {
+        /// Expected buffer length.
+        expected: usize,
+        /// Actual buffer length supplied.
+        actual: usize,
+    },
+}
+
+/// Alias for [`StatsError`], matching the uniform `broomstick::<module>::Error` convention.
+pub type Error = StatsError;
+
+#[cfg(test)]
+mod tests {
+    use super::qmc::{Halton, SobolFixed, lhs_into};
+    use super::*;
+
+    #[test]
+    fn distributions_and_qmc_work_in_no_std_and_miri() {
+        let n = Normal::standard();
+        assert!((n.cdf(0.0) - 0.5).abs() < 1e-15);
+        assert!((n.sf(0.0) - 0.5).abs() < 1e-15);
+        assert!((n.quantile(0.975).unwrap() - 1.959_963_984_540_054).abs() < 1e-12);
+
+        let t = StudentT::new(5.0).unwrap();
+        let q = t.quantile(0.95).unwrap();
+        assert!((t.cdf(q) - 0.95).abs() < 1e-12);
+
+        let c2 = ChiSquared::new(4.0).unwrap();
+        let qc = c2.quantile(0.9).unwrap();
+        assert!((c2.cdf(qc) - 0.9).abs() < 1e-12);
+
+        let f = FDist::new(3.0, 8.0).unwrap();
+        let qf = f.quantile(0.95).unwrap();
+        assert!((f.cdf(qf) - 0.95).abs() < 1e-12);
+
+        let mut sobol = SobolFixed::<4>::with_scramble(99).unwrap();
+        let p0 = sobol.next_point();
+        let p1 = sobol.next_point();
+        assert_ne!(p0, p1);
+        assert!(p0.iter().all(|&v| (0.0..1.0).contains(&v)));
+
+        let mut halton = Halton::new(3).unwrap();
+        let mut hp = [0.0_f64; 3];
+        halton.next_into(&mut hp).unwrap();
+        assert_eq!(hp[0], 0.5);
+
+        let mut perm = [0_usize; 8];
+        let mut lhs = [0.0_f64; 24];
+        lhs_into(8, 3, 7, true, &mut perm, &mut lhs).unwrap();
+        assert!(lhs.iter().all(|&v| (0.0..1.0).contains(&v)));
+    }
+}

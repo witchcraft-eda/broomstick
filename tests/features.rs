@@ -306,6 +306,17 @@ fn prelude_exports_sum_complex_and_views() {
     assert_eq!(view.len(), 3);
 }
 
+#[cfg(feature = "stats")]
+#[test]
+fn stats_distributions_and_qmc_are_exposed_under_stats_feature() {
+    use broomstick::stats::{ContinuousDistribution, Normal, qmc::SobolFixed};
+
+    let n = Normal::standard();
+
+    assert!((n.cdf(0.0) - 0.5).abs() < 1e-15);
+    assert_eq!(SobolFixed::<2>::new().unwrap().next_point(), [0.0, 0.0]);
+}
+
 #[cfg(all(feature = "interval", feature = "serde"))]
 #[test]
 fn root_serde_feature_enables_interval_serialization() {

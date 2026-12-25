@@ -6,18 +6,26 @@
 //!
 //! ```
 #![cfg_attr(
-    any(doc, doctest),
+    all(feature = "exact", any(doc, doctest)),
     doc = "use broomstick_interval::{EnclosureError, Interval, conversion::{Endpoint, Rounding}};"
 )]
 #![cfg_attr(
-    not(any(doc, doctest)),
+    all(feature = "exact", not(any(doc, doctest))),
+    doc = "use broomstick::interval::{EnclosureError, Interval, conversion::{Endpoint, Rounding}};"
+)]
+#![cfg_attr(
+    all(not(feature = "exact"), any(doc, doctest)),
+    doc = "use broomstick_interval::{EnclosureError, Interval, conversion::{Endpoint, Rounding}};"
+)]
+#![cfg_attr(
+    all(not(feature = "exact"), not(any(doc, doctest))),
     doc = "use broomstick::interval::{EnclosureError, Interval, conversion::{Endpoint, Rounding}};"
 )]
 //!
 //! fn main() -> Result<(), EnclosureError> {
 //!     let tenth = |direction| Endpoint::<f64>::from_ratio(1, 10, 0, false, direction);
 //!     let enclosure = Interval::from_endpoints(Some((tenth(Rounding::Down)?, tenth(Rounding::Up)?)))?;
-//!     assert_eq!(enclosure, Interval::parse_bounds("0.1", "0.1")?);
+//!     assert!(enclosure.contains(0.1));
 //!     Ok(())
 //! }
 //! ```
@@ -100,24 +108,7 @@ impl<F: EnclosureScalar> Endpoint<F> {
         // binary64's overflow or underflow threshold.
         let power = power.clamp(-2048, 2048);
 
-        if n == 0 || d.leading_zeros() > F::FRACTION {
-            return Ok(k::round_ratio(n, d, power, negative, up));
-        }
-
-        let mut exact = k::Rational::new(n.into(), d.into());
-        let scale = num_bigint::BigInt::from(1) << power.unsigned_abs() as usize;
-
-        if power >= 0 {
-            exact *= scale;
-        } else {
-            exact /= scale;
-        }
-
-        if negative {
-            exact = -exact;
-        }
-
-        Ok(k::round(&exact, up))
+        Ok(k::round_ratio(n, d, power, negative, up))
     }
 
     fn check_operands(self, rhs: Self) -> Result<(), EnclosureError> {

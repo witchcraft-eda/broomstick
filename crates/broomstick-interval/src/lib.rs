@@ -8,13 +8,16 @@
 
 mod batch;
 pub mod conversion;
+#[cfg(feature = "exact")]
 mod decimal;
+#[cfg(feature = "exact")]
 mod functions;
 #[allow(unsafe_code)]
 mod hardware;
 mod kernel;
 
-use std::ops::{Add, Mul, Neg, Sub};
+use std::fmt::{self, Display};
+use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use kernel as k;
 
@@ -73,10 +76,27 @@ impl<F: EnclosureScalar> PartialEq for Interval<F> {
     }
 }
 
+/// Result of extended interval division, which may produce zero, one, or two
+/// disjoint enclosing intervals when the divisor contains zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Split<F: EnclosureScalar> {
+    /// No real quotient exists (empty operand or nonzero divided by `[0, 0]`).
+    Empty,
+    /// A single enclosing interval.
+    One(Interval<F>),
+    /// Two disjoint enclosing intervals `(lower, upper)`.
+    Two(Interval<F>, Interval<F>),
+}
+
 impl<F: EnclosureScalar> Interval<F> {
     /// Singleton containing zero.
     pub const ZERO: Self = Self {
         bounds: Some(k::Endpoint::<F>::ZERO_BOUNDS),
+    };
+
+    /// Singleton containing one.
+    pub const ONE: Self = Self {
+        bounds: Some(k::Endpoint::<F>::ONE_BOUNDS),
     };
 
     /// Access integer encodings for certified conversions.
@@ -258,6 +278,77 @@ impl<F: EnclosureScalar> Interval<F> {
             .map(|(a, b)| k::add(b, k::negate(a), true).to_float())
     }
 
+    /// Upward-rounded radius `(upper - lower) / 2` without overflowing `upper - lower`.
+    /// Empty intervals return `None`; unbounded intervals return `+inf`.
+    pub fn radius(self) -> Option<F> {
+        self.bounds.map(|(a, b)| k::radius(a, b).to_float())
+    }
+
+    /// Smallest absolute value attained in the interval (`min {|x| : x ∈ self}`).
+    /// Returns `None` if empty.
+    pub fn mignitude(self) -> Option<F> {
+        self.bounds.map(|(a, b)| {
+            if k::cmp(a, k::zero()).is_le() && k::cmp(b, k::zero()).is_ge() {
+                k::zero()
+            } else {
+                k::min(k::abs_bits(a), k::abs_bits(b))
+            }
+            .to_float()
+        })
+    }
+
+    /// Largest absolute value attained in the interval (`max {|x| : x ∈ self}`).
+    /// Returns `None` if empty.
+    pub fn magnitude(self) -> Option<F> {
+        self.bounds
+            .map(|(a, b)| k::max(k::abs_bits(a), k::abs_bits(b)).to_float())
+    }
+
+    /// Enclosure of `|x|` for `x ∈ self`.
+    pub fn abs(self) -> Self {
+        Self::raw(self.bounds.map(|(a, b)| {
+            let hi = k::max(k::abs_bits(a), k::abs_bits(b));
+            let lo = if k::cmp(a, k::zero()).is_le() && k::cmp(b, k::zero()).is_ge() {
+                k::zero()
+            } else {
+                k::min(k::abs_bits(a), k::abs_bits(b))
+            };
+            (lo, hi)
+        }))
+    }
+
+    /// Enclosure of `min(x, y)` for `x ∈ self, y ∈ other`.
+    pub fn min(self, other: Self) -> Self {
+        Self::raw(
+            self.bounds
+                .zip(other.bounds)
+                .map(|((a, b), (c, d))| (k::min(a, c), k::min(b, d))),
+        )
+    }
+
+    /// Enclosure of `max(x, y)` for `x ∈ self, y ∈ other`.
+    pub fn max(self, other: Self) -> Self {
+        Self::raw(
+            self.bounds
+                .zip(other.bounds)
+                .map(|((a, b), (c, d))| (k::max(a, c), k::max(b, d))),
+        )
+    }
+
+    /// Enclosure of `self * factor + addend`.
+    pub fn mul_add(self, factor: Self, addend: Self) -> Self {
+        (self * factor) + addend
+    }
+
+    /// Multiplicative inverse `1 / self`. Rejects a nonempty interval containing zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::DivisionByZero`] when `self` is nonempty and contains zero.
+    pub fn recip(self) -> Result<Self, EnclosureError> {
+        Self::ONE.checked_div(self)
+    }
+
     /// Divide by an interval excluding zero. Empty operands propagate first.
     ///
     /// # Errors
@@ -273,6 +364,104 @@ impl<F: EnclosureScalar> Interval<F> {
         }
 
         Ok(Self::raw(Some(corners(a, b, k::divide))))
+    }
+
+    /// Extended IEEE 1788 interval division returning 0, 1, or 2 disjoint intervals.
+    ///
+    /// Enables Interval Newton steps when the derivative enclosure straddles zero.
+    pub fn div_split(self, rhs: Self) -> Split<F> {
+        let (Some((a_lo, a_hi)), Some((b_lo, b_hi))) = (self.bounds, rhs.bounds) else {
+            return Split::Empty;
+        };
+
+        let zero = k::zero();
+        let b_contains_zero = k::cmp(b_lo, zero).is_le() && k::cmp(b_hi, zero).is_ge();
+        if !b_contains_zero {
+            return Split::One(Self::raw(Some(corners((a_lo, a_hi), (b_lo, b_hi), k::divide))));
+        }
+
+        let a_contains_zero = k::cmp(a_lo, zero).is_le() && k::cmp(a_hi, zero).is_ge();
+        if a_contains_zero {
+            return Split::One(Self::entire());
+        }
+
+        let b_is_zero = k::is_zero(b_lo) && k::is_zero(b_hi);
+        if b_is_zero {
+            return Split::Empty;
+        }
+
+        let neg_inf = k::infinity(true);
+        let pos_inf = k::infinity(false);
+        let a_pos = k::cmp(a_lo, zero).is_gt();
+
+        let (left_upper, right_lower) = if a_pos {
+            (
+                (!k::is_zero(b_lo)).then(|| k::divide(a_lo, b_lo, true)),
+                (!k::is_zero(b_hi)).then(|| k::divide(a_lo, b_hi, false)),
+            )
+        } else {
+            (
+                (!k::is_zero(b_hi)).then(|| k::divide(a_hi, b_hi, true)),
+                (!k::is_zero(b_lo)).then(|| k::divide(a_hi, b_lo, false)),
+            )
+        };
+
+        match (left_upper, right_lower) {
+            (Some(lu), Some(rl)) => {
+                if k::cmp(lu, rl).is_ge() {
+                    Split::One(Self::entire())
+                } else {
+                    Split::Two(
+                        Self::raw(Some((neg_inf, lu))),
+                        Self::raw(Some((rl, pos_inf))),
+                    )
+                }
+            }
+            (Some(lu), None) => Split::One(Self::raw(Some((neg_inf, lu)))),
+            (None, Some(rl)) => Split::One(Self::raw(Some((rl, pos_inf)))),
+            (None, None) => Split::Empty,
+        }
+    }
+
+    /// Integer power `self^exp`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::DivisionByZero`] for negative `exp` when a nonempty
+    /// interval contains zero.
+    pub fn powi(self, exp: i32) -> Result<Self, EnclosureError> {
+        let Some((a, b)) = self.bounds else {
+            return Ok(Self::empty());
+        };
+
+        if exp == 0 {
+            return Ok(Self::ONE);
+        }
+        if exp == 1 {
+            return Ok(self);
+        }
+
+        let n = exp.unsigned_abs();
+        let positive_power = if n.is_multiple_of(2) {
+            let hi = k::pow_u32(k::max(k::abs_bits(a), k::abs_bits(b)), n, true);
+            let lo = if k::cmp(a, k::zero()).is_le() && k::cmp(b, k::zero()).is_ge() {
+                k::zero()
+            } else {
+                k::pow_u32(k::min(k::abs_bits(a), k::abs_bits(b)), n, false)
+            };
+            Self::raw(Some((lo, hi)))
+        } else {
+            Self::raw(Some((k::pow_u32(a, n, false), k::pow_u32(b, n, true))))
+        };
+
+        if exp > 0 {
+            Ok(positive_power)
+        } else {
+            if k::cmp(a, k::zero()).is_le() && k::cmp(b, k::zero()).is_ge() {
+                return Err(EnclosureError::DivisionByZero);
+            }
+            Self::ONE.checked_div(positive_power)
+        }
     }
 
     /// Square the represented set, preserving a zero minimum across zero.
@@ -306,14 +495,60 @@ impl<F: EnclosureScalar> Interval<F> {
         Ok(Self::raw(Some((k::sqrt(a, false), k::sqrt(b, true)))))
     }
 
+    /// Enclosure of `sqrt(x^2 + y^2)` without intermediate overflow or underflow.
+    pub fn hypot(self, other: Self) -> Self {
+        let (Some((al, ah)), Some((bl, bh))) = (self.abs().bounds, other.abs().bounds) else {
+            return Self::empty();
+        };
+
+        Self::raw(Some((
+            k::hypot_point(al, bl, false),
+            k::hypot_point(ah, bh, true),
+        )))
+    }
+
     /// Sine of an interval in radians.
+    #[cfg(feature = "exact")]
     pub fn sin(self) -> Self {
         Self::raw(functions::trig(self.bounds, false))
     }
 
     /// Cosine of an interval in radians.
+    #[cfg(feature = "exact")]
     pub fn cos(self) -> Self {
         Self::raw(functions::trig(self.bounds, true))
+    }
+
+    /// Tangent of an interval in radians.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if the interval contains a pole `π/2 + kπ` or is unbounded.
+    #[cfg(feature = "exact")]
+    pub fn tan(self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::tan(self.bounds)?))
+    }
+
+    /// Natural exponential `e^x`.
+    #[cfg(feature = "exact")]
+    pub fn exp(self) -> Self {
+        Self::raw(functions::exp(self.bounds))
+    }
+
+    /// Natural logarithm `ln(x)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if any part of a nonempty interval is `<= 0`.
+    #[cfg(feature = "exact")]
+    pub fn ln(self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::ln(self.bounds)?))
+    }
+
+    /// Principal inverse tangent `atan(x)` in radians.
+    #[cfg(feature = "exact")]
+    pub fn atan(self) -> Self {
+        Self::raw(functions::atan(self.bounds))
     }
 }
 
@@ -376,5 +611,71 @@ impl<F: EnclosureScalar> Neg for Interval<F> {
 
     fn neg(self) -> Self::Output {
         Self::raw(self.bounds.map(|(a, b)| (k::negate(b), k::negate(a))))
+    }
+}
+
+impl<F: EnclosureScalar> AddAssign for Interval<F> {
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
+
+impl<F: EnclosureScalar> SubAssign for Interval<F> {
+    fn sub_assign(&mut self, rhs: Self) {
+        *self = *self - rhs;
+    }
+}
+
+impl<F: EnclosureScalar> MulAssign for Interval<F> {
+    fn mul_assign(&mut self, rhs: Self) {
+        *self = *self * rhs;
+    }
+}
+
+impl TryFrom<f32> for Interval<f32> {
+    type Error = EnclosureError;
+
+    fn try_from(value: f32) -> Result<Self, Self::Error> {
+        Self::point(value)
+    }
+}
+
+impl TryFrom<f64> for Interval<f64> {
+    type Error = EnclosureError;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Self::point(value)
+    }
+}
+
+impl<F: EnclosureScalar> Display for Interval<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.bounds() {
+            Some((lo, hi)) => write!(f, "[{lo}, {hi}]"),
+            None => f.write_str("empty"),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<F> serde::Serialize for Interval<F>
+where
+    F: EnclosureScalar + serde::Serialize,
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.bounds().serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, F> serde::Deserialize<'de> for Interval<F>
+where
+    F: EnclosureScalar + serde::Deserialize<'de>,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Option::<(F, F)>::deserialize(deserializer)? {
+            None => Ok(Self::empty()),
+            Some((lo, hi)) => Self::from_bounds(lo, hi).map_err(serde::de::Error::custom),
+        }
     }
 }

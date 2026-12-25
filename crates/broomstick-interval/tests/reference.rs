@@ -56,6 +56,7 @@ macro_rules! reference {
                 }
             }
 
+            #[cfg(feature = "exact")]
             #[test]
             fn bounded_high_precision_trigonometry() {
                 for line in include_str!("fixtures/enclosure_trig_reference.txt")

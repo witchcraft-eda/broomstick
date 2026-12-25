@@ -5,10 +5,14 @@
 
 use std::cmp::Ordering;
 
+#[cfg(feature = "exact")]
 use num_bigint::{BigInt, BigUint};
+#[cfg(feature = "exact")]
 use num_rational::BigRational;
+#[cfg(feature = "exact")]
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
+#[cfg(feature = "exact")]
 pub type Rational = BigRational;
 
 /// Supported binary endpoints. Only `f32` and `f64` implement this trait.
@@ -34,6 +38,11 @@ impl<F: EnclosureScalar> Endpoint<F> {
         Self {
             bits: F::ZERO_BOUNDS.1,
         },
+    );
+
+    pub(super) const ONE_BOUNDS: (Self, Self) = (
+        Self { bits: F::ONE_BITS },
+        Self { bits: F::ONE_BITS },
     );
 
     /// Width of the binary representation in bits.
@@ -65,6 +74,7 @@ impl<F: EnclosureScalar> Endpoint<F> {
 impl<F: EnclosureScalar> Binary for Endpoint<F> {
     type Encoding = F::Encoding;
     const ZERO_BOUNDS: (Self::Encoding, Self::Encoding) = F::ZERO_BOUNDS;
+    const ONE_BITS: Self::Encoding = F::ONE_BITS;
     const FRACTION: u32 = F::FRACTION;
     const BIAS: i32 = F::BIAS;
     const INFINITY_BITS: u64 = F::INFINITY_BITS;
@@ -89,9 +99,10 @@ impl<F: EnclosureScalar> Binary for Endpoint<F> {
 
 // The private kernel also operates on integer encodings. Keep those
 // implementation details out of the public scalar contract.
-pub trait Binary: Copy + std::fmt::Debug {
+pub trait Binary: Copy + std::fmt::Debug + std::fmt::Display {
     type Encoding: Copy + std::fmt::Debug;
     const ZERO_BOUNDS: (Self::Encoding, Self::Encoding);
+    const ONE_BITS: Self::Encoding;
     const FRACTION: u32;
     const BIAS: i32;
     const INFINITY_BITS: u64;
@@ -103,11 +114,18 @@ pub trait Binary: Copy + std::fmt::Debug {
     fn encoding_bits(bits: Self::Encoding) -> u64;
 }
 
+impl<F: EnclosureScalar> std::fmt::Display for Endpoint<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.to_float(), f)
+    }
+}
+
 macro_rules! endpoints {
-    ($f:ty, $bits:ty, $frac:expr, $bias:expr, $inf:expr, $sign:expr) => {
+    ($f:ty, $bits:ty, $one:expr, $frac:expr, $bias:expr, $inf:expr, $sign:expr) => {
         impl Binary for $f {
             type Encoding = $bits;
             const ZERO_BOUNDS: ($bits, $bits) = ($sign, 0);
+            const ONE_BITS: $bits = $one;
             const FRACTION: u32 = $frac;
             const BIAS: i32 = $bias;
             const INFINITY_BITS: u64 = $inf;
@@ -136,10 +154,11 @@ macro_rules! endpoints {
     };
 }
 
-endpoints!(f32, u32, 23, 127, 0x7f80_0000, 0x8000_0000);
+endpoints!(f32, u32, 0x3f80_0000, 23, 127, 0x7f80_0000, 0x8000_0000);
 endpoints!(
     f64,
     u64,
+    0x3ff0_0000_0000_0000,
     52,
     1023,
     0x7ff0_0000_0000_0000,
@@ -195,6 +214,15 @@ pub fn max<F: Binary>(a: F, b: F) -> F {
     if cmp(a, b).is_ge() { a } else { b }
 }
 
+pub(crate) fn abs_bits<F: Binary>(x: F) -> F {
+    F::from_bits(x.bits() & !F::SIGN_BITS)
+}
+
+pub(crate) fn one<F: Binary>() -> F {
+    F::from_bits(F::encoding_bits(F::ONE_BITS))
+}
+
+#[cfg(feature = "exact")]
 pub fn rational<F: Binary>(value: F) -> Rational {
     assert!(is_finite(value));
 
@@ -223,6 +251,7 @@ pub fn decode<F: Binary>(value: F) -> (u128, i32) {
     (u128::from(significand), power)
 }
 
+#[cfg(feature = "exact")]
 fn log2_floor(n: &BigUint, d: &BigUint) -> i32 {
     let mut e = n.bits() as i32 - d.bits() as i32;
     let below = if e >= 0 {
@@ -238,6 +267,7 @@ fn log2_floor(n: &BigUint, d: &BigUint) -> i32 {
     e
 }
 
+#[cfg(feature = "exact")]
 fn encode<F: Binary>(significand: BigUint, unit: i32, up: bool) -> F {
     encode_u64(
         significand
@@ -278,11 +308,10 @@ fn encode_u64<F: Binary>(mut significand: u64, mut unit: i32, up: bool) -> F {
     }
 }
 
-// Exact dyadic/rational rounding for the basic kernel. Significands contain at
-// most 53 bits; products need 106 and aligned sums at most 118. The chosen target
-// exponent keeps scaled division operands within 118 bits. Large exponent gaps
-// in addition use the exact sign of the smaller contribution as a sticky bit.
-pub fn round_ratio<F: Binary>(mut n: u128, mut d: u128, power: i32, neg: bool, up: bool) -> F {
+// Exact dyadic/rational rounding for arbitrary u128 ratios.
+// Uses direct division when shifting fits in u128, and bit-by-bit restoring
+// division when denominator bit-width leaves too few headroom bits.
+pub fn round_ratio<F: Binary>(n: u128, d: u128, power: i32, neg: bool, up: bool) -> F {
     if n == 0 {
         return F::from_bits(if up { 0 } else { F::SIGN_BITS });
     }
@@ -318,22 +347,48 @@ pub fn round_ratio<F: Binary>(mut n: u128, mut d: u128, power: i32, neg: bool, u
     let unit = (exponent - F::FRACTION as i32).max(minimum);
     let shift = power - unit;
 
-    if shift >= 0 {
-        n = n
-            .checked_shl(shift as u32)
-            .expect("bounded numerator shift");
+    let q = if (shift >= 0 && n.leading_zeros() >= shift as u32)
+        || (shift < 0 && d.leading_zeros() >= (-shift) as u32)
+    {
+        let (num, den) = if shift >= 0 {
+            (n << shift as u32, d)
+        } else {
+            (n, d << (-shift) as u32)
+        };
+        (num / den + u128::from(upward && !num.is_multiple_of(den))) as u64
     } else {
-        d = d
-            .checked_shl((-shift) as u32)
-            .expect("bounded denominator shift");
-    }
+        // Restoring binary long division over the exact k + 1 significand bits.
+        let k = (exponent - unit) as u32;
+        let (mut rem, mut rem_hi, denom) = if e >= 0 {
+            (n, false, d << e as u32)
+        } else {
+            let v = n << ((-e - 1) as u32);
+            (v << 1, (v >> 127) != 0, d)
+        };
 
-    let q = n / d + u128::from(upward && !n.is_multiple_of(d));
-    let result = encode_u64::<F>(q as u64, unit, upward);
+        let mut quot = 0_u64;
+        for step in 0..=k {
+            quot <<= 1;
+            if rem_hi || rem >= denom {
+                rem = rem.wrapping_sub(denom);
+                rem_hi = false;
+                quot |= 1;
+            }
+            if step < k {
+                rem_hi = (rem >> 127) != 0;
+                rem <<= 1;
+            }
+        }
+
+        quot + u64::from(upward && (rem_hi || rem != 0))
+    };
+
+    let result = encode_u64::<F>(q, unit, upward);
 
     if neg { negate(result) } else { result }
 }
 
+#[cfg(feature = "exact")]
 pub fn round<F: Binary>(value: &Rational, up: bool) -> F {
     if value.is_zero() {
         return F::from_bits(if up { 0 } else { F::SIGN_BITS });
@@ -489,49 +544,111 @@ pub fn divide<F: Binary>(a: F, b: F, up: bool) -> F {
     round_ratio(an, bn, ae - be, negative(a) != negative(b), up)
 }
 
+/// Upward-rounded half-width `(b - a) / 2` without overflowing `b - a`.
+pub(super) fn radius<F: Binary>(a: F, b: F) -> F {
+    if !is_finite(a) || !is_finite(b) {
+        return infinity(false);
+    }
+
+    let neg_a = negate(a);
+    let half = |value: F| {
+        let (n, power) = decode(value);
+        round_ratio(n, 1, power - 1, negative(value), true)
+    };
+
+    if is_zero(b) {
+        half(neg_a)
+    } else if is_zero(neg_a) {
+        half(b)
+    } else {
+        add_finite(b, neg_a, true, true)
+    }
+}
+
+/// Directed nonnegative integer power `a^exp`.
+pub(super) fn pow_u32<F: Binary>(a: F, mut exp: u32, up: bool) -> F {
+    if exp == 0 {
+        return one();
+    }
+    if exp == 1 {
+        return a;
+    }
+
+    let neg_result = negative(a) && (exp & 1 != 0);
+    let upward = up != neg_result;
+    let mut base = abs_bits(a);
+    let mut acc = one::<F>();
+
+    while exp != 0 {
+        if exp & 1 != 0 {
+            acc = multiply(acc, base, upward);
+        }
+        exp >>= 1;
+        if exp != 0 {
+            base = multiply(base, base, upward);
+        }
+    }
+
+    if neg_result { negate(acc) } else { acc }
+}
+
+/// Directed Euclidean norm `sqrt(x^2 + y^2)` for nonnegative operands without
+/// intermediate overflow or underflow.
+pub(super) fn hypot_point<F: Binary>(x: F, y: F, up: bool) -> F {
+    if !is_finite(x) || !is_finite(y) {
+        return infinity(false);
+    }
+    if is_zero(x) {
+        return y;
+    }
+    if is_zero(y) {
+        return x;
+    }
+
+    let (big, small) = if cmp(x, y).is_ge() { (x, y) } else { (y, x) };
+    let (bn, be) = decode(big);
+    let (sn, se) = decode(small);
+    let e_big = be + bn.ilog2() as i32;
+    let e_small = se + sn.ilog2() as i32;
+
+    if e_big - e_small > 60 {
+        if !up {
+            return big;
+        }
+        return F::from_bits(big.bits() + 1);
+    }
+
+    // Both scaled operands have exponent in [-60, 0], so scaling by 2^-e_big is exact.
+    let big_s: F = round_ratio(bn, 1, be - e_big, false, false);
+    let small_s: F = round_ratio(sn, 1, se - e_big, false, false);
+    let sum_sq = add(multiply(big_s, big_s, up), multiply(small_s, small_s, up), up);
+    let root_s = sqrt(sum_sq, up);
+    let (rn, re) = decode(root_s);
+
+    round_ratio(rn, 1, re + e_big, false, up)
+}
+
 pub(crate) fn sqrt<F: Binary>(a: F, up: bool) -> F {
     if !is_finite(a) || is_zero(a) {
         return a;
     }
 
-    let value = rational(a);
-    let n = value.numer().magnitude();
-    let d = value.denom().magnitude();
-    let exponent = log2_floor(n, d).div_euclid(2);
-    let unit = (exponent - F::FRACTION as i32).max(1 - F::BIAS - F::FRACTION as i32);
-    let (n, d) = if unit >= 0 {
-        (n.clone(), d << (2 * unit) as usize)
-    } else {
-        (n << (-2 * unit) as usize, d.clone())
-    };
+    let (sig, pow) = decode(a);
+    let e = pow + sig.ilog2() as i32;
+    let exp = e.div_euclid(2);
+    let unit = exp - F::FRACTION as i32;
+    let shift = (pow - 2 * unit) as u32;
+    let radicand = sig << shift;
+    let mut q = radicand.isqrt();
 
-    let mut q = integer_sqrt(&(&n / &d));
-
-    if up && &q * &q * &d != n {
-        q += 1u32;
+    if up && q * q != radicand {
+        q += 1;
     }
 
-    encode(q, unit, up)
+    encode_u64(q as u64, unit, up)
 }
 
-fn integer_sqrt(n: &BigUint) -> BigUint {
-    if n.is_zero() {
-        return BigUint::zero();
-    }
-
-    let mut root = BigUint::one() << n.bits().div_ceil(2) as usize;
-
-    loop {
-        let next = (&root + n / &root) >> 1usize;
-
-        if next >= root {
-            return root;
-        }
-
-        root = next;
-    }
-}
-
+#[cfg(feature = "exact")]
 pub fn decimal(text: &str) -> Result<Rational, super::EnclosureError> {
     use super::EnclosureError;
 
@@ -589,6 +706,7 @@ pub fn decimal(text: &str) -> Result<Rational, super::EnclosureError> {
     })
 }
 
+#[cfg(feature = "exact")]
 pub fn integer(n: i64) -> Rational {
     Rational::from_integer(BigInt::from(n))
 }

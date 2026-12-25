@@ -1,5 +1,6 @@
 use broomstick_interval::conversion::{Endpoint, Rounding::*};
 
+#[cfg(feature = "exact")]
 #[test]
 fn rational_endpoints_cover_wide_denominators_and_extreme_exponents() {
     for n in [1, u128::MAX / 2, u128::MAX] {

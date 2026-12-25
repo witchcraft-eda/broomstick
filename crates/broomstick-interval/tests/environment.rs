@@ -35,12 +35,14 @@ fn check_mode(mode: u64) {
     let original = read_control();
     let _restore = Restore(original);
 
+    #[cfg(feature = "exact")]
     let parsed =
         Interval::<f64>::parse_bounds("1.23456789012345e-200", "1.23456789012346e-200").unwrap();
     let altered = (original & !(3 << 22)) | (mode << 22) | (1 << 24);
 
     write_control(altered);
 
+    #[cfg(feature = "exact")]
     assert_eq!(
         Interval::<f64>::parse_bounds("1.23456789012345e-200", "1.23456789012346e-200").unwrap(),
         parsed

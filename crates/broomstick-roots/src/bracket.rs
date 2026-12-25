@@ -179,8 +179,28 @@ impl<F: Float> Bracket<F> {
             return Err(Error::NonFinite);
         }
 
-        let start = self.prepare(|x| f(x).map(|(value, _)| value))?;
+        let mut evaluated_start = false;
+        let mut start_deriv = None;
+        let mut end_deriv = None;
+        let start = self.prepare(|x| {
+            let (value, derivative) = f(x)?;
+            if !evaluated_start {
+                start_deriv = Some(derivative);
+                evaluated_start = true;
+            } else {
+                end_deriv = Some(derivative);
+            }
+            Ok(value)
+        })?;
 
-        super::newton::search(start, initial, self.options, f)
+        let initial_deriv = if initial == self.start {
+            start_deriv
+        } else if initial == self.end {
+            end_deriv
+        } else {
+            None
+        };
+
+        super::newton::search(start, initial, initial_deriv, self.options, f)
     }
 }

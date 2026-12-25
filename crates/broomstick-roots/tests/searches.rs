@@ -191,3 +191,77 @@ fn callback_error_is_the_source() {
         .unwrap_err();
     assert_eq!(err.source().unwrap().to_string(), "sensor offline");
 }
+
+#[test]
+fn newton_reuses_endpoint_derivatives_and_converges_quadratically() {
+    // Reusing endpoint derivatives jumps directly to the linear root on step 1.
+    for (a, b, initial, root) in [
+        (0.0_f64, 2.0, 2.0, 1.9),
+        (0.0, 2.0, 0.0, 0.1),
+        (2.0, 0.0, 2.0, 1.9),
+    ] {
+        let report = Bracket::new(a, b)
+            .newton(initial, |x| (x - root, 1.0))
+            .unwrap();
+        assert_eq!(report.iterations, 1);
+        assert_eq!(report.reason, Stop::Residual);
+        assert!((report.root - root).abs() <= f64::EPSILON);
+    }
+
+    // Cached brackets must still never invoke the callback at endpoints.
+    let cached = Bracket::cached((0.0_f64, -1.9), (2.0, 0.1))
+        .newton(2.0, |x| {
+            assert!(0.0 < x && x < 2.0);
+            (x - 1.9, 1.0)
+        })
+        .unwrap();
+    assert!((cached.root - 1.9).abs() <= f64::EPSILON);
+
+    // Simple root converges to adjacent floats without forced periodic bisections.
+    let sqrt2 = Bracket::new(1.0_f64, 2.0)
+        .newton(1.5, |x| (x * x - 2.0, 2.0 * x))
+        .unwrap();
+    assert_eq!(sqrt2.reason, Stop::Adjacent);
+    assert!(
+        sqrt2.iterations <= 7,
+        "expected quadratic convergence without forced bisection, got {} iterations",
+        sqrt2.iterations
+    );
+
+    // Divergent Newton (cbrt: x -> -2x) is safeguarded to convergence.
+    let cbrt = Bracket::new(-1.0_f64, 2.0)
+        .with_options(Options::default().with_x_tolerance(1e-14))
+        .newton(0.1, |x| {
+            let y = x.cbrt();
+            let d = if x == 0.0 {
+                f64::INFINITY
+            } else {
+                1.0 / (3.0 * y * y)
+            };
+            (y, d)
+        })
+        .unwrap();
+    assert!(cbrt.root.abs() <= 1e-14);
+
+    // High-multiplicity root triggers RTSAFE bisection rather than slow linear steps.
+    let mult = Bracket::new(0.0_f64, 1.0)
+        .with_options(Options::default().with_x_tolerance(1e-12))
+        .newton(0.9, |x| {
+            let t = x - 0.3;
+            (t.powi(5), 5.0 * t.powi(4))
+        })
+        .unwrap();
+    assert!((mult.root - 0.3).abs() <= 1e-12);
+    assert!(
+        mult.iterations <= 90,
+        "expected safeguarded convergence on multiplicity-5 root, got {} iterations",
+        mult.iterations
+    );
+
+    // Extreme brackets do not overflow width or step tracking.
+    let wide = Bracket::new(-f64::MAX, f64::MAX)
+        .newton(1.0, |x| (x - 0.5, 1.0))
+        .unwrap();
+    assert_eq!(wide.root, 0.5);
+    assert_eq!(wide.iterations, 2);
+}

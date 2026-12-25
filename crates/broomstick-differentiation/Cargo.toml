@@ -9,4 +9,5 @@ description = "Checked finite differences, sampled derivatives and Jacobians"
 
 [dependencies]
 broomstick-core.workspace = true
+broomstick-views.workspace = true
 thiserror.workspace = true

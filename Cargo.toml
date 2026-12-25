@@ -48,7 +48,7 @@ interval = ["dep:broomstick-interval", "views"]
 quadrature = ["dep:broomstick-quadrature", "interpolation", "sum"]
 roots = ["dep:broomstick-roots", "core"]
 simd = ["dep:broomstick-simd", "sum"]
-differentiation = ["dep:broomstick-differentiation", "core"]
+differentiation = ["dep:broomstick-differentiation", "core", "views"]
 full = ["core", "differentiation", "sum", "complex", "views", "interpolation", "interval", "quadrature", "roots", "simd"]
 serde = ["broomstick-complex?/serde", "broomstick-interpolation?/serde"]
 

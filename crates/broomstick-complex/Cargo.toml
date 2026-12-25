@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Cartesian complex numbers, elementary functions and typed coordinates"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["complex", "math", "numerical", "phasor", "no-std"]
+exclude = ["tests/data/generate.py"]
 
 [lints]
 workspace = true

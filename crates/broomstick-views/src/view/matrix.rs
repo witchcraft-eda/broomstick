@@ -270,6 +270,26 @@ impl<'a, T> MatrixView<'a, T> {
         self.split(1, at)
     }
 
+    /// Split into four quadrants `((top_left, top_right), (bottom_left, bottom_right))`
+    /// at `(row, col)`, allowing empty quadrants along boundaries.
+    ///
+    /// # Errors
+    ///
+    /// Rejects `row > self.nrows()` or `col > self.ncols()`.
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    pub fn split_quadrants(
+        self,
+        row: usize,
+        col: usize,
+    ) -> Result<((Self, Self), (Self, Self)), ShapeError> {
+        let (top, bottom) = self.split_at_rows(row)?;
+        let (top_left, top_right) = top.split_at_columns(col)?;
+        let (bottom_left, bottom_right) = bottom.split_at_columns(col)?;
+
+        Ok(((top_left, top_right), (bottom_left, bottom_right)))
+    }
+
     #[inline]
     fn split(self, axis: usize, at: usize) -> Result<(Self, Self), ShapeError> {
         let (left, right) = self.borrow.split(axis, at)?;

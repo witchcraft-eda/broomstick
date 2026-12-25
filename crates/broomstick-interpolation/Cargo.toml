@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Shape-preserving interpolation and rectilinear grids"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["interpolation", "spline", "pchip", "bicubic", "no-std"]
 
 [lints]
 workspace = true

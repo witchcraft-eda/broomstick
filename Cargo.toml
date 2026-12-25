@@ -42,6 +42,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Numerical computing primitives"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["numerical", "math", "no-std", "simd", "interval"]
+exclude = [".github/*", "scripts/*"]
 
 [lints]
 workspace = true
@@ -68,9 +72,11 @@ std = [
 alloc = [
     "broomstick-core?/alloc",
     "broomstick-differentiation?/alloc",
+    "broomstick-interval?/alloc",
     "broomstick-roots?/alloc",
     "broomstick-views?/alloc",
 ]
+exact = ["alloc", "broomstick-interval?/exact"]
 core = ["dep:broomstick-core"]
 sum = ["dep:broomstick-sum", "core"]
 complex = ["dep:broomstick-complex", "sum", "broomstick-interpolation?/complex"]

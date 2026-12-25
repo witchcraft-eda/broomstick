@@ -108,10 +108,12 @@ pub(super) fn enclose_fixed(sum: Fixed, scale: &BigInt) -> RatBounds {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use num_bigint::BigInt;
     use num_traits::One;
 
-    use super::constants::{TAYLOR_ERROR, atan_half, ln2, ln10, pi};
+    use super::constants::{atan_half, ln2, ln10, pi, taylor_error};
     use super::*;
 
     #[test]
@@ -126,36 +128,40 @@ mod tests {
         .collect();
 
         let (pl, pu) = (
-            std::f64::consts::PI,
-            f64::from_bits(std::f64::consts::PI.to_bits() + 1),
+            core::f64::consts::PI,
+            f64::from_bits(core::f64::consts::PI.to_bits() + 1),
         );
 
         assert!(k::rational(pl) <= reference[0] && k::rational(pu) >= reference[1]);
 
-        let (lo, hi) = pi();
+        let pi_bounds = pi();
+        let (lo, hi) = &*pi_bounds;
 
         assert!(lo <= &reference[0] && &reference[1] <= hi);
         assert!(hi - lo < Rational::new(BigInt::one(), BigInt::one() << 1200usize));
 
         let factorial = (1..=255).fold(BigInt::one(), |product, n| product * n);
 
-        assert!(Rational::new(BigInt::from(13).pow(255), factorial) < *TAYLOR_ERROR);
+        assert!(Rational::new(BigInt::from(13).pow(255), factorial) < taylor_error());
 
-        let (l2_lo, l2_hi) = ln2();
-        let ln2_f64 = std::f64::consts::LN_2;
+        let l2 = ln2();
+        let (l2_lo, l2_hi) = &*l2;
+        let ln2_f64 = core::f64::consts::LN_2;
 
         assert!(k::rational(f64::from_bits(ln2_f64.to_bits() - 1)) < *l2_lo);
         assert!(*l2_hi < k::rational(f64::from_bits(ln2_f64.to_bits() + 1)));
         assert!(l2_hi - l2_lo < Rational::new(BigInt::one(), BigInt::one() << 240usize));
 
-        let (l10_lo, l10_hi) = ln10();
-        let ln10_f64 = std::f64::consts::LN_10;
+        let l10 = ln10();
+        let (l10_lo, l10_hi) = &*l10;
+        let ln10_f64 = core::f64::consts::LN_10;
 
         assert!(k::rational(f64::from_bits(ln10_f64.to_bits() - 1)) < *l10_lo);
         assert!(*l10_hi < k::rational(f64::from_bits(ln10_f64.to_bits() + 1)));
         assert!(l10_hi - l10_lo < Rational::new(BigInt::one(), BigInt::one() << 238usize));
 
-        let (ah_lo, ah_hi) = atan_half();
+        let ah = atan_half();
+        let (ah_lo, ah_hi) = &*ah;
         let ah_f64 = 0.5_f64.atan();
 
         assert!(k::rational(f64::from_bits(ah_f64.to_bits() - 1)) < *ah_lo);

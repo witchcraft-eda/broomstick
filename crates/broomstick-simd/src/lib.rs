@@ -111,6 +111,9 @@ kernels!(
 
 pub use broomstick_sum::LengthMismatch;
 
+/// Uniform error alias for slice length mismatches in this crate.
+pub type Error = LengthMismatch;
+
 /// Multiply each input by the scale with binary64 intermediates.
 ///
 /// # Errors

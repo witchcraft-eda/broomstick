@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Checked, allocation-free matrix and vector views with signed strides"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["matrix", "ndarray", "views", "strided", "no-std"]
 
 [lints]
 workspace = true

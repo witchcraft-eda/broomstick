@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Bracketed scalar root finding with fallible callbacks"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["root-finding", "brent", "toms748", "optimization", "no-std"]
 
 [lints]
 workspace = true

@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Checked finite differences, sampled derivatives and Jacobians"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["autodiff", "dual-numbers", "jacobian", "hessian", "no-std"]
 
 [lints]
 workspace = true
@@ -15,13 +18,13 @@ all-features = true
 
 [features]
 default = ["std"]
-alloc = ["broomstick-views/alloc"]
-std = ["alloc", "broomstick-core/std", "broomstick-views/std", "thiserror/std"]
+alloc = ["dep:broomstick-views", "broomstick-views/alloc"]
+std = ["alloc", "broomstick-core/std", "broomstick-views?/std", "thiserror/std"]
 serde = ["dep:serde"]
 
 [dependencies]
 broomstick-core = { workspace = true, default-features = false }
-broomstick-views = { workspace = true, default-features = false }
+broomstick-views = { workspace = true, default-features = false, optional = true }
 serde = { workspace = true, optional = true, default-features = false, features = ["derive"] }
 thiserror = { workspace = true, default-features = false }
 

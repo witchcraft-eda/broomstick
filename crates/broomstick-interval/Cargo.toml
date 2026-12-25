@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Outward-rounded scalar intervals and exact endpoints"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["interval", "arithmetic", "rounding", "verified", "no-std"]
+exclude = ["tests/fixtures/generate_enclosure_reference.py"]
 
 [lints]
 workspace = true
@@ -15,9 +19,10 @@ all-features = true
 
 [features]
 default = ["std", "exact"]
-std = ["broomstick-views/std", "thiserror/std"]
+alloc = []
+std = ["alloc", "broomstick-views/std", "thiserror/std"]
 exact = [
-    "std",
+    "alloc",
     "dep:num-bigint",
     "dep:num-rational",
     "dep:num-integer",

@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Compensated quadrature of sampled and interpolated functions"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["quadrature", "integration", "gauss-kronrod", "tanh-sinh", "no-std"]
 
 [lints]
 workspace = true

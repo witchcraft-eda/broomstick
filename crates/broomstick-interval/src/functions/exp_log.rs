@@ -11,7 +11,8 @@ use crate::EnclosureError;
 use crate::kernel::{self as k, Rational};
 
 fn exp_taylor(range: &RatBounds) -> RatBounds {
-    let scale = fixed_scale();
+    let scale_cache = fixed_scale();
+    let scale = &*scale_cache;
     let r = (fixed(&range.0, scale).0, fixed(&range.1, scale).1);
     let mut term = (scale.clone(), scale.clone());
     let mut sum = term.clone();
@@ -51,7 +52,7 @@ pub(super) fn exp_rat(rx: &Rational) -> RatBounds {
     let k_int = q.numer().div_floor(q.denom());
     let k_i32 = k_int.to_i32().expect("reduced exp exponent fits i32");
     let k_rat = Rational::from_integer(k_int);
-    let r = sub_bounds(rx, &scale_bounds(&k_rat, l2));
+    let r = sub_bounds(rx, &scale_bounds(&k_rat, &l2));
     let (lo, hi) = exp_taylor(&r);
 
     (scale_pow2(lo, k_i32), scale_pow2(hi, k_i32))
@@ -127,7 +128,7 @@ fn exp2_point<F: k::Binary>(x: F, up: bool) -> F {
     let rx = k::rational(x);
 
     if e_log2 < -32 {
-        let (r_lo, r_hi) = scale_bounds(&rx, ln2());
+        let (r_lo, r_hi) = scale_bounds(&rx, &ln2());
         let one = k::integer(1);
         let lo = &one + &r_lo;
         let hi = if r_hi.is_negative() {
@@ -156,7 +157,7 @@ fn exp2_point<F: k::Binary>(x: F, up: bool) -> F {
     let bounds = if frac.is_zero() {
         (k::integer(1), k::integer(1))
     } else {
-        exp_taylor(&scale_bounds(&frac, ln2()))
+        exp_taylor(&scale_bounds(&frac, &ln2()))
     };
 
     let val = scale_pow2(pick(&bounds, up).clone(), k_i32);
@@ -196,7 +197,8 @@ fn ln_rat<F: k::Binary>(x: F) -> RatBounds {
             (two_t.clone(), two_t + t3)
         }
     } else {
-        let scale = fixed_scale();
+        let scale_cache = fixed_scale();
+        let scale = &*scale_cache;
         let tf = fixed(&t, scale);
         let t2 = fixed_mul(&tf, &tf, scale);
         let mut term = tf;
@@ -217,7 +219,7 @@ fn ln_rat<F: k::Binary>(x: F) -> RatBounds {
         (lo * &two, hi * two)
     };
 
-    let (e_lo, e_hi) = scale_bounds(&k::integer(i64::from(e)), ln2());
+    let (e_lo, e_hi) = scale_bounds(&k::integer(i64::from(e)), &ln2());
 
     (ln_m_lo + e_lo, ln_m_hi + e_hi)
 }
@@ -280,7 +282,7 @@ pub(crate) fn log2<F: k::Binary>(bounds: Option<(F, F)>) -> Result<Option<(F, F)
             }
         }
 
-        log_base_point(x, ln2(), up)
+        log_base_point(x, &ln2(), up)
     };
 
     Ok(Some((eval(a, false), eval(b, true))))
@@ -322,7 +324,7 @@ pub(crate) fn log10<F: k::Binary>(
             return k::round(&k::integer(i64::from(exact)), up);
         }
 
-        log_base_point(x, base, up)
+        log_base_point(x, &base, up)
     };
 
     Ok(Some((eval(a, false), eval(b, true))))

@@ -402,3 +402,42 @@ fn vector_views_convert_from_slices() {
 
     assert_eq!(data, [10, 25, 30]);
 }
+
+#[test]
+fn split_quadrants_partitions_shared_and_mutable_matrices() {
+    let mut data: [i32; 12] = core::array::from_fn(|i| i as i32);
+
+    // Shared 3x4 matrix split at (1, 2).
+    let view = MatrixView::from_row_major(&data, 3, 4).unwrap();
+    let ((tl, tr), (bl, br)) = view.split_quadrants(1, 2).unwrap();
+
+    assert_eq!(tl.shape(), (1, 2));
+    assert_eq!(tr.shape(), (1, 2));
+    assert_eq!(bl.shape(), (2, 2));
+    assert_eq!(br.shape(), (2, 2));
+    assert_eq!(tl[(0, 1)], 1);
+    assert_eq!(tr[(0, 0)], 2);
+    assert_eq!(bl[(1, 0)], 8);
+    assert_eq!(br[(1, 1)], 11);
+
+    // Boundary splits allow empty quadrants and reject out-of-bounds indices.
+    let ((e_tl, _), (_, e_br)) = view.split_quadrants(0, 4).unwrap();
+    assert_eq!(e_tl.shape(), (0, 4));
+    assert_eq!(e_br.shape(), (3, 0));
+    assert!(view.split_quadrants(4, 2).is_err());
+    assert!(view.split_quadrants(0, 5).is_err());
+
+    // Mutable quadrants are disjoint and writable concurrently.
+    let mview = MatrixViewMut::from_row_major(&mut data, 3, 4).unwrap();
+    let ((mut tl, mut tr), (mut bl, mut br)) = mview.split_quadrants(1, 2).unwrap();
+
+    tl[(0, 0)] = 100;
+    tr[(0, 1)] = 200;
+    bl[(1, 0)] = 300;
+    br[(1, 1)] = 400;
+
+    assert_eq!(data[0], 100);
+    assert_eq!(data[3], 200);
+    assert_eq!(data[8], 300);
+    assert_eq!(data[11], 400);
+}

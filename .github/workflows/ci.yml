@@ -16,6 +16,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace
       - run: cargo test --workspace --all-features
+      - run: cargo test --examples --all-features
+
+  no-std-and-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: cargo check --workspace --no-default-features
+      - run: cargo check --workspace --no-default-features --features alloc
+      - run: cargo check -p broomstick-interval --no-default-features --features exact
+      - run: cargo check -p broomstick --no-default-features --features alloc,full,exact,serde
+      - run: cargo check --target wasm32-unknown-unknown --workspace --no-default-features --features alloc
+      - run: cargo check --target wasm32-unknown-unknown -p broomstick-interval --no-default-features --features exact
+      - run: cargo check --target wasm32-unknown-unknown -p broomstick --no-default-features --features alloc,full,exact,serde
+
   miri:
     runs-on: ubuntu-latest
     steps:
@@ -23,10 +40,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
-      - run: cargo miri test -p broomstick-views --lib --tests
+      - run: MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test -p broomstick-views --lib --tests
       - run: cargo miri test -p broomstick-core --lib --tests
       - run: cargo miri test -p broomstick-core --no-default-features --lib
       - run: cargo miri test -p broomstick-simd --lib
+
   x86_64:
     runs-on: ubuntu-latest
     steps:
@@ -34,6 +52,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: test "$(uname -m)" = x86_64
       - run: cargo test --release --all-features -p broomstick-simd -p broomstick-interval
+
   aarch64:
     runs-on: macos-15
     steps:
@@ -41,6 +60,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: test "$(uname -m)" = arm64
       - run: cargo test --release --all-features -p broomstick-simd -p broomstick-interval
+
   quality:
     runs-on: ubuntu-latest
     steps:
@@ -48,6 +68,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features
       - run: python3 -m unittest discover -s scripts
       - run: python3 scripts/check.py
 

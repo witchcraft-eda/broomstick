@@ -46,6 +46,9 @@ pub use reduction::{Accuracy, dot, hermitian_sum, norm, norm2, sum};
 pub use scaled::{ScaledSum, scaled_mean, sum_products};
 pub use stats::{rms, scaled_norm, sum_mapped};
 
+/// Uniform error alias for slice length mismatches in this crate.
+pub type Error = LengthMismatch;
+
 /// Two inputs that must have the same number of elements differ in length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("expected {expected} elements, got {actual}")]

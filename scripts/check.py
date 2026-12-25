@@ -129,6 +129,7 @@ def main():
             ],
         ),
         ("broomstick", ["--features", "alloc,full,serde"]),
+        ("broomstick", ["--features", "alloc,full,exact,serde"]),
     ]
     for crate, extra in no_std_lib_checks:
         cargo(
@@ -149,6 +150,8 @@ def main():
         ("broomstick-differentiation", ["--features", "alloc,serde"]),
         ("broomstick-interval", []),
         ("broomstick-interval", ["--features", "serde"]),
+        ("broomstick-interval", ["--features", "exact"]),
+        ("broomstick-interval", ["--features", "exact,serde"]),
         ("broomstick-interpolation", []),
         ("broomstick-interpolation", ["--features", "complex,serde"]),
         ("broomstick-quadrature", []),

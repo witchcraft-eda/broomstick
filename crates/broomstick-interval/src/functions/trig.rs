@@ -36,7 +36,8 @@ fn taylor(range: &RatBounds, cosine: bool) -> RatBounds {
         return (endpoint(&range.0, false), endpoint(&range.1, true));
     }
 
-    let scale = fixed_scale();
+    let scale_cache = fixed_scale();
+    let scale = &*scale_cache;
     let x = (fixed(&range.0, scale).0, fixed(&range.1, scale).1);
     let x2 = fixed_mul(&x, &x, scale);
     let mut term = if cosine {
@@ -77,7 +78,8 @@ pub(crate) fn trig<F: k::Binary>(bounds: Option<(F, F)>, cosine: bool) -> Option
         }
 
         let (a, b) = (k::rational(a), k::rational(b));
-        let pi_bounds = pi();
+        let pi_cache = pi();
+        let pi_bounds = &*pi_cache;
 
         if &b - &a >= &pi_bounds.0 * k::integer(2) {
             return entire();
@@ -144,7 +146,8 @@ pub(crate) fn tan<F: k::Binary>(bounds: Option<(F, F)>) -> Result<Option<(F, F)>
     }
 
     let (a, b) = (k::rational(a), k::rational(b));
-    let pi_bounds = pi();
+    let pi_cache = pi();
+    let pi_bounds = &*pi_cache;
 
     if &b - &a >= pi_bounds.0 {
         return Err(EnclosureError::OutsideDomain);
@@ -211,7 +214,8 @@ fn atan_small(v: &Rational) -> RatBounds {
         };
     }
 
-    let scale = fixed_scale();
+    let scale_cache = fixed_scale();
+    let scale = &*scale_cache;
     let vf = fixed(v, scale);
     let v2 = fixed_mul(&vf, &vf, scale);
     let mut power = vf;
@@ -243,13 +247,15 @@ fn atan_unit(u: &Rational) -> RatBounds {
         atan_small(u)
     } else if u <= &three_quarters {
         let v = (u - &half) / (k::integer(1) + u * &half);
-        let (c_lo, c_hi) = atan_half();
+        let ah = atan_half();
+        let (c_lo, c_hi) = &*ah;
         let (t_lo, t_hi) = atan_small(&v);
 
         (c_lo + t_lo, c_hi + t_hi)
     } else {
         let v = (u - k::integer(1)) / (k::integer(1) + u);
-        let (pl, pu) = pi();
+        let pi_cache = pi();
+        let (pl, pu) = &*pi_cache;
         let (t_lo, t_hi) = atan_small(&v);
 
         (pl / k::integer(4) + t_lo, pu / k::integer(4) + t_hi)
@@ -269,7 +275,8 @@ fn atan_rat(rx: &Rational) -> RatBounds {
     if *rx <= k::integer(1) {
         atan_unit(rx)
     } else {
-        let (pl, pu) = pi();
+        let pi_cache = pi();
+        let (pl, pu) = &*pi_cache;
         let half_pi_lo = pl / k::integer(2);
         let half_pi_hi = pu / k::integer(2);
         let (u_lo, u_hi) = atan_unit(&rx.recip());
@@ -287,7 +294,8 @@ fn atan_point<F: k::Binary>(x: F, up: bool) -> F {
         return k::negate(atan_point(k::abs_bits(x), !up));
     }
 
-    let pi_bounds = pi();
+    let pi_cache = pi();
+    let pi_bounds = &*pi_cache;
 
     if !k::is_finite(x) {
         return k::round(&(pick(pi_bounds, up) / k::integer(2)), up);
@@ -350,7 +358,7 @@ fn asin_point<F: k::Binary>(x: F, up: bool) -> F {
     }
 
     if k::cmp(x, k::one()).is_eq() {
-        return k::round(&(pick(pi(), up) / k::integer(2)), up);
+        return k::round(&(pick(&pi(), up) / k::integer(2)), up);
     }
 
     let e = log2_exponent(x);
@@ -392,7 +400,8 @@ fn acos_point<F: k::Binary>(x: F, up: bool) -> F {
         return k::zero();
     }
 
-    let pi_bounds = pi();
+    let pi_cache = pi();
+    let pi_bounds = &*pi_cache;
 
     if k::is_zero(x) {
         return k::round(&(pick(pi_bounds, up) / k::integer(2)), up);
@@ -435,7 +444,8 @@ pub(crate) fn acos<F: k::Binary>(bounds: Option<(F, F)>) -> Result<Option<(F, F)
 }
 
 fn atan2_point<F: k::Binary>(y: F, x: F, up: bool) -> F {
-    let pi_bounds = pi();
+    let pi_cache = pi();
+    let pi_bounds = &*pi_cache;
     let pi_up = pick(pi_bounds, up);
     let pi_dn = pick(pi_bounds, !up);
     let half_pi = pi_up / k::integer(2);
@@ -571,7 +581,8 @@ pub(crate) fn atan2<F: k::Binary>(
     }
 
     if k::cmp(x_hi, zero).is_lt() && k::cmp(y_lo, zero).is_ge() {
-        let (_, pu) = pi();
+        let pi_cache = pi();
+        let (_, pu) = &*pi_cache;
         let lo = atan2_point(y_hi, x_hi, false);
         let hi = if k::is_zero(y_lo) {
             k::round(pu, true)
@@ -583,7 +594,8 @@ pub(crate) fn atan2<F: k::Binary>(
     }
 
     // Box crosses the negative real branch cut or contains the origin.
-    let (_, pu) = pi();
+    let pi_cache = pi();
+    let (_, pu) = &*pi_cache;
 
     Some((k::round(&(-pu), false), k::round(pu, true)))
 }

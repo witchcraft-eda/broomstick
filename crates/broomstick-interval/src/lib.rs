@@ -7,6 +7,9 @@
 //! formatting and trigonometric range reduction can allocate for exact arithmetic.
 //! Use [`Interval::square`] for a repeated factor whose two occurrences must agree.
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 

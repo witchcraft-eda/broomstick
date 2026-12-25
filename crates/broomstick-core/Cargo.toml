@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Scalar traits, identities and extended-range floating-point arithmetic"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["numerical", "math", "double-double", "polynomial", "no-std"]
 
 [lints]
 workspace = true

@@ -15,6 +15,9 @@ mod storage;
 pub mod view;
 
 pub use layout::{Layout, LayoutError, Shape, ShapeError, Strides, check_shape, checked_count};
+
+/// Uniform error alias for view and storage shape/layout failures.
+pub type Error = ShapeError;
 pub use storage::MatrixLayout;
 #[cfg(feature = "alloc")]
 pub use storage::MatrixStorage;

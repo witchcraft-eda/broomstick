@@ -9,6 +9,7 @@ extern crate alloc;
 extern crate std;
 
 mod adaptive;
+mod cubature;
 mod fixed;
 mod gauss_kronrod;
 mod improper;
@@ -24,6 +25,11 @@ use broomstick_sum::ScaledSum;
 
 pub use adaptive::{AdaptiveOptions, AdaptiveReport, BreakpointOptions, CallbackError};
 pub use broomstick_sum::LengthMismatch;
+pub use cubature::{
+    CubatureOptions, CubatureReport, QmcOptions, QmcReport, SMOLYAK_MAX_DIM, SparseGridReport,
+    genz_malik, genz_malik_with, qmc_integrate, qmc_integrate_with, smolyak_clenshaw_curtis,
+    try_genz_malik_with, try_qmc_integrate_with, try_smolyak_clenshaw_curtis,
+};
 pub use fixed::{
     clenshaw_curtis, gauss_legendre_7, gauss_legendre_15, gauss_legendre_31, try_clenshaw_curtis,
     try_gauss_legendre_7, try_gauss_legendre_15, try_gauss_legendre_31,

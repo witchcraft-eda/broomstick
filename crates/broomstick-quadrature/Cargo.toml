@@ -22,6 +22,7 @@ std = [
     "broomstick-core/std",
     "broomstick-sum/std",
     "broomstick-interpolation/std",
+    "broomstick-stats/std",
     "thiserror/std",
 ]
 
@@ -29,4 +30,5 @@ std = [
 broomstick-core = { workspace = true, default-features = false }
 broomstick-sum = { workspace = true, default-features = false }
 broomstick-interpolation = { workspace = true, default-features = false }
+broomstick-stats = { workspace = true, default-features = false, features = ["alloc"] }
 thiserror = { workspace = true, default-features = false }

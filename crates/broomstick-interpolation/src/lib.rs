@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 use broomstick_core::Arithmetic as _;
 
 mod bicubic;
+mod bspline;
 mod cell;
 mod chebyshev;
 #[cfg(feature = "complex")]
@@ -28,8 +29,10 @@ mod curve;
 mod grid;
 mod logarithmic;
 mod spline;
+mod surrogate;
 
 pub use bicubic::BicubicGrid;
+pub use bspline::{BSplineCurve, BSplineSurface, NurbsCurve};
 pub use chebyshev::ChebyshevCurve;
 #[cfg(feature = "complex")]
 pub use complex::{ComplexCurve, ComplexInterpolation};
@@ -38,6 +41,7 @@ pub use curve::{Curve, Segment};
 pub use grid::Grid;
 pub use logarithmic::{LogCurve, LogScale, log_linear, log_log, log_ratio};
 pub use spline::SplineBoundary;
+pub use surrogate::{GaussianProcess, GpKernel, GpPrediction, RbfInterpolator, RbfKernel};
 
 /// An invalid table or a failed lookup. Axis and sample indices start at zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

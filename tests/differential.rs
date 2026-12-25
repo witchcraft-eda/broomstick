@@ -9,12 +9,15 @@ use broomstick::differentiation::{
     jacobian_forward_into, optimal_step_central, richardson, second_derivative, taylor_derivatives,
 };
 use broomstick::interpolation::{
-    Axis, BicubicGrid, Boundary, ChebyshevCurve, Curve, Interpolation, SplineBoundary,
+    Axis, BSplineCurve, BSplineSurface, BicubicGrid, Boundary, ChebyshevCurve, Curve,
+    GaussianProcess, GpKernel, Interpolation, NurbsCurve, RbfInterpolator, RbfKernel,
+    SplineBoundary,
 };
 use broomstick::interval::Interval;
 use broomstick::quadrature::{
-    AdaptiveOptions, clenshaw_curtis, gauss_kronrod, gauss_legendre_15, integrate_curve,
-    integrate_infinite, integrate_semi_infinite_lower, integrate_semi_infinite_upper,
+    AdaptiveOptions, clenshaw_curtis, gauss_kronrod, gauss_legendre_15, genz_malik,
+    integrate_curve, integrate_infinite, integrate_semi_infinite_lower,
+    integrate_semi_infinite_upper, qmc_integrate, smolyak_clenshaw_curtis,
 };
 use broomstick::roots::{halley, newton, toms748};
 use broomstick::views::{MatrixView, MatrixViewMut};
@@ -531,5 +534,90 @@ fn reverse_ad_and_taylor_agree_with_forward_dual_and_complex_step() {
             (got - exact).abs() <= 1e-12 * exact.abs(),
             "order {k}: got={got}, exact={exact}"
         );
+    }
+}
+
+#[test]
+fn bsplines_nurbs_surrogates_and_multivariate_cubature_cross_check() {
+    // 1. B-spline curve derivatives match Richardson extrapolation; B-spline surface integrates
+    //    consistently under both Genz–Malik and Smolyak sparse grids!
+    let bcurve =
+        BSplineCurve::clamped_uniform(3, vec![0.1, 1.3, -0.4, 2.1, 0.7, 1.5], (0.0, 2.0)).unwrap();
+
+    for u in [0.25, 0.9, 1.6] {
+        let ds = bcurve.derivatives(u, 2).unwrap();
+        let r1 = richardson(|t| bcurve.sample(t).unwrap(), u).unwrap();
+        let r2 = richardson(|t| bcurve.derivative(t).unwrap(), u).unwrap();
+
+        assert!((ds[1] - r1.value).abs() <= 1e-10);
+        assert!((ds[2] - r2.value).abs() <= 1e-9);
+    }
+
+    // NURBS exact circle tangent matches Richardson derivative.
+    let circle = NurbsCurve::<2>::unit_circle();
+    let t_an = circle.derivative(0.18).unwrap();
+    let rx = richardson(|u| circle.sample(u).unwrap()[0], 0.18).unwrap();
+    let ry = richardson(|u| circle.sample(u).unwrap()[1], 0.18).unwrap();
+
+    assert!((t_an[0] - rx.value).abs() <= 1e-10);
+    assert!((t_an[1] - ry.value).abs() <= 1e-10);
+
+    // 2. B-spline surface integrated via Genz–Malik, Smolyak, and QMC all agree.
+    let ku = vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+    let kv = vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+    let ctrl: Vec<f64> = (0..16).map(|i| ((i as f64) * 0.4).sin() + 1.0).collect();
+    let surf = BSplineSurface::new(2, 2, ku, kv, ctrl).unwrap();
+
+    let igm = genz_malik(&[0.0, 0.0], &[1.0, 1.0], |p| {
+        surf.sample(p[0], p[1]).unwrap()
+    })
+    .unwrap();
+    let ism = smolyak_clenshaw_curtis(&[0.0, 0.0], &[1.0, 1.0], 5, |p| {
+        surf.sample(p[0], p[1]).unwrap()
+    })
+    .unwrap();
+    let iqmc = qmc_integrate(&[0.0, 0.0], &[1.0, 1.0], |p| {
+        surf.sample(p[0], p[1]).unwrap()
+    })
+    .unwrap();
+
+    assert!(igm.converged);
+    assert!((igm.value - ism.value).abs() <= 1e-5);
+    assert!((igm.value - iqmc.value).abs() <= 1e-3);
+
+    // 3. Scattered RBF and GP surrogates agree on a smooth 2D benchmark surface.
+    let mut sites_owned = Vec::new();
+    let mut vals = Vec::new();
+
+    for i in 0..5 {
+        for j in 0..5 {
+            let x = -1.0 + 0.5 * (i as f64);
+            let y = -1.0 + 0.5 * (j as f64);
+            sites_owned.push([x, y]);
+            vals.push((0.7 * x).cos() + (0.6 * y).sin() + 0.2 * x * y);
+        }
+    }
+
+    let sites: Vec<&[f64]> = sites_owned.iter().map(|s| s.as_slice()).collect();
+    let rbf = RbfInterpolator::new(&sites, &vals, RbfKernel::ThinPlateSpline).unwrap();
+    let gp = GaussianProcess::fit(
+        &sites,
+        &vals,
+        GpKernel::SquaredExponential {
+            length_scale: 1.5,
+            variance: 1.0,
+        },
+        1e-9,
+    )
+    .unwrap();
+
+    for q in [[0.15, -0.25], [-0.4, 0.35], [0.6, 0.1]] {
+        let truth = (0.7 * q[0]).cos() + (0.6 * q[1]).sin() + 0.2 * q[0] * q[1];
+        let p_rbf = rbf.predict(&q).unwrap();
+        let p_gp = gp.predict(&q).unwrap();
+
+        assert!((p_rbf - truth).abs() < 1e-2);
+        assert!((p_gp.mean - truth).abs() < 1e-2);
+        assert!(p_gp.std_dev >= 0.0 && p_gp.std_dev < 0.05);
     }
 }

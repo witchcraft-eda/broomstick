@@ -2,6 +2,7 @@
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
+mod adaptive;
 mod power;
 
 use broomstick_core::Scaled;
@@ -9,6 +10,10 @@ use broomstick_interpolation::{Curve, Samples};
 pub use broomstick_sum::LengthMismatch;
 use broomstick_sum::ScaledSum;
 
+pub use adaptive::{
+    AdaptiveOptions, AdaptiveReport, CallbackError, gauss_kronrod, simpson, tanh_sinh,
+    try_gauss_kronrod, try_tanh_sinh,
+};
 pub use power::{integrated_rms, power_law, power_law_segment, squared_power_law_segment};
 
 /// A sample or computed area could not be integrated.

@@ -6,6 +6,7 @@ mod bracket;
 mod brent;
 mod decision;
 mod endpoints;
+mod minimize;
 mod newton;
 mod search;
 mod toms748;
@@ -14,6 +15,10 @@ use broomstick_core::Float;
 
 pub use bracket::{Bracket, bisect, brent, newton, toms748};
 pub use decision::{Decision, bisect_by, try_bisect_by};
+pub use minimize::{
+    MinimizeError, MinimizeOptions, MinimizeReport, MinimizeStop, minimize_brent,
+    try_minimize_brent,
+};
 pub use search::{bracket_outward, scan_brackets, try_bracket_outward, try_scan_brackets};
 
 /// Absolute tolerances in the independent and dependent coordinates.

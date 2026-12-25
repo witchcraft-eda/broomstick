@@ -270,7 +270,7 @@ fn log_curve_serves_bode_and_noise_density_metrics_cleanly() {
     let qs = [200.0, 3_000.0, 50_000.0, 500_000.0];
     let mut batch = [0.0; 4];
 
-    mag.sample_many(&qs, &mut batch).unwrap();
+    mag.sample_many_into(&qs, &mut batch).unwrap();
 
     for (&q, &v) in qs.iter().zip(&batch) {
         assert_eq!(v, mag.sample(q).unwrap());
@@ -337,7 +337,7 @@ fn complex_curve_supports_cartesian_and_unwrapped_polar_interpolation() {
 
     let mut out = [Complex64::new(0.0, 0.0); 2];
 
-    cart.sample_many(&[1.0, 100.0], &mut out).unwrap();
+    cart.sample_many_into(&[1.0, 100.0], &mut out).unwrap();
 
     assert_eq!(out[0], vals[0]);
     assert_eq!(out[1], vals[2]);
@@ -448,7 +448,7 @@ fn bicubic_grid_reproduces_all_bicubic_polynomials_and_analytical_gradients() {
     let pts = [[0.5, 0.5], [1.5, 2.5], [4.0, -1.0]];
     let mut out = [0.0; 3];
 
-    pchip_grid.sample_many(&pts, &mut out).unwrap();
+    pchip_grid.sample_many_into(&pts, &mut out).unwrap();
 
     for (&p, &v) in pts.iter().zip(&out) {
         assert_eq!(v, pchip_grid.sample(p).unwrap());
@@ -469,26 +469,26 @@ fn sample_many_error_handling_for_curve_grid_and_bicubic_grid() {
     .unwrap();
 
     let mut empty = [];
-    assert_eq!(curve.sample_many(&[], &mut empty), Ok(()));
+    assert_eq!(curve.sample_many_into(&[], &mut empty), Ok(()));
 
     let mut out = [0.0; 2];
     assert_eq!(
-        curve.sample_many(&[0.5, 1.0, 1.5], &mut out),
+        curve.sample_many_into(&[0.5, 1.0, 1.5], &mut out),
         Err(Error::SampleCount {
             expected: 3,
             actual: 2,
         })
     );
     assert_eq!(
-        curve.sample_many(&[0.5, -0.1], &mut out),
+        curve.sample_many_into(&[0.5, -0.1], &mut out),
         Err(Error::Outside)
     );
     assert_eq!(
-        curve.sample_many(&[0.5, f64::NAN], &mut out),
+        curve.sample_many_into(&[0.5, f64::NAN], &mut out),
         Err(Error::NonFinite)
     );
     assert_eq!(
-        curve.sample_many(&[f64::INFINITY, 0.5], &mut out),
+        curve.sample_many_into(&[f64::INFINITY, 0.5], &mut out),
         Err(Error::NonFinite)
     );
 
@@ -496,20 +496,20 @@ fn sample_many_error_handling_for_curve_grid_and_bicubic_grid() {
     let ax = Axis::new(vec![0.0, 1.0], Boundary::Reject);
     let grid = Grid::new([ax.clone(), ax], vec![0.0, 1.0, 2.0, 3.0]).unwrap();
 
-    assert_eq!(grid.sample_many(&[], &mut empty), Ok(()));
+    assert_eq!(grid.sample_many_into(&[], &mut empty), Ok(()));
     assert_eq!(
-        grid.sample_many(&[[0.5, 0.5]], &mut out),
+        grid.sample_many_into(&[[0.5, 0.5]], &mut out),
         Err(Error::SampleCount {
             expected: 1,
             actual: 2,
         })
     );
     assert_eq!(
-        grid.sample_many(&[[0.5, 0.5], [1.5, 0.5]], &mut out),
+        grid.sample_many_into(&[[0.5, 0.5], [1.5, 0.5]], &mut out),
         Err(Error::Outside)
     );
     assert_eq!(
-        grid.sample_many(&[[0.5, f64::NAN], [0.5, 0.5]], &mut out),
+        grid.sample_many_into(&[[0.5, f64::NAN], [0.5, 0.5]], &mut out),
         Err(Error::NonFinite)
     );
 
@@ -517,20 +517,20 @@ fn sample_many_error_handling_for_curve_grid_and_bicubic_grid() {
     let bx = Axis::new(vec![0.0, 1.0, 2.0], Boundary::Reject);
     let bicubic = BicubicGrid::new([bx.clone(), bx], vec![0.0; 9]).unwrap();
 
-    assert_eq!(bicubic.sample_many(&[], &mut empty), Ok(()));
+    assert_eq!(bicubic.sample_many_into(&[], &mut empty), Ok(()));
     assert_eq!(
-        bicubic.sample_many(&[[0.5, 0.5], [1.0, 1.0], [1.5, 1.5]], &mut out),
+        bicubic.sample_many_into(&[[0.5, 0.5], [1.0, 1.0], [1.5, 1.5]], &mut out),
         Err(Error::SampleCount {
             expected: 3,
             actual: 2,
         })
     );
     assert_eq!(
-        bicubic.sample_many(&[[0.5, 0.5], [0.5, 2.5]], &mut out),
+        bicubic.sample_many_into(&[[0.5, 0.5], [0.5, 2.5]], &mut out),
         Err(Error::Outside)
     );
     assert_eq!(
-        bicubic.sample_many(&[[0.5, 0.5], [f64::NEG_INFINITY, 0.5]], &mut out),
+        bicubic.sample_many_into(&[[0.5, 0.5], [f64::NEG_INFINITY, 0.5]], &mut out),
         Err(Error::NonFinite)
     );
 }

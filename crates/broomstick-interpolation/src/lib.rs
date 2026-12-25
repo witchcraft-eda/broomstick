@@ -20,6 +20,7 @@ use broomstick_core::Arithmetic as _;
 
 mod bicubic;
 mod cell;
+mod chebyshev;
 #[cfg(feature = "complex")]
 mod complex;
 mod cubic;
@@ -29,9 +30,10 @@ mod logarithmic;
 mod spline;
 
 pub use bicubic::BicubicGrid;
+pub use chebyshev::ChebyshevCurve;
 #[cfg(feature = "complex")]
 pub use complex::{ComplexCurve, ComplexInterpolation};
-pub use cubic::{clamp_hermite_slopes, hermite, pchip_slopes};
+pub use cubic::{clamp_hermite_slopes, hermite, makima_slopes, pchip_slopes};
 pub use curve::{Curve, Segment};
 pub use grid::Grid;
 pub use logarithmic::{LogCurve, LogScale, log_linear, log_log, log_ratio};
@@ -130,6 +132,11 @@ pub enum Interpolation {
     Linear,
     /// Use piecewise cubic Hermite polynomials with shape-preserving PCHIP slopes ($C^1$).
     MonotoneCubic,
+    /// Use piecewise cubic Hermite polynomials with Modified Akima (`makima`) slopes ($C^1$).
+    ///
+    /// Smoothly blends local secants while suppressing overshoot near flat plateaus
+    /// and sharp transitions.
+    Makima,
     /// Use a global $C^2$ cubic spline with the requested endpoint boundary condition.
     ///
     /// On a [`Boundary::Periodic`] axis, periodic $C^2$ continuity is enforced

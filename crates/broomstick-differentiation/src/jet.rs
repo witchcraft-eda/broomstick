@@ -696,6 +696,24 @@ impl<F: Float, const N: usize> Jet<F, N> {
 
         Self::new(h, partials)
     }
+
+    /// Error function `erf(self)` with exact derivative `(2 / sqrt(π)) * exp(-x^2)`.
+    #[inline]
+    pub fn erf(self) -> Self {
+        let val = broomstick_core::special::erf(self.value);
+        let d1 = F::FRAC_2_SQRT_PI * (-(self.value * self.value)).exp();
+
+        self.chain(val, d1)
+    }
+
+    /// Complementary error function `erfc(self)` with exact derivative `-(2 / sqrt(π)) * exp(-x^2)`.
+    #[inline]
+    pub fn erfc(self) -> Self {
+        let val = broomstick_core::special::erfc(self.value);
+        let d1 = -F::FRAC_2_SQRT_PI * (-(self.value * self.value)).exp();
+
+        self.chain(val, d1)
+    }
 }
 
 impl_elementary_forward!([F: Float, const N: usize] for Jet<F, N> => Jet);

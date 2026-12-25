@@ -8,7 +8,7 @@ use broomstick_core::Arithmetic as _;
 use broomstick_core::poly::{cubic_roots, quadratic_roots};
 
 use super::cell::locate;
-use super::cubic::slopes;
+use super::cubic::{makima_1d, slopes};
 use super::spline::spline_slopes;
 use super::{
     Axis, Boundary, Cursor, Data, Error, Interpolation, Samples, SliceAxis, SliceData, finite,
@@ -49,7 +49,9 @@ where
                     ));
                 }
             }
-            Interpolation::MonotoneCubic | Interpolation::CubicSpline(_) => {
+            Interpolation::MonotoneCubic
+            | Interpolation::Makima
+            | Interpolation::CubicSpline(_) => {
                 if let Interpolation::CubicSpline(super::SplineBoundary::Clamped(left, right)) =
                     wire.kind
                     && (!left.is_finite() || !right.is_finite())
@@ -132,6 +134,12 @@ impl<D: Samples<1>> Curve<D> {
         let tangents = match kind {
             Interpolation::Linear => vec![],
             Interpolation::MonotoneCubic => slopes(
+                data.count(0),
+                |i| data.knot(0, i),
+                |i| data.value(i),
+                periodic,
+            )?,
+            Interpolation::Makima => makima_1d(
                 data.count(0),
                 |i| data.knot(0, i),
                 |i| data.value(i),
@@ -254,7 +262,9 @@ impl<D: Samples<1>> Curve<D> {
                         push_unique(x.clamp(x0, x1))?;
                     }
                 }
-                Interpolation::MonotoneCubic | Interpolation::CubicSpline(_) => {
+                Interpolation::MonotoneCubic
+                | Interpolation::Makima
+                | Interpolation::CubicSpline(_) => {
                     if matches!(self.kind, Interpolation::MonotoneCubic)
                         && (target < a.min(b) || target > a.max(b))
                     {
@@ -321,12 +331,13 @@ impl<D: Samples<1>> Curve<D> {
     }
 
     /// Interpolate a batch of coordinates into `out`, reusing a single segment cursor
-    /// without heap allocation. Stops on the first lookup error.
+    /// without heap allocation so monotone query slices avoid repeated binary searches.
+    /// Stops on the first lookup error.
     ///
     /// # Errors
     ///
     /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, or any lookup error from [`Self::sample`].
-    pub fn sample_many(&self, xs: &[f64], out: &mut [f64]) -> Result<(), Error> {
+    pub fn sample_many_into(&self, xs: &[f64], out: &mut [f64]) -> Result<(), Error> {
         if xs.len() != out.len() {
             return Err(Error::SampleCount {
                 expected: xs.len(),

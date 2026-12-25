@@ -85,7 +85,7 @@ impl<const N: usize, D: Samples<N>> Grid<N, D> {
     /// # Errors
     ///
     /// Returns [`Error::SampleCount`] if `points.len() != out.len()`, or any lookup error from [`Self::sample`].
-    pub fn sample_many(&self, points: &[[f64; N]], out: &mut [f64]) -> Result<(), Error> {
+    pub fn sample_many_into(&self, points: &[[f64; N]], out: &mut [f64]) -> Result<(), Error> {
         if points.len() != out.len() {
             return Err(Error::SampleCount {
                 expected: points.len(),

@@ -2,7 +2,12 @@
 
 use core::convert::Infallible;
 
-use crate::{gauss_kronrod_with, tanh_sinh_with, try_gauss_kronrod_with, try_tanh_sinh_with};
+use crate::{
+    gauss_kronrod_with, integrate_infinite_with, integrate_semi_infinite_lower_with,
+    integrate_semi_infinite_upper_with, tanh_sinh_with, try_gauss_kronrod_breakpoints,
+    try_gauss_kronrod_with, try_integrate_infinite_with, try_integrate_semi_infinite_lower_with,
+    try_integrate_semi_infinite_upper_with, try_tanh_sinh_with,
+};
 
 /// Configuration for adaptive callback quadrature ([`crate::gauss_kronrod`],
 /// [`crate::tanh_sinh`]).
@@ -51,6 +56,91 @@ impl AdaptiveOptions {
     pub fn with_max_subdivisions(mut self, max_subdivisions: usize) -> Self {
         self.max_subdivisions = max_subdivisions;
         self
+    }
+
+    /// Attach explicit interior breakpoints (QUADPACK `QAGP` parity) for
+    /// [`BreakpointOptions::gauss_kronrod`] so known kinks or integrable
+    /// singularities are split before adaptive refinement begins.
+    #[inline]
+    #[must_use]
+    pub fn with_breakpoints<'a>(self, breakpoints: &'a [f64]) -> BreakpointOptions<'a> {
+        BreakpointOptions {
+            options: self,
+            breakpoints,
+        }
+    }
+
+    /// Integrate `f` over `[a, +∞)` using exp-sinh quadrature with these options.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid tolerances and nonfinite bounds, samples, or totals.
+    pub fn semi_infinite_upper(
+        self,
+        a: f64,
+        f: impl FnMut(f64) -> f64,
+    ) -> Result<AdaptiveReport, CallbackError> {
+        integrate_semi_infinite_upper_with(a, self, f)
+    }
+
+    /// Fallible integration over `[a, +∞)` with these options.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`CallbackError::Evaluation`] and rejects invalid tolerances or nonfinite values.
+    pub fn try_semi_infinite_upper<E>(
+        self,
+        a: f64,
+        f: impl FnMut(f64) -> Result<f64, E>,
+    ) -> Result<AdaptiveReport, CallbackError<E>> {
+        try_integrate_semi_infinite_upper_with(a, self, f)
+    }
+
+    /// Integrate `f` over `(-∞, b]` using exp-sinh quadrature with these options.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid tolerances and nonfinite bounds, samples, or totals.
+    pub fn semi_infinite_lower(
+        self,
+        b: f64,
+        f: impl FnMut(f64) -> f64,
+    ) -> Result<AdaptiveReport, CallbackError> {
+        integrate_semi_infinite_lower_with(b, self, f)
+    }
+
+    /// Fallible integration over `(-∞, b]` with these options.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`CallbackError::Evaluation`] and rejects invalid tolerances or nonfinite values.
+    pub fn try_semi_infinite_lower<E>(
+        self,
+        b: f64,
+        f: impl FnMut(f64) -> Result<f64, E>,
+    ) -> Result<AdaptiveReport, CallbackError<E>> {
+        try_integrate_semi_infinite_lower_with(b, self, f)
+    }
+
+    /// Integrate `f` over `(-∞, +∞)` using sinh-sinh quadrature with these options.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid tolerances and nonfinite samples or totals.
+    pub fn infinite(self, f: impl FnMut(f64) -> f64) -> Result<AdaptiveReport, CallbackError> {
+        integrate_infinite_with(self, f)
+    }
+
+    /// Fallible integration over `(-∞, +∞)` with these options.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`CallbackError::Evaluation`] and rejects invalid tolerances or nonfinite values.
+    pub fn try_infinite<E>(
+        self,
+        f: impl FnMut(f64) -> Result<f64, E>,
+    ) -> Result<AdaptiveReport, CallbackError<E>> {
+        try_integrate_infinite_with(self, f)
     }
 
     /// Integrate `f` over `[a, b]` using globally adaptive Gauss–Kronrod `G7-K15`
@@ -130,6 +220,71 @@ impl AdaptiveOptions {
     #[inline]
     pub(crate) fn tolerance_for(self, estimate: f64) -> f64 {
         self.abs_tol.max(self.rel_tol * estimate.abs())
+    }
+}
+
+/// [`AdaptiveOptions`] paired with caller-borrowed interior breakpoints for
+/// breakpoint-aware adaptive Gauss–Kronrod quadrature (QUADPACK `QAGP`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BreakpointOptions<'a> {
+    /// Underlying tolerances and subdivision budget.
+    pub options: AdaptiveOptions,
+    /// Explicit interior breakpoints (may be unsorted or lie outside `[a, b]`).
+    pub breakpoints: &'a [f64],
+}
+
+impl<'a> BreakpointOptions<'a> {
+    /// Set the absolute error tolerance.
+    #[inline]
+    #[must_use]
+    pub fn with_abs_tol(mut self, abs_tol: f64) -> Self {
+        self.options = self.options.with_abs_tol(abs_tol);
+        self
+    }
+
+    /// Set the relative error tolerance.
+    #[inline]
+    #[must_use]
+    pub fn with_rel_tol(mut self, rel_tol: f64) -> Self {
+        self.options = self.options.with_rel_tol(rel_tol);
+        self
+    }
+
+    /// Set the maximum number of adaptive subdivisions.
+    #[inline]
+    #[must_use]
+    pub fn with_max_subdivisions(mut self, max_subdivisions: usize) -> Self {
+        self.options = self.options.with_max_subdivisions(max_subdivisions);
+        self
+    }
+
+    /// Integrate `f` over `[a, b]` using globally adaptive Gauss–Kronrod `G7-K15`
+    /// initialized at every interior breakpoint in `self.breakpoints`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid tolerances and nonfinite bounds, breakpoints, samples, or totals.
+    pub fn gauss_kronrod(
+        self,
+        a: f64,
+        b: f64,
+        mut f: impl FnMut(f64) -> f64,
+    ) -> Result<AdaptiveReport, CallbackError> {
+        try_gauss_kronrod_breakpoints(a, b, self.breakpoints, self.options, |x| Ok(f(x)))
+    }
+
+    /// Integrate a fallible callback `f` over `[a, b]` with explicit breakpoints.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`CallbackError::Evaluation`] and rejects invalid tolerances or nonfinite values.
+    pub fn try_gauss_kronrod<E>(
+        self,
+        a: f64,
+        b: f64,
+        f: impl FnMut(f64) -> Result<f64, E>,
+    ) -> Result<AdaptiveReport, CallbackError<E>> {
+        try_gauss_kronrod_breakpoints(a, b, self.breakpoints, self.options, f)
     }
 }
 

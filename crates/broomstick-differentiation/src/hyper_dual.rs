@@ -837,6 +837,26 @@ impl<F: Float> HyperDual<F> {
 
         Self::new(r, r1, r2, r12)
     }
+
+    /// Error function `erf(self)` with exact first and second derivatives.
+    #[inline]
+    pub fn erf(self) -> Self {
+        let val = broomstick_core::special::erf(self.value);
+        let d1 = F::FRAC_2_SQRT_PI * (-(self.value * self.value)).exp();
+        let d2 = -(F::from_f64(2.0) * self.value) * d1;
+
+        self.chain2(val, d1, d2)
+    }
+
+    /// Complementary error function `erfc(self)` with exact first and second derivatives.
+    #[inline]
+    pub fn erfc(self) -> Self {
+        let val = broomstick_core::special::erfc(self.value);
+        let d1 = -F::FRAC_2_SQRT_PI * (-(self.value * self.value)).exp();
+        let d2 = -(F::from_f64(2.0) * self.value) * d1;
+
+        self.chain2(val, d1, d2)
+    }
 }
 
 impl_elementary_forward!([F: Float] for HyperDual<F> => HyperDual);

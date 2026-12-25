@@ -1,17 +1,22 @@
 //! Cross-crate differential verification tests exercising mathematical
 //! invariants at the seams between Broomstick modules.
 
+use broomstick::complex::Complex;
 use broomstick::core::Elementary;
 use broomstick::differentiation::{
-    Dual, HyperDual, Jet, central, derivative, gradient, gradient_into, hessian_forward,
-    hessian_forward_into, jacobian, jacobian_forward, jacobian_forward_into, optimal_step_central,
+    Dual, HyperDual, Jet, central, complex_step, derivative, gradient, gradient_into,
+    hessian_forward, hessian_forward_into, jacobian, jacobian_forward, jacobian_forward_into,
+    optimal_step_central, richardson, second_derivative,
 };
 use broomstick::interpolation::{
-    Axis, BicubicGrid, Boundary, Curve, Interpolation, SplineBoundary,
+    Axis, BicubicGrid, Boundary, ChebyshevCurve, Curve, Interpolation, SplineBoundary,
 };
 use broomstick::interval::Interval;
-use broomstick::quadrature::{AdaptiveOptions, gauss_kronrod, integrate_curve};
-use broomstick::roots::{newton, toms748};
+use broomstick::quadrature::{
+    AdaptiveOptions, clenshaw_curtis, gauss_kronrod, gauss_legendre_15, integrate_curve,
+    integrate_infinite, integrate_semi_infinite_lower, integrate_semi_infinite_upper,
+};
+use broomstick::roots::{halley, newton, toms748};
 use broomstick::views::{MatrixView, MatrixViewMut};
 
 #[test]
@@ -25,6 +30,7 @@ fn curve_analytic_slopes_agree_with_finite_differences_across_all_modes() {
     let modes = [
         Interpolation::Linear,
         Interpolation::MonotoneCubic,
+        Interpolation::Makima,
         Interpolation::CubicSpline(SplineBoundary::Natural),
         Interpolation::CubicSpline(SplineBoundary::NotAKnot),
         Interpolation::CubicSpline(SplineBoundary::Clamped(0.5, -0.25)),
@@ -108,6 +114,7 @@ fn integrate_curve_matches_adaptive_gauss_kronrod_across_interpolation_modes() {
     let modes = [
         Interpolation::Linear,
         Interpolation::MonotoneCubic,
+        Interpolation::Makima,
         Interpolation::CubicSpline(SplineBoundary::Natural),
         Interpolation::CubicSpline(SplineBoundary::NotAKnot),
         Interpolation::CubicSpline(SplineBoundary::Clamped(-1.0, 2.0)),
@@ -331,4 +338,113 @@ fn dynamic_and_static_forward_ad_agree_with_finite_differences() {
             assert!((j_static[i][j] - j_fd[i][j]).abs() <= 1e-8 * j_static[i][j].abs().max(1.0));
         }
     }
+}
+
+#[test]
+fn complex_step_dual_richardson_and_special_ad_agree() {
+    fn analytic<T: Elementary + From<f64> + Copy>(x: T) -> T {
+        let s = x.sin();
+        let c = x.cos();
+        x.exp() / (s * s * s + c * c * c)
+    }
+
+    for x in [-0.4_f64, 0.25, 1.5] {
+        let (_, d_dual) = derivative(analytic::<Dual<f64>>, x);
+        let d_cs = complex_step(analytic::<Complex<f64>>, x).unwrap();
+        let d_rich = richardson(analytic::<f64>, x).unwrap();
+
+        assert!(d_rich.converged);
+        assert!((d_cs - d_dual).abs() <= 8.0 * f64::EPSILON * d_dual.abs().max(1.0));
+        assert!((d_rich.value - d_dual).abs() <= 1e-11 * d_dual.abs().max(1.0));
+    }
+
+    // erf / erfc derivatives on Dual, HyperDual, and Jet match Richardson & HyperDual.
+    for x in [-1.2_f64, 0.0, 0.75] {
+        let (v_erf, d1_erf) = derivative(|t: Dual<f64>| t.erf(), x);
+        let (v_h, d1_h, d2_h) = second_derivative(|t: HyperDual<f64>| t.erf(), x);
+        let (_, [d1_j]) = gradient(|[t]: [Jet<f64, 1>; 1]| t.erf(), [x]);
+        let r1 = richardson(broomstick::core::special::erf, x).unwrap();
+        let r2 = richardson(|t| derivative(|u: Dual<f64>| u.erf(), t).1, x).unwrap();
+
+        assert_eq!(v_erf, v_h);
+        assert!((d1_erf - d1_h).abs() <= 2.0 * f64::EPSILON);
+        assert!((d1_erf - d1_j).abs() <= 2.0 * f64::EPSILON);
+        assert!((d1_erf - r1.value).abs() <= 1e-11);
+        assert!((d2_h - r2.value).abs() <= 1e-11);
+
+        // HyperDual feeds directly into safeguarded Halley root finding for erf(x) = 0.5.
+        let (vc, d1c, d2c) = second_derivative(|t: HyperDual<f64>| t.erfc(), x);
+
+        assert!((vc + v_h - 1.0).abs() <= 4.0 * f64::EPSILON);
+        assert!((d1c + d1_h).abs() <= 4.0 * f64::EPSILON);
+        assert!((d2c + d2_h).abs() <= 4.0 * f64::EPSILON);
+    }
+
+    let root = halley(0.0_f64, 1.0, 0.5, |x| {
+        let (v, d1, d2) = second_derivative(|t: HyperDual<f64>| t.erf(), x);
+        (v - 0.5, d1, d2)
+    })
+    .unwrap();
+
+    assert!((root.root - broomstick::core::special::erfinv(0.5_f64)).abs() <= 4.0 * f64::EPSILON);
+}
+
+#[test]
+fn chebyshev_curve_makima_and_improper_fixed_quadrature_agree() {
+    let f = |x: f64| (1.1 * x).cos() + 0.3 * x.exp();
+    let cheb = ChebyshevCurve::from_fn(-1.0, 2.5, 29, f).unwrap();
+    let opts = AdaptiveOptions::default()
+        .with_abs_tol(1e-12)
+        .with_rel_tol(1e-12);
+
+    // ChebyshevCurve derivatives match Richardson; integral matches gauss_kronrod & fixed rules.
+    for x in [-0.75, 0.1, 1.4, 2.2] {
+        let (_, slope) = cheb.sample_with_slope(x).unwrap();
+        let rich = richardson(f, x).unwrap();
+
+        assert!((slope - rich.value).abs() <= 1e-10);
+    }
+
+    let cheb_int = cheb.integrate();
+    let gk_int = opts.gauss_kronrod(-1.0, 2.5, f).unwrap().value;
+    let gl15_int = gauss_legendre_15(-1.0, 2.5, f).unwrap();
+    let cc28_int = clenshaw_curtis(-1.0, 2.5, 28, f).unwrap();
+
+    assert!((cheb_int - gk_int).abs() <= 1e-12);
+    assert!((cheb_int - gl15_int).abs() <= 1e-12);
+    assert!((cheb_int - cc28_int).abs() <= 1e-12);
+
+    // Makima stays flat (zero overshoot) across a step plateau and integrates consistently.
+    let step_x = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let step_y = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let makima =
+        Curve::from_slices(&step_x, &step_y, Boundary::Clamp, Interpolation::Makima).unwrap();
+
+    for i in 0..=60 {
+        let x = f64::from(i) * 0.1;
+        let y = makima.sample(x).unwrap();
+
+        assert!(
+            (-1e-12..=1.0 + 1e-12).contains(&y),
+            "overshoot at x={x}: {y}"
+        );
+    }
+
+    // Breakpoint-aware gauss_kronrod integrates Makima curve in one pass without subdividing kinks.
+    let bp_int = opts
+        .with_breakpoints(&step_x)
+        .gauss_kronrod(0.0, 6.0, |x| makima.sample(x).unwrap())
+        .unwrap();
+
+    assert!(bp_int.converged);
+    assert!((bp_int.value - integrate_curve(&makima).unwrap()).abs() <= 1e-12);
+
+    // Improper integrals against exact analytic tails.
+    let g_half = integrate_semi_infinite_upper(0.0, |x| (-x * x).exp()).unwrap();
+    let l_exp = integrate_semi_infinite_lower(0.0, f64::exp).unwrap();
+    let cauchy = integrate_infinite(|x| 1.0 / (1.0 + x * x)).unwrap();
+
+    assert!((g_half.value - 0.5 * core::f64::consts::PI.sqrt()).abs() <= 1e-10);
+    assert!((l_exp.value - 1.0).abs() <= 1e-10);
+    assert!((cauchy.value - core::f64::consts::PI).abs() <= 1e-10);
 }

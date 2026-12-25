@@ -121,6 +121,128 @@ pub(super) fn slopes(
     Ok(tangents)
 }
 
+/// First derivatives of the Modified Akima (`makima`) piecewise cubic
+/// interpolant on a strictly increasing grid.
+///
+/// Reduces overshoot compared to classical Akima splines on flat plateaus and
+/// step-like transitions while producing smoother curves than PCHIP.
+/// An empty trace has no slopes and a singleton has slope zero.
+///
+/// # Errors
+///
+/// Rejects unequal lengths, nonfinite samples, invalid knots, and unrepresentable slopes.
+#[doc(alias = "makima")]
+pub fn makima_slopes(x: &[f64], y: &[f64]) -> Result<Vec<f64>, Error> {
+    super::validate_values(x.len(), y.len(), |i| y[i])?;
+
+    if x.len() < 2 {
+        if x.first().is_some_and(|v| !v.is_finite()) {
+            return Err(Error::NonFiniteKnot { axis: 0, index: 0 });
+        }
+
+        return Ok(vec![0.; x.len()]);
+    }
+
+    super::validate_knots(0, x.len(), |i| x[i])?;
+
+    makima_1d(x.len(), |i| x[i], |i| y[i], false)
+}
+
+pub(super) fn makima_1d(
+    n: usize,
+    x: impl Fn(usize) -> f64,
+    y: impl Fn(usize) -> f64,
+    periodic: bool,
+) -> Result<Vec<f64>, Error> {
+    let m_len = n - 1;
+    let mut delta = Vec::with_capacity(m_len + 4);
+
+    // Reserve two leading extrapolated/wrapped secants.
+    delta.push(0.0);
+    delta.push(0.0);
+
+    for i in 0..m_len {
+        let s = secant(y(i), y(i + 1), x(i + 1) - x(i));
+
+        if !s.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        delta.push(s);
+    }
+
+    if n == 2 {
+        return Ok(vec![delta[2]; 2]);
+    }
+
+    if periodic {
+        let d_last = delta[m_len + 1];
+        let d_prev = delta[m_len];
+        let d_first = delta[2];
+        let d_second = delta[3];
+
+        delta[1] = d_last;
+        delta[0] = d_prev;
+        delta.push(d_first);
+        delta.push(d_second);
+    } else {
+        // Akima linear secant extensions at both boundaries:
+        // d_{-1} = 2*d_0 - d_1, d_{-2} = 2*d_{-1} - d_0 = 3*d_0 - 2*d_1.
+        let d0 = delta[2];
+        let d1 = delta[3];
+        let dm1 = 2.0 * d0 - d1;
+        let dm2 = 2.0 * dm1 - d0;
+
+        delta[1] = dm1;
+        delta[0] = dm2;
+
+        let dn_1 = delta[m_len + 1];
+        let dn_2 = delta[m_len];
+        let dp1 = 2.0 * dn_1 - dn_2;
+        let dp2 = 2.0 * dp1 - dn_1;
+
+        delta.push(dp1);
+        delta.push(dp2);
+    }
+
+    let mut tangents = Vec::with_capacity(n);
+
+    for i in 0..n {
+        let d_m2 = delta[i];
+        let d_m1 = delta[i + 1];
+        let d_0 = delta[i + 2];
+        let d_p1 = delta[i + 3];
+
+        // Modified Akima weights: w1 = |d_{i+1} - d_i| + 0.5 * |d_{i+1} + d_i|.
+        let w1 = (d_p1 - d_0).abs() + 0.5 * (d_p1 + d_0).abs();
+        let w2 = (d_m1 - d_m2).abs() + 0.5 * (d_m1 + d_m2).abs();
+        let w_max = w1.max(w2);
+
+        let slope = if w_max == 0.0 {
+            0.0
+        } else if !w_max.is_finite() {
+            return Err(Error::NonFinite);
+        } else {
+            let nw1 = w1 / w_max;
+            let nw2 = w2 / w_max;
+
+            (nw1 * d_m1 + nw2 * d_0) / (nw1 + nw2)
+        };
+
+        if !slope.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        tangents.push(slope);
+    }
+
+    if periodic {
+        tangents[n - 1] = tangents[0];
+    }
+
+    Ok(tangents)
+}
+
 /// Evaluate a cubic and derivative at relative position t in a segment of width h.
 #[must_use]
 pub fn hermite(t: f64, h: f64, a: f64, b: f64, m: f64, k: f64) -> (f64, f64) {

@@ -1,18 +1,22 @@
 # broomstick-differentiation
 
 Finite differences (with actual representable spacings, fallible callbacks,
-and view-backed Jacobians) and forward-mode automatic differentiation via
-`Dual` (`derivative`, plus runtime-sized `gradient_into` and
+adaptive `richardson` extrapolation, and view-backed Jacobians), complex-step
+differentiation (`complex_step` under feature `complex`), and forward-mode
+automatic differentiation via `Dual` (`derivative`, `gradient_into`,
 `jacobian_forward_into`), `Jet` (`gradient`, `jacobian_forward`), and
-`HyperDual` (`second_derivative`, `hessian_forward`, and runtime-sized
-`hessian_forward_into`). Supports `#![no_std]` and optional `alloc`/`serde`.
+`HyperDual` (`second_derivative`, `hessian_forward`, `hessian_forward_into`),
+including `erf`/`erfc`. Supports `#![no_std]` and optional `alloc`/`complex`/`serde`.
 
 ```rust
-use broomstick_differentiation::{HyperDual, central, derivative, hessian_forward};
+use broomstick_differentiation::{HyperDual, central, derivative, hessian_forward, richardson};
 
 fn main() -> Result<(), broomstick_differentiation::Error> {
     let slope = central(|x| x * x, 2.0, 0.25)?;
     assert_eq!(slope, 4.0);
+
+    let rich = richardson(f64::sin, 0.5)?;
+    assert!((rich.value - 0.5_f64.cos()).abs() <= 1e-12);
 
     let (val, d1) = derivative(|x| x.sin() * x.exp(), 0.0);
     assert_eq!((val, d1), (0.0, 1.0));

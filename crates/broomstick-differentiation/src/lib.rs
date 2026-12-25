@@ -9,7 +9,10 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+#[cfg(feature = "complex")]
+mod complex_step;
 mod macros;
+mod richardson;
 
 pub mod dual;
 pub mod hyper_dual;
@@ -25,6 +28,8 @@ use broomstick_core::{Float, Scaled};
 use broomstick_views::MatrixViewMut;
 
 pub use broomstick_core::checked::perturb;
+#[cfg(feature = "complex")]
+pub use complex_step::{complex_step, complex_step_with, try_complex_step, try_complex_step_with};
 pub use dual::{Dual, derivative};
 #[cfg(feature = "alloc")]
 pub use dual::{gradient_into, jacobian_forward_into};
@@ -32,6 +37,10 @@ pub use dual::{gradient_into, jacobian_forward_into};
 pub use hyper_dual::hessian_forward_into;
 pub use hyper_dual::{HyperDual, hessian_forward, second_derivative};
 pub use jet::{Jet, gradient, jacobian_forward};
+pub use richardson::{
+    RichardsonOptions, RichardsonReport, richardson, richardson_with, try_richardson,
+    try_richardson_with,
+};
 
 /// Failure to construct a finite numerical derivative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

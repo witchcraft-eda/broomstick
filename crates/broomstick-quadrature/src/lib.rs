@@ -9,7 +9,9 @@ extern crate alloc;
 extern crate std;
 
 mod adaptive;
+mod fixed;
 mod gauss_kronrod;
+mod improper;
 mod power;
 mod simpson;
 mod tanh_sinh;
@@ -20,10 +22,22 @@ use broomstick_core::Scaled;
 use broomstick_interpolation::{Curve, Samples};
 use broomstick_sum::ScaledSum;
 
-pub use adaptive::{AdaptiveOptions, AdaptiveReport, CallbackError};
+pub use adaptive::{AdaptiveOptions, AdaptiveReport, BreakpointOptions, CallbackError};
 pub use broomstick_sum::LengthMismatch;
+pub use fixed::{
+    clenshaw_curtis, gauss_legendre_7, gauss_legendre_15, gauss_legendre_31, try_clenshaw_curtis,
+    try_gauss_legendre_7, try_gauss_legendre_15, try_gauss_legendre_31,
+};
 pub use gauss_kronrod::{
-    gauss_kronrod, gauss_kronrod_with, try_gauss_kronrod, try_gauss_kronrod_with,
+    gauss_kronrod, gauss_kronrod_breakpoints, gauss_kronrod_with, try_gauss_kronrod,
+    try_gauss_kronrod_breakpoints, try_gauss_kronrod_with,
+};
+pub use improper::{
+    integrate_infinite, integrate_infinite_with, integrate_semi_infinite_lower,
+    integrate_semi_infinite_lower_with, integrate_semi_infinite_upper,
+    integrate_semi_infinite_upper_with, try_integrate_infinite, try_integrate_infinite_with,
+    try_integrate_semi_infinite_lower, try_integrate_semi_infinite_lower_with,
+    try_integrate_semi_infinite_upper, try_integrate_semi_infinite_upper_with,
 };
 pub use power::{integrated_rms, power_law, power_law_segment, squared_power_law_segment};
 pub use simpson::simpson;

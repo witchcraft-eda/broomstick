@@ -262,7 +262,7 @@ impl ComplexCurve {
     ///
     /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, or any lookup
     /// error from [`Self::sample`].
-    pub fn sample_many(&self, xs: &[f64], out: &mut [Complex64]) -> Result<(), Error> {
+    pub fn sample_many_into(&self, xs: &[f64], out: &mut [Complex64]) -> Result<(), Error> {
         if xs.len() != out.len() {
             return Err(Error::SampleCount {
                 expected: xs.len(),

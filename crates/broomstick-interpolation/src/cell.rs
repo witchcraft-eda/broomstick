@@ -153,13 +153,20 @@ pub(super) fn locate<const N: usize>(
             return Ok(Cell::interior(i, start, end, x));
         }
 
-        // Sequential sampling often advances by just one segment.
+        // Sequential sampling often advances or retreats by just one segment.
         if x >= end && i + 1 < last {
             let next = source.knot(axis, i + 2);
 
             if x < next {
                 *hint = i + 1;
                 return Ok(Cell::interior(i + 1, end, next, x));
+            }
+        } else if x < start && i > 0 {
+            let prev = source.knot(axis, i - 1);
+
+            if x >= prev {
+                *hint = i - 1;
+                return Ok(Cell::interior(i - 1, prev, start, x));
             }
         }
     }

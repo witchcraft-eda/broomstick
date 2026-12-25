@@ -19,10 +19,18 @@ all-features = true
 [features]
 default = ["std"]
 alloc = ["dep:broomstick-views", "broomstick-views/alloc"]
-std = ["alloc", "broomstick-core/std", "broomstick-views?/std", "thiserror/std"]
+complex = ["dep:broomstick-complex"]
+std = [
+    "alloc",
+    "broomstick-core/std",
+    "broomstick-complex?/std",
+    "broomstick-views?/std",
+    "thiserror/std",
+]
 serde = ["dep:serde"]
 
 [dependencies]
+broomstick-complex = { workspace = true, default-features = false, optional = true }
 broomstick-core = { workspace = true, default-features = false }
 broomstick-views = { workspace = true, default-features = false, optional = true }
 serde = { workspace = true, optional = true, default-features = false, features = ["derive"] }

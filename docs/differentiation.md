@@ -1,18 +1,23 @@
-Finite differences, forward-mode automatic differentiation, Jacobians, and Hessians.
+Finite differences, Richardson extrapolation, complex-step and forward-mode automatic differentiation.
 
-Enable `differentiation`. Use `central`, `forward`, or `jacobian` when only
-black-box evaluations are available, `Dual` / `Jet` (`derivative`, `gradient`,
-`jacobian_forward`) for exact first derivatives, `HyperDual`
-(`second_derivative`, `hessian_forward`) for exact second derivatives and
-symmetric Hessians, or `gradient_into` / `jacobian_forward_into` /
-`hessian_forward_into` for runtime-sized inputs.
+Enable `differentiation`. Use `central`, `forward`, `richardson`, or `jacobian`
+for black-box callbacks, `complex_step` (when `complex` is also enabled) for
+cancellation-free derivatives of analytic functions, `Dual` / `Jet`
+(`derivative`, `gradient`, `jacobian_forward`) for exact first derivatives,
+and `HyperDual` (`second_derivative`, `hessian_forward`) for exact second
+derivatives and Hessians.
 
 ```rust
-use broomstick::differentiation::{HyperDual, Jet, central, derivative, gradient, hessian_forward};
+use broomstick::differentiation::{
+    HyperDual, Jet, central, derivative, gradient, hessian_forward, richardson,
+};
 
 fn main() -> Result<(), broomstick::differentiation::Error> {
     let slope = central(|x| x * x, 2.0, 0.25)?;
     assert_eq!(slope, 4.0);
+
+    let rich = richardson(f64::sin, 0.5)?;
+    assert!((rich.value - 0.5_f64.cos()).abs() <= 1e-12);
 
     let (val, deriv) = derivative(|x| x.sin() * x.exp(), 0.0);
     assert_eq!((val, deriv), (0.0, 1.0));

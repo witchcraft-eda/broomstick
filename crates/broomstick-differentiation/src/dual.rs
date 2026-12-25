@@ -686,6 +686,24 @@ impl<F: Float> Dual<F, F> {
 
         Self::new(h, tangent)
     }
+
+    /// Error function `erf(self)` with exact derivative `(2 / sqrt(π)) * exp(-x^2)`.
+    #[inline]
+    pub fn erf(self) -> Self {
+        let val = broomstick_core::special::erf(self.value);
+        let d1 = F::FRAC_2_SQRT_PI * (-(self.value * self.value)).exp();
+
+        Self::new(val, d1 * self.tangent)
+    }
+
+    /// Complementary error function `erfc(self)` with exact derivative `-(2 / sqrt(π)) * exp(-x^2)`.
+    #[inline]
+    pub fn erfc(self) -> Self {
+        let val = broomstick_core::special::erfc(self.value);
+        let d1 = -F::FRAC_2_SQRT_PI * (-(self.value * self.value)).exp();
+
+        Self::new(val, d1 * self.tangent)
+    }
 }
 
 impl_elementary_forward!([F: Float] for Dual<F, F> => Dual);

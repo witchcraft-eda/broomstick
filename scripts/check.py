@@ -149,6 +149,7 @@ def main():
         ("broomstick-roots", ["--features", "alloc,interval,complex"]),
         ("broomstick-views", ["--features", "alloc,serde"]),
         ("broomstick-differentiation", ["--features", "alloc,serde"]),
+        ("broomstick-differentiation", ["--features", "alloc,complex,serde"]),
         ("broomstick-interval", []),
         ("broomstick-interval", ["--features", "serde"]),
         ("broomstick-interval", ["--features", "exact"]),

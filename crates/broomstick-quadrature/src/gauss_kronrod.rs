@@ -1,6 +1,7 @@
 //! Globally adaptive Gauss–Kronrod `G7-K15` callback quadrature.
 
 use alloc::collections::BinaryHeap;
+use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use broomstick_core::Scaled;
@@ -183,11 +184,52 @@ pub fn try_gauss_kronrod_with<E>(
     a: f64,
     b: f64,
     opts: AdaptiveOptions,
+    f: impl FnMut(f64) -> Result<f64, E>,
+) -> Result<AdaptiveReport, CallbackError<E>> {
+    try_gauss_kronrod_breakpoints(a, b, &[], opts, f)
+}
+
+/// Integrate `f` over `[a, b]` using globally adaptive Gauss–Kronrod `G7-K15`
+/// with explicit interior `breakpoints` (QUADPACK `QAGP`).
+///
+/// Breakpoints outside `(min(a, b), max(a, b))` are ignored; interior
+/// breakpoints are sorted, deduplicated, and seeded into a single global
+/// priority queue before adaptive subdivision begins.
+///
+/// # Errors
+///
+/// Rejects negative or nonfinite tolerances and nonfinite bounds, breakpoints,
+/// samples, or totals.
+pub fn gauss_kronrod_breakpoints(
+    a: f64,
+    b: f64,
+    breakpoints: &[f64],
+    opts: AdaptiveOptions,
+    mut f: impl FnMut(f64) -> f64,
+) -> Result<AdaptiveReport, CallbackError> {
+    try_gauss_kronrod_breakpoints(a, b, breakpoints, opts, |x| Ok(f(x)))
+}
+
+/// Fallible variant of [`gauss_kronrod_breakpoints`].
+///
+/// # Errors
+///
+/// Propagates [`CallbackError::Evaluation`] and rejects invalid tolerances or
+/// nonfinite bounds, breakpoints, samples, or totals.
+pub fn try_gauss_kronrod_breakpoints<E>(
+    a: f64,
+    b: f64,
+    breakpoints: &[f64],
+    opts: AdaptiveOptions,
     mut f: impl FnMut(f64) -> Result<f64, E>,
 ) -> Result<AdaptiveReport, CallbackError<E>> {
     opts.validate()?;
 
     if !a.is_finite() || !b.is_finite() {
+        return Err(CallbackError::NonFinite);
+    }
+
+    if breakpoints.iter().any(|p| !p.is_finite()) {
         return Err(CallbackError::NonFinite);
     }
 
@@ -203,18 +245,36 @@ pub fn try_gauss_kronrod_with<E>(
 
     let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
 
-    let initial = eval_gk15(lo, hi, &mut f)?;
-    let mut evaluations = 15usize;
-    let mut subdivisions = 0usize;
+    let mut interior: Vec<f64> = breakpoints
+        .iter()
+        .copied()
+        .filter(|&p| p > lo && p < hi)
+        .collect();
 
-    let mut heap = BinaryHeap::new();
+    interior.sort_by(f64::total_cmp);
+    interior.dedup();
+
+    let mut evaluations = 0usize;
+    let mut subdivisions = 0usize;
+    let mut heap = BinaryHeap::with_capacity(interior.len() + 1);
     let mut unsplit_val = ScaledSum::new();
     let mut unsplit_err = ScaledSum::new();
+    let mut init_val = ScaledSum::new();
+    let mut init_err = ScaledSum::new();
 
-    let mut running_val = initial.value;
-    let mut running_err = initial.error;
-    heap.push(initial);
+    let mut prev = lo;
 
+    for next in interior.into_iter().chain(core::iter::once(hi)) {
+        let panel = eval_gk15(prev, next, &mut f)?;
+        evaluations += 15;
+        init_val.add(Scaled::new(panel.value));
+        init_err.add(Scaled::new(panel.error));
+        heap.push(panel);
+        prev = next;
+    }
+
+    let mut running_val = init_val.total().rounded();
+    let mut running_err = init_err.total().rounded().max(0.0);
     let mut converged = running_err <= opts.tolerance_for(running_val);
 
     while !converged && subdivisions < opts.max_subdivisions {
@@ -388,6 +448,23 @@ mod tests {
         assert_eq!(
             gauss_kronrod_with(0.0, 1.0, opts.with_abs_tol(-1.0), |x| x),
             Err(CallbackError::InvalidTolerance)
+        );
+
+        // Breakpoint splitting integrates kinked functions |x - 0.3| + |x - 1.1| in 0 subdivisions.
+        let bp = opts
+            .with_breakpoints(&[1.1, 0.3, -5.0, 0.3, 99.0])
+            .gauss_kronrod(0.0, 2.0, |x| (x - 0.3).abs() + (x - 1.1).abs())
+            .unwrap();
+        // ∫_0^2 |x - 0.3| dx = (0.3^2 + 1.7^2)/2 = 1.49; ∫_0^2 |x - 1.1| dx = (1.1^2 + 0.9^2)/2 = 1.01
+        assert!(bp.converged);
+        assert!((bp.value - 2.5).abs() <= 1e-13);
+        assert_eq!(bp.subdivisions, 0);
+        assert_eq!(bp.evaluations, 45);
+
+        assert_eq!(
+            opts.with_breakpoints(&[f64::NAN])
+                .gauss_kronrod(0.0, 1.0, |x| x),
+            Err(CallbackError::NonFinite)
         );
     }
 }

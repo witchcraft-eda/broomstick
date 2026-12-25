@@ -108,3 +108,7 @@ required-features = ["interval"]
 [[example]]
 name = "frequency_response"
 required-features = ["complex"]
+
+[[example]]
+name = "sensitivities"
+required-features = ["differentiation"]

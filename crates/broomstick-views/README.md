@@ -1,7 +1,8 @@
 # broomstick-views
 
-Borrow matrices and vectors from slices. Transpose, slice or reverse
-a view without copying the elements.
+Borrow strided matrices and vectors from slices (`MatrixView`, `VectorView`)
+or wrap checked owned buffers (`MatrixStorage` under `alloc`). Transpose,
+slice, or reverse views without copying elements. Supports `#![no_std]`.
 
 ```rust
 use broomstick_views::MatrixView;

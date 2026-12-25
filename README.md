@@ -15,16 +15,16 @@ Only `core` is enabled by default, add `features = ["full"]` for all modules or 
 |:--------------- |:------------------------------------------------------------------------ |
 | core            | Scalar traits, checked scaling, extended range, `DoubleDouble`, polynomials (`no_std`) |
 | complex         | Complex numbers and elementary functions (`no_std`)                      |
-| differentiation | Finite differences, forward-mode `Dual`/`Jet` AD, and Jacobians (`no_std`) |
-| interpolation   | Linear, PCHIP, C² splines, `LogCurve`, `ComplexCurve`, crossings, `BicubicGrid` |
-| interval        | Directed-rounding interval arithmetic, elementary functions, exact decimals |
-| quadrature      | Sampled/curve integration, power-law spectra, adaptive GK15/tanh-sinh/Simpson |
+| differentiation | Finite differences, forward-mode `Dual`/`Jet`/`HyperDual` AD, Jacobians & Hessians (`no_std`) |
+| interpolation   | Linear, PCHIP, C² splines, `LogCurve`, `ComplexCurve`, crossings, `BicubicGrid` (`no_std` + `alloc`) |
+| interval        | Directed-rounding interval arithmetic, certified elementary enclosures, exact decimals (`no_std` core) |
+| quadrature      | Sampled/curve integration, power-law spectra, adaptive GK15/tanh-sinh/Simpson (`no_std` + `alloc`) |
 | roots           | Brent, TOMS 748, bisection, safeguarded Newton, auto-bracketing, 1D minimization (`no_std`) |
 | simd            | Slice transforms, scans, and compensated reductions (`no_std`)           |
 | sum             | Compensated sums, dot products, norms, and mergeable online statistics (`no_std`) |
 | views           | Borrowed matrix/vector views and checked owned storage (`no_std`)        |
 
-Import common traits and types via `broomstick::prelude::*`. Enable `serde` separately to serialize complex numbers, `Dual`/`Jet` numbers, interpolation policies, and intervals.
+Import common traits and types via `broomstick::prelude::*`. Enable `serde` separately to serialize complex numbers, `Dual`/`Jet`/`HyperDual` numbers, interpolation policies, and intervals.
 
 ## License ##
 

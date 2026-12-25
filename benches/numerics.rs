@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use broomstick::core::poly;
-use broomstick::differentiation::{Dual, Jet, gradient};
+use broomstick::differentiation::{Dual, HyperDual, Jet, gradient, hessian_forward};
 use broomstick::interpolation::{Axis, BicubicGrid, Boundary, Cursor, Curve, Interpolation};
 use broomstick::quadrature::{AdaptiveOptions, gauss_kronrod, tanh_sinh};
 use broomstick::sum::{Neumaier, OnlineStats, SumAlgorithm};
@@ -171,6 +171,13 @@ fn polynomials_and_ad() {
             black_box([1.1_f64, -0.5, 0.7, 2.3]),
         )
     });
+
+    measure("diff/hyper_dual_hess3", 1, || {
+        hessian_forward(
+            |[a, b, c]: [HyperDual<f64>; 3]| (a * b).exp() * c.sin() + (a * a + c * c + 1.0).ln(),
+            black_box([1.1_f64, -0.5, 0.7]),
+        )
+    });
 }
 
 fn intervals() {
@@ -181,6 +188,12 @@ fn intervals() {
     measure("interval/exp", 1, || black_box(a).exp());
     measure("interval/ln", 1, || black_box(b).ln().unwrap());
     measure("interval/atan", 1, || black_box(a).atan());
+    measure("interval/sinh", 1, || black_box(a).sinh());
+    measure("interval/asin", 1, || {
+        black_box(Interval::<f64>::from_bounds(-0.5, 0.5).unwrap())
+            .asin()
+            .unwrap()
+    });
 
     let lhs = vec![a; LEN];
     let rhs = vec![b; LEN];

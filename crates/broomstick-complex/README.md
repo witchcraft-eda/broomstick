@@ -1,7 +1,8 @@
 # broomstick-complex
 
-Complex numbers with generic coordinates, compensated sums and elementary
-functions. Angles are in radians.
+Complex numbers with generic coordinates, compensated sums, extended-precision
+powers (`powf`, `powc`), elementary functions, and optional `serde` support.
+Angles are in radians. Supports `#![no_std]`.
 
 ```rust
 use broomstick_complex::Complex64;

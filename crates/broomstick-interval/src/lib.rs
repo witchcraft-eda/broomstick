@@ -287,6 +287,34 @@ impl<F: EnclosureScalar> Interval<F> {
                 .is_some_and(|(lo, hi)| k::cmp(lo, x).is_le() && k::cmp(x, hi).is_le())
     }
 
+    /// Whether zero belongs to the represented set.
+    pub fn contains_zero(self) -> bool {
+        self.bounds
+            .is_some_and(|(lo, hi)| k::cmp(lo, k::zero()).is_le() && k::cmp(hi, k::zero()).is_ge())
+    }
+
+    /// Split a bounded interval at its [`midpoint`](Self::midpoint) into two
+    /// strictly narrower sub-intervals `(lower_half, upper_half)` whose hull
+    /// equals `self`.
+    ///
+    /// Returns `None` for empty, unbounded, point, or adjacent-float intervals
+    /// where no strictly interior representable midpoint exists.
+    pub fn bisect(self) -> Option<(Self, Self)> {
+        let (lo, hi) = self.bounds?;
+
+        if !k::is_finite(lo) || !k::is_finite(hi) || !k::cmp(lo, hi).is_lt() {
+            return None;
+        }
+
+        let mid = k::midpoint(lo, hi);
+
+        if !k::cmp(lo, mid).is_lt() || !k::cmp(mid, hi).is_lt() {
+            return None;
+        }
+
+        Some((Self::raw(Some((lo, mid))), Self::raw(Some((mid, hi)))))
+    }
+
     /// Compare the represented sets, including any outward rounding.
     /// Empty is a subset of every set, including itself.
     pub fn is_subset_of(self, other: Self) -> bool {
@@ -605,6 +633,12 @@ impl<F: EnclosureScalar> Interval<F> {
         Self::raw(functions::exp(self.bounds))
     }
 
+    /// `e^x - 1`, preserving relative accuracy near zero without cancellation.
+    #[cfg(feature = "exact")]
+    pub fn exp_m1(self) -> Self {
+        Self::raw(functions::exp_m1(self.bounds))
+    }
+
     /// Base-two exponential `2^x`.
     #[cfg(feature = "exact")]
     pub fn exp2(self) -> Self {
@@ -619,6 +653,22 @@ impl<F: EnclosureScalar> Interval<F> {
     #[cfg(feature = "exact")]
     pub fn ln(self) -> Result<Self, EnclosureError> {
         Ok(Self::raw(functions::ln(self.bounds)?))
+    }
+
+    /// `ln(1 + x)`, preserving relative accuracy near zero without cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if any part of a nonempty interval is `<= -1`.
+    #[cfg(feature = "exact")]
+    pub fn ln_1p(self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::ln_1p(self.bounds)?))
+    }
+
+    /// Real cube root `x^(1/3)` across negative, zero, and positive intervals.
+    #[cfg(feature = "exact")]
+    pub fn cbrt(self) -> Self {
+        Self::raw(functions::cbrt(self.bounds))
     }
 
     /// Base-two logarithm `log2(x)`.
@@ -702,6 +752,32 @@ impl<F: EnclosureScalar> Interval<F> {
     #[cfg(feature = "exact")]
     pub fn tanh(self) -> Self {
         Self::raw(functions::tanh(self.bounds))
+    }
+
+    /// Inverse hyperbolic sine `asinh(x)`.
+    #[cfg(feature = "exact")]
+    pub fn asinh(self) -> Self {
+        Self::raw(functions::asinh(self.bounds))
+    }
+
+    /// Inverse hyperbolic cosine `acosh(x)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if any part of a nonempty interval is `< 1`.
+    #[cfg(feature = "exact")]
+    pub fn acosh(self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::acosh(self.bounds)?))
+    }
+
+    /// Inverse hyperbolic tangent `atanh(x)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnclosureError::OutsideDomain`] if any part of a nonempty interval lies outside `(-1, 1)`.
+    #[cfg(feature = "exact")]
+    pub fn atanh(self) -> Result<Self, EnclosureError> {
+        Ok(Self::raw(functions::atanh(self.bounds)?))
     }
 }
 

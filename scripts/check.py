@@ -146,6 +146,7 @@ def main():
         ("broomstick-complex", []),
         ("broomstick-complex", ["--features", "serde"]),
         ("broomstick-roots", ["--features", "alloc"]),
+        ("broomstick-roots", ["--features", "alloc,interval,complex"]),
         ("broomstick-views", ["--features", "alloc,serde"]),
         ("broomstick-differentiation", ["--features", "alloc,serde"]),
         ("broomstick-interval", []),
@@ -190,13 +191,25 @@ def main():
         cargo("doc", "--workspace", "--all-features", "--no-deps", "--target-dir", str(target))
         check_consumer(project, features, examples, target / "doc" / "broomstick")
 
-    # Verify each unpacked crate with only the local siblings it uses.
+    # Verify each unpacked crate with only the transitive local siblings it uses.
     for package in [*packages.values(), facade]:
+        needed = []
+        queue = [dep["name"] for dep in package["dependencies"] if dep["name"] in packages]
+        seen = set()
+
+        while queue:
+            dep_name = queue.pop(0)
+            if dep_name in seen:
+                continue
+            seen.add(dep_name)
+            needed.append(dep_name)
+            for sub in packages[dep_name]["dependencies"]:
+                if sub["name"] in packages and sub["name"] not in seen:
+                    queue.append(sub["name"])
+
         patches = []
-        for dependency in package["dependencies"]:
-            name = dependency["name"]
-            if name in packages:
-                patches.extend(["--config", f'patch.crates-io.{name}.path="crates/{name}"'])
+        for name in sorted(needed):
+            patches.extend(["--config", f'patch.crates-io.{name}.path="crates/{name}"'])
 
         cargo("package", "-p", package["name"], "--all-features", "--allow-dirty", *patches)
 

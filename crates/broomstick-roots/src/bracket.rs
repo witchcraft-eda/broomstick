@@ -55,6 +55,23 @@ pub fn newton<F: Float>(
     Bracket::new(a, b).newton(initial, f)
 }
 
+/// Safeguarded bracketed Halley's method with cubic convergence.
+///
+/// Return `(f(x), f'(x), f''(x))` at each point. Unusable derivatives or steps
+/// leaving the bracket fall back cleanly to Newton or bisection.
+///
+/// # Errors
+///
+/// Has the same requirements as [`brent()`] and requires a finite initial guess.
+pub fn halley<F: Float>(
+    a: F,
+    b: F,
+    initial: F,
+    f: impl FnMut(F) -> (F, F, F),
+) -> Result<Report<F>, Error> {
+    Bracket::new(a, b).halley(initial, f)
+}
+
 /// A root search interval, optionally with cached function values.
 ///
 /// Either traversal direction works. If no interior float remains, the
@@ -241,5 +258,56 @@ impl<F: Float> Bracket<F> {
         };
 
         super::newton::search(start, initial, initial_deriv, self.options, f)
+    }
+
+    /// Run [`halley()`] with this bracket and its options.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid options, nonfinite inputs, missing sign changes and exhausted budgets.
+    pub fn halley(self, initial: F, mut f: impl FnMut(F) -> (F, F, F)) -> Result<Report<F>, Error> {
+        self.try_halley(initial, |x| Ok(f(x)))
+    }
+
+    /// Run [`halley()`] with a fallible callback returning `(value, first_deriv, second_deriv)`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Error::Evaluation`] in addition to bracket and convergence errors.
+    pub fn try_halley<E>(
+        self,
+        initial: F,
+        mut f: impl FnMut(F) -> Result<(F, F, F), E>,
+    ) -> Result<Report<F>, Error<E>> {
+        if !initial.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        let mut evaluated_start = false;
+        let mut start_derivs = None;
+        let mut end_derivs = None;
+
+        let start = self.prepare(|x| {
+            let (value, d1, d2) = f(x)?;
+
+            if evaluated_start {
+                end_derivs = Some((d1, d2));
+            } else {
+                start_derivs = Some((d1, d2));
+                evaluated_start = true;
+            }
+
+            Ok(value)
+        })?;
+
+        let initial_derivs = if initial == self.start {
+            start_derivs
+        } else if initial == self.end {
+            end_derivs
+        } else {
+            None
+        };
+
+        super::halley::search(start, initial, initial_derivs, self.options, f)
     }
 }

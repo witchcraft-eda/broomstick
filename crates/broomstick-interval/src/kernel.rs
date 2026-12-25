@@ -250,7 +250,7 @@ pub fn decode<F: Binary>(value: F) -> (u128, i32) {
 }
 
 #[cfg(feature = "exact")]
-fn log2_floor(n: &BigUint, d: &BigUint) -> i32 {
+pub(crate) fn log2_floor(n: &BigUint, d: &BigUint) -> i32 {
     let mut e = n.bits() as i32 - d.bits() as i32;
     let below = if e >= 0 {
         n < &(d << e as usize)

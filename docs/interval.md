@@ -1,9 +1,10 @@
 Closed intervals with outward rounding and certified elementary enclosures.
 
 Enable `interval`. Use `parse_bounds` to enclose exact decimal inputs and
-`point` for binary floating-point values. Supports `powi`, `hypot`, extended
-`div_split`, and certified `sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`,
-`sinh`/`cosh`/`tanh`, and `exp`/`exp2`/`ln`/`log2`/`log10`/`powf` under `exact`.
+`point` for binary floating-point values. Supports `powi`, `hypot`, `bisect`,
+`contains_zero`, extended `div_split`, and certified `sin`/`cos`/`tan`/`asin`/
+`acos`/`atan`/`atan2`, `sinh`/`cosh`/`tanh`/`asinh`/`acosh`/`atanh`, and
+`exp`/`exp_m1`/`exp2`/`ln`/`ln_1p`/`log2`/`log10`/`cbrt`/`powf` under `exact`.
 
 ```rust
 use broomstick::interval::Interval;

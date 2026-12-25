@@ -429,14 +429,22 @@ mod tests {
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn control_is_restored_on_unwind() {
-        let saved = super::arch::control();
-        let result = std::panic::catch_unwind(|| {
-            let _batch = super::Batch::new();
-            panic!("unwind scope");
-        });
+        let original = super::arch::control();
 
-        assert!(result.is_err());
-        assert_eq!(super::arch::control(), saved);
+        for mode in [original, 2u64 << 22, 3u64 << 22] {
+            super::arch::set_control(mode);
+            let saved = super::arch::control();
+            let result = std::panic::catch_unwind(|| {
+                let _batch = super::Batch::new();
+                panic!("unwind scope");
+            });
+
+            assert!(result.is_err());
+            assert_eq!(super::arch::control(), saved);
+        }
+
+        super::arch::set_control(original);
+        assert_eq!(super::arch::control(), original);
     }
 
     #[cfg(target_arch = "aarch64")]

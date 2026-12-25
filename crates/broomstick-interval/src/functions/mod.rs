@@ -10,8 +10,8 @@ use num_traits::{One, Signed};
 use super::kernel as k;
 use k::Rational;
 
-pub(super) use exp_log::{exp, exp2, ln, log2, log10, powf};
-pub(super) use hyperbolic::{cosh, sinh, tanh};
+pub(super) use exp_log::{cbrt, exp, exp_m1, exp2, ln, ln_1p, log2, log10, powf};
+pub(super) use hyperbolic::{acosh, asinh, atanh, cosh, sinh, tanh};
 pub(super) use trig::{acos, asin, atan, atan2, tan, trig};
 
 /// Certified `(lower, upper)` rational enclosure of a real value.

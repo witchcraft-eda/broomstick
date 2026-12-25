@@ -328,7 +328,7 @@ pub(crate) fn atan<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
     bounds.map(|(a, b)| (atan_point(a, false), atan_point(b, true)))
 }
 
-fn sqrt_rat(w: &Rational) -> RatBounds {
+pub(super) fn sqrt_rat(w: &Rational) -> RatBounds {
     if w.is_zero() {
         return (k::integer(0), k::integer(0));
     }

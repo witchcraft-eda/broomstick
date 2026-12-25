@@ -1,4 +1,4 @@
-use num_bigint::BigInt;
+use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
@@ -102,6 +102,89 @@ pub(crate) fn exp<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
     bounds.map(|(a, b)| (exp_point(a, false), exp_point(b, true)))
 }
 
+fn exp_m1_taylor(range: &RatBounds) -> RatBounds {
+    let scale_cache = fixed_scale();
+    let scale = &*scale_cache;
+    let r = (fixed(&range.0, scale).0, fixed(&range.1, scale).1);
+    let mut term = r.clone();
+    let mut sum = term.clone();
+
+    // For |r| <= 0.5, the tail after j = 56 is <= 2 * 0.5^57 / 57! < 2^-300 << 2^-192.
+    for j in 2..=56i64 {
+        let product = fixed_mul(&term, &r, scale);
+        let denom = BigInt::from(j);
+
+        term = (product.0.div_floor(&denom), product.1.div_ceil(&denom));
+        sum.0 += &term.0;
+        sum.1 += &term.1;
+    }
+
+    enclose_fixed(sum, scale)
+}
+
+fn exp_m1_point<F: k::Binary>(x: F, up: bool) -> F {
+    if k::is_zero(x) {
+        return k::zero();
+    }
+
+    if !k::is_finite(x) {
+        return if k::negative(x) {
+            k::negate(k::one())
+        } else {
+            k::infinity(false)
+        };
+    }
+
+    let e_log2 = log2_exponent(x);
+
+    if !k::negative(x) && e_log2 >= 10 {
+        return overflow_bound(up);
+    }
+
+    if k::negative(x) && e_log2 >= 6 {
+        // For x <= -64, 0 < exp(x) < 2^-92 << ulp(-1) / 2.
+        return if up {
+            F::from_bits((F::encoding_bits(F::ONE_BITS) - 1) | F::SIGN_BITS)
+        } else {
+            k::negate(k::one())
+        };
+    }
+
+    let rx = k::rational(x);
+
+    if e_log2 < -32 {
+        let x2 = &rx * &rx;
+        let val = if !k::negative(x) {
+            if up {
+                &rx + &x2
+            } else {
+                &rx + &x2 / k::integer(2)
+            }
+        } else if up {
+            &rx + &x2 / k::integer(2)
+        } else {
+            &rx + &x2 / k::integer(2) + &x2 * &rx / k::integer(6)
+        };
+
+        return k::round(&val, up);
+    }
+
+    if e_log2 <= -1 {
+        let bounds = exp_m1_taylor(&(rx.clone(), rx));
+
+        return round_bound(&bounds, up);
+    }
+
+    let bounds = exp_rat(&rx);
+    let val = pick(&bounds, up) - k::integer(1);
+
+    k::round(&val, up)
+}
+
+pub(crate) fn exp_m1<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
+    bounds.map(|(a, b)| (exp_m1_point(a, false), exp_m1_point(b, true)))
+}
+
 fn exp2_point<F: k::Binary>(x: F, up: bool) -> F {
     if k::is_zero(x) {
         return k::one();
@@ -169,22 +252,21 @@ pub(crate) fn exp2<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
     bounds.map(|(a, b)| (exp2_point(a, false), exp2_point(b, true)))
 }
 
-fn ln_rat<F: k::Binary>(x: F) -> RatBounds {
-    if k::cmp(x, k::one()).is_eq() {
+pub(super) fn ln_rat_rational(v: &Rational) -> RatBounds {
+    let one = k::integer(1);
+
+    if *v == one {
         return (k::integer(0), k::integer(0));
     }
 
-    let (sig, pow) = k::decode(x);
-    let top = sig.ilog2() as usize;
-    let mut e = pow + top as i32;
-    let mut m = Rational::new(BigInt::from(sig), BigInt::one() << top);
+    let mut e = k::log2_floor(v.numer().magnitude(), v.denom().magnitude());
+    let mut m = scale_pow2(v.clone(), -e);
 
     if &m * &m > k::integer(2) {
         m /= k::integer(2);
         e += 1;
     }
 
-    let one = k::integer(1);
     let t = (&m - &one) / (&m + &one);
 
     let (ln_m_lo, ln_m_hi) = if e == 0 && t.abs() < *small_threshold() {
@@ -219,9 +301,34 @@ fn ln_rat<F: k::Binary>(x: F) -> RatBounds {
         (lo * &two, hi * two)
     };
 
+    if e == 0 {
+        return (ln_m_lo, ln_m_hi);
+    }
+
     let (e_lo, e_hi) = scale_bounds(&k::integer(i64::from(e)), &ln2());
 
     (ln_m_lo + e_lo, ln_m_hi + e_hi)
+}
+
+pub(super) fn ln_rat<F: k::Binary>(x: F) -> RatBounds {
+    if k::cmp(x, k::one()).is_eq() {
+        return (k::integer(0), k::integer(0));
+    }
+
+    let (sig, pow) = k::decode(x);
+    let top = sig.ilog2() as usize;
+    let e = pow + top as i32;
+    let m = Rational::new(BigInt::from(sig), BigInt::one() << top);
+    let (mut ln_m_lo, mut ln_m_hi) = ln_rat_rational(&m);
+
+    if e != 0 {
+        let (e_lo, e_hi) = scale_bounds(&k::integer(i64::from(e)), &ln2());
+
+        ln_m_lo += e_lo;
+        ln_m_hi += e_hi;
+    }
+
+    (ln_m_lo, ln_m_hi)
 }
 
 fn ln_point<F: k::Binary>(x: F, up: bool) -> F {
@@ -246,6 +353,87 @@ pub(crate) fn ln<F: k::Binary>(bounds: Option<(F, F)>) -> Result<Option<(F, F)>,
     }
 
     Ok(Some((ln_point(a, false), ln_point(b, true))))
+}
+
+fn ln_1p_point<F: k::Binary>(x: F, up: bool) -> F {
+    if k::is_zero(x) {
+        return k::zero();
+    }
+
+    if !k::is_finite(x) {
+        return k::infinity(false);
+    }
+
+    let e_log2 = log2_exponent(x);
+    let rx = k::rational(x);
+
+    if e_log2 < -32 {
+        let x2 = &rx * &rx;
+        let val = if !k::negative(x) {
+            if up {
+                &rx - &x2 / k::integer(2) + &x2 * &rx / k::integer(3)
+            } else {
+                &rx - &x2 / k::integer(2)
+            }
+        } else if up {
+            &rx - &x2 / k::integer(2)
+        } else {
+            &rx - &x2
+        };
+
+        return k::round(&val, up);
+    }
+
+    let one_plus_x = k::integer(1) + rx;
+
+    round_bound(&ln_rat_rational(&one_plus_x), up)
+}
+
+pub(crate) fn ln_1p<F: k::Binary>(
+    bounds: Option<(F, F)>,
+) -> Result<Option<(F, F)>, EnclosureError> {
+    let Some((a, b)) = bounds else {
+        return Ok(None);
+    };
+
+    let neg_one = k::negate(k::one());
+
+    if k::cmp(a, neg_one).is_le() {
+        return Err(EnclosureError::OutsideDomain);
+    }
+
+    Ok(Some((ln_1p_point(a, false), ln_1p_point(b, true))))
+}
+
+fn cbrt_point<F: k::Binary>(x: F, up: bool) -> F {
+    const SHIFT: usize = 80;
+
+    if k::is_zero(x) {
+        return k::zero();
+    }
+
+    if k::negative(x) {
+        return k::negate(cbrt_point(k::abs_bits(x), !up));
+    }
+
+    if !k::is_finite(x) {
+        return k::infinity(false);
+    }
+
+    let (sig, pow) = k::decode(x);
+    let q = pow.div_euclid(3);
+    let rem = pow.rem_euclid(3) as usize;
+    let scaled = BigUint::from(sig) << (rem + 3 * SHIFT);
+    let c_lo = scaled.cbrt();
+    let exact = &c_lo * &c_lo * &c_lo == scaled;
+    let root = if up && !exact { &c_lo + 1u32 } else { c_lo };
+    let val = scale_pow2(Rational::new(BigInt::from(root), BigInt::one() << SHIFT), q);
+
+    k::round(&val, up)
+}
+
+pub(crate) fn cbrt<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
+    bounds.map(|(a, b)| (cbrt_point(a, false), cbrt_point(b, true)))
 }
 
 fn log_base_point<F: k::Binary>(x: F, base_ln: &RatBounds, up: bool) -> F {

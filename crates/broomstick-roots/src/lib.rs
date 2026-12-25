@@ -13,19 +13,32 @@ mod bracket;
 mod brent;
 mod decision;
 mod endpoints;
+mod halley;
+#[cfg(feature = "interval")]
+mod interval_newton;
 mod minimize;
 mod newton;
+#[cfg(all(feature = "complex", feature = "alloc"))]
+mod poly_roots;
 mod search;
 mod toms748;
 
 use broomstick_core::Float;
 
-pub use bracket::{Bracket, bisect, brent, newton, toms748};
+pub use bracket::{Bracket, bisect, brent, halley, newton, toms748};
 pub use decision::{Decision, bisect_by, try_bisect_by};
+#[cfg(all(feature = "interval", feature = "alloc"))]
+pub use interval_newton::interval_newton_all;
+#[cfg(feature = "interval")]
+pub use interval_newton::{
+    IntervalNewtonError, IntervalNewtonOptions, RootStatus, interval_newton,
+};
 pub use minimize::{
     MinimizeError, MinimizeOptions, MinimizeReport, MinimizeStop, minimize_brent,
     minimize_brent_with, try_minimize_brent, try_minimize_brent_with,
 };
+#[cfg(all(feature = "complex", feature = "alloc"))]
+pub use poly_roots::{PolyRootsError, poly_roots, poly_roots_complex};
 pub use search::{bracket_outward, try_bracket_outward};
 #[cfg(feature = "alloc")]
 pub use search::{scan_brackets, try_scan_brackets};

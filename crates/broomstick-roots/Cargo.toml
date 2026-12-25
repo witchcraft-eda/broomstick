@@ -5,10 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Bracketed scalar root finding with fallible callbacks"
+description = "Bracketed scalar, certified interval, and complex polynomial root finding"
 readme = "README.md"
 categories = ["mathematics", "science", "no-std"]
-keywords = ["root-finding", "brent", "toms748", "optimization", "no-std"]
+keywords = ["root-finding", "brent", "toms748", "interval", "no-std"]
 
 [lints]
 workspace = true
@@ -19,8 +19,18 @@ all-features = true
 [features]
 default = ["std"]
 alloc = []
-std = ["alloc", "broomstick-core/std", "thiserror/std"]
+interval = ["dep:broomstick-interval"]
+complex = ["dep:broomstick-complex"]
+std = [
+    "alloc",
+    "broomstick-core/std",
+    "broomstick-interval?/std",
+    "broomstick-complex?/std",
+    "thiserror/std",
+]
 
 [dependencies]
+broomstick-complex = { workspace = true, default-features = false, optional = true }
 broomstick-core = { workspace = true, default-features = false }
+broomstick-interval = { workspace = true, default-features = false, optional = true }
 thiserror = { workspace = true, default-features = false }

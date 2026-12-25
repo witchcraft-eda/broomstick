@@ -882,6 +882,118 @@ macro_rules! precision_invariants {
                     Err(EnclosureError::OutsideDomain)
                 );
             }
+
+            #[test]
+            fn bisect_and_contains_zero_satisfy_partition_invariants() {
+                assert!(Interval::<$f>::ZERO.contains_zero());
+                assert!(iv(-1.0, 1.0).contains_zero());
+                assert!(iv(-1.0, 0.0).contains_zero());
+                assert!(iv(0.0, 1.0).contains_zero());
+                assert!(!iv(1.0, 2.0).contains_zero());
+                assert!(!iv(-2.0, -1.0).contains_zero());
+                assert!(!Interval::<$f>::empty().contains_zero());
+                assert!(Interval::<$f>::entire().contains_zero());
+
+                // Empty, unbounded, point, and adjacent floats cannot bisect further.
+                assert!(Interval::<$f>::empty().bisect().is_none());
+                assert!(Interval::<$f>::entire().bisect().is_none());
+                assert!(iv(0.0, <$f>::INFINITY).bisect().is_none());
+                assert!(p(1.0).bisect().is_none());
+
+                let one = 1.0 as $f;
+                let next = <$f>::from_bits(one.to_bits() + 1);
+
+                assert!(iv(one, next).bisect().is_none());
+
+                // Bounded non-adjacent intervals split cleanly with hull == original.
+                for box_iv in [
+                    iv(-1.0, 1.0),
+                    iv(1.0, 4.0),
+                    iv(-<$f>::MAX, <$f>::MAX),
+                    iv(-1e-20 as $f, 1e-20 as $f),
+                ] {
+                    let (left, right) = box_iv.bisect().expect("expected valid split");
+
+                    assert_eq!(left.hull(right), box_iv);
+                    assert_eq!(left.upper(), right.lower());
+                    assert!(left.upper().unwrap() < box_iv.upper().unwrap());
+                    assert!(right.lower().unwrap() > box_iv.lower().unwrap());
+                }
+            }
+
+            #[cfg(feature = "exact")]
+            #[test]
+            fn bs03_transcendentals_enclose_reference_values_and_reject_out_of_domain() {
+                let min_sub = <$f>::from_bits(1);
+
+                // exp_m1: exact at 0, tight near 0 (including subnormals), and large negative.
+                assert_eq!(p(0.0).exp_m1(), p(0.0));
+                assert_tight_point(p(min_sub).exp_m1(), 1, "exp_m1(min_sub)");
+                assert_tight_point(p(-min_sub).exp_m1(), 1, "exp_m1(-min_sub)");
+                assert_tight_point(p(1e-6 as $f).exp_m1(), 1, "exp_m1(1e-6)");
+                assert_tight_point(p(-1e-6 as $f).exp_m1(), 1, "exp_m1(-1e-6)");
+                assert_tight_point(p(0.25).exp_m1(), 1, "exp_m1(0.25)");
+                assert_tight_point(p(1.5).exp_m1(), 1, "exp_m1(1.5)");
+                assert_tight_point(p(-100.0).exp_m1(), 1, "exp_m1(-100)");
+                assert!(p(-100.0).exp_m1().lower().unwrap() == -1.0);
+                assert!(p(0.25).exp_m1().contains((0.25 as $f).exp_m1()));
+                assert!(p(-0.25).exp_m1().contains((-0.25 as $f).exp_m1()));
+
+                // ln_1p: exact at 0, tight near 0, rejects <= -1.
+                assert_eq!(p(0.0).ln_1p().unwrap(), p(0.0));
+                assert_tight_point(p(min_sub).ln_1p().unwrap(), 1, "ln_1p(min_sub)");
+                assert_tight_point(p(-min_sub).ln_1p().unwrap(), 1, "ln_1p(-min_sub)");
+                assert_tight_point(p(1e-6 as $f).ln_1p().unwrap(), 1, "ln_1p(1e-6)");
+                assert_tight_point(p(-0.5).ln_1p().unwrap(), 1, "ln_1p(-0.5)");
+                assert_tight_point(p(2.5).ln_1p().unwrap(), 1, "ln_1p(2.5)");
+                assert!(p(0.25).ln_1p().unwrap().contains((0.25 as $f).ln_1p()));
+                assert_eq!(iv(-1.0, 0.5).ln_1p(), Err(EnclosureError::OutsideDomain));
+                assert_eq!(iv(-2.0, -1.5).ln_1p(), Err(EnclosureError::OutsideDomain));
+
+                // cbrt: exact on perfect cubes (positive and negative) and tight elsewhere.
+                assert_eq!(p(0.0).cbrt(), p(0.0));
+                assert_eq!(p(8.0).cbrt(), p(2.0));
+                assert_eq!(p(-27.0).cbrt(), p(-3.0));
+                assert_eq!(p(0.125).cbrt(), p(0.5));
+                assert_tight_point(p(2.0).cbrt(), 1, "cbrt(2)");
+                assert_tight_point(p(-10.0).cbrt(), 1, "cbrt(-10)");
+                assert_tight_point(p(min_sub).cbrt(), 1, "cbrt(min_sub)");
+                assert_tight_point(p(<$f>::MAX).cbrt(), 1, "cbrt(MAX)");
+                assert!(p(2.0).cbrt().contains((2.0 as $f).cbrt()));
+
+                // asinh: odd, tight near 0 and at MAX.
+                assert_eq!(p(0.0).asinh(), p(0.0));
+                assert_tight_point(p(min_sub).asinh(), 1, "asinh(min_sub)");
+                assert_tight_point(p(1.0).asinh(), 1, "asinh(1)");
+                assert_tight_point(p(-3.5).asinh(), 1, "asinh(-3.5)");
+                assert_tight_point(p(<$f>::MAX).asinh(), 1, "asinh(MAX)");
+                assert!(p(1.5).asinh().contains((1.5 as $f).asinh()));
+                assert!(p(-1.5).asinh().contains((-1.5 as $f).asinh()));
+
+                // acosh: exact at 1, tight on [1, MAX], rejects < 1.
+                assert_eq!(p(1.0).acosh().unwrap(), p(0.0));
+                assert_tight_point(p(2.0).acosh().unwrap(), 1, "acosh(2)");
+                assert_tight_point(p(100.0).acosh().unwrap(), 1, "acosh(100)");
+                assert_tight_point(p(<$f>::MAX).acosh().unwrap(), 1, "acosh(MAX)");
+                assert!(p(2.0).acosh().unwrap().contains((2.0 as $f).acosh()));
+                assert_eq!(iv(0.5, 2.0).acosh(), Err(EnclosureError::OutsideDomain));
+
+                // atanh: odd, exact at 0, tight on (-1, 1), rejects poles at ±1.
+                assert_eq!(p(0.0).atanh().unwrap(), p(0.0));
+                assert_tight_point(p(min_sub).atanh().unwrap(), 1, "atanh(min_sub)");
+                assert_tight_point(p(0.5).atanh().unwrap(), 1, "atanh(0.5)");
+                assert_tight_point(p(-0.75).atanh().unwrap(), 1, "atanh(-0.75)");
+                assert!(p(0.5).atanh().unwrap().contains((0.5 as $f).atanh()));
+                assert_eq!(iv(-1.0, 0.5).atanh(), Err(EnclosureError::OutsideDomain));
+                assert_eq!(iv(-0.5, 1.0).atanh(), Err(EnclosureError::OutsideDomain));
+
+                // Inverse-function round-trips enclose the original point.
+                let x = p(0.625);
+                assert!(x.exp_m1().ln_1p().unwrap().contains(0.625));
+                assert!(x.sinh().asinh().contains(0.625));
+                assert!(p(2.0).cosh().acosh().unwrap().contains(2.0));
+                assert!(x.tanh().atanh().unwrap().contains(0.625));
+            }
         }
     };
 }

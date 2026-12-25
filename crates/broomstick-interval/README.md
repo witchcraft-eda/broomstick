@@ -1,11 +1,12 @@
 # broomstick-interval
 
 Outward-rounded interval arithmetic for `f32` and `f64`, with extended
-division (`div_split`), `powi`, `hypot`, bulk kernels, exact decimal parsing,
-and certified elementary enclosures (`sin`, `cos`, `tan`, `asin`, `acos`,
-`atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`, `exp2`, `ln`, `log2`, `log10`,
-`powf`) under `exact`. Core arithmetic supports `#![no_std]` (without `exact`)
-and optional `serde`.
+division (`div_split`), `bisect`, `contains_zero`, `powi`, `hypot`, bulk
+kernels, exact decimal parsing, and certified elementary enclosures (`sin`,
+`cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`,
+`asinh`, `acosh`, `atanh`, `exp`, `exp_m1`, `exp2`, `ln`, `ln_1p`, `log2`,
+`log10`, `cbrt`, `powf`) under `exact`. Supports `#![no_std]` (`exact`
+requires only `alloc`) and optional `serde`.
 
 ```rust
 # #[cfg(feature = "exact")]

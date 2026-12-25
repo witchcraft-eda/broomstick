@@ -197,11 +197,74 @@ fn complex_dot_conjugates_the_left_argument() {
 #[cfg(feature = "differentiation")]
 #[test]
 fn differentiate_a_curve() {
+    use broomstick::prelude::{Dual, HyperDual, Jet};
+
     let slope = broomstick::differentiation::central(|x| x * x, 3.0, 0.5).unwrap();
     let (v, d1, d2) = broomstick::differentiation::second_derivative(|x| x * x * x, 2.0_f64);
 
     assert_eq!(slope, 6.0);
     assert_eq!((v, d1, d2), (8.0, 12.0, 12.0));
+    assert_eq!(Dual::<f64>::variable(2.0).value(), 2.0);
+    assert_eq!(Jet::<f64, 1>::variable(2.0, 0).value(), 2.0);
+    assert_eq!(HyperDual::variable(2.0_f64).value(), 2.0);
+}
+
+#[cfg(all(feature = "core", feature = "serde"))]
+#[test]
+fn root_serde_feature_enables_core_serialization() {
+    use broomstick::prelude::{DoubleDouble, Scaled};
+
+    let dd = DoubleDouble::from(1.25) + DoubleDouble::from(1e-18);
+    let back: DoubleDouble = serde_json::from_str(&serde_json::to_string(&dd).unwrap()).unwrap();
+
+    assert_eq!(back, dd);
+
+    let s = Scaled::new(3.5_f64);
+    let s_back: Scaled<f64> = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+
+    assert_eq!(s_back.rounded(), 3.5);
+}
+
+#[cfg(all(feature = "sum", feature = "serde"))]
+#[test]
+fn root_serde_feature_enables_sum_serialization() {
+    use broomstick::sum::OnlineStats;
+
+    let stats: OnlineStats<f64> = [1.0, 2.0, 3.0, 4.0].into_iter().collect();
+    let back: OnlineStats<f64> =
+        serde_json::from_str(&serde_json::to_string(&stats).unwrap()).unwrap();
+
+    assert_eq!(back.count(), 4);
+    assert_eq!(back.mean(), stats.mean());
+}
+
+#[cfg(all(feature = "views", feature = "alloc", feature = "serde"))]
+#[test]
+fn root_serde_feature_enables_views_serialization() {
+    use broomstick::views::{MatrixLayout, MatrixStorage};
+
+    let layout = MatrixLayout::packed_row_major(2, 2).unwrap();
+    let storage = MatrixStorage::new(layout, vec![1.0_f64, 2.0, 3.0, 4.0]).unwrap();
+    let back: MatrixStorage<f64> =
+        serde_json::from_str(&serde_json::to_string(&storage).unwrap()).unwrap();
+
+    assert_eq!(back.view()[(1, 0)], 3.0);
+}
+
+#[cfg(all(feature = "interpolation", feature = "serde"))]
+#[test]
+fn root_serde_feature_enables_interpolation_serialization() {
+    use broomstick::interpolation::{Axis, Boundary, Curve, Interpolation};
+
+    let curve = Curve::new(
+        Axis::new(vec![0.0, 1.0, 2.0], Boundary::Clamp),
+        vec![0.0, 1.0, 4.0],
+        Interpolation::MonotoneCubic,
+    )
+    .unwrap();
+    let back: Curve = serde_json::from_str(&serde_json::to_string(&curve).unwrap()).unwrap();
+
+    assert_eq!(back.sample(1.5), curve.sample(1.5));
 }
 
 #[cfg(feature = "core")]

@@ -9,7 +9,7 @@ This is a preview and mostly vibe-coded so don't expect this to be the numerical
 broomstick = { git = "https://github.com/witchcraft-eda/broomstick.git" }
 ```
 
-Only `core` is enabled by default, add `features = ["full"]` for all modules or pick them up individually.
+Only `core` and `std` are enabled by default; add `features = ["full"]` for all modules or pick them up individually. Disable default features (`default-features = false`) for `#![no_std]` usage (adding `alloc` for allocating APIs like `interpolation`, `quadrature`, and `MatrixStorage`).
 
 | Feature         | What it provides |
 |:--------------- |:------------------------------------------------------------------------ |
@@ -24,7 +24,7 @@ Only `core` is enabled by default, add `features = ["full"]` for all modules or 
 | sum             | Compensated sums, dot products, norms, and mergeable online statistics (`no_std`) |
 | views           | Borrowed matrix/vector views and checked owned storage (`no_std`)        |
 
-Import common traits and types via `broomstick::prelude::*`. Enable `serde` separately to serialize complex numbers, `Dual`/`Jet`/`HyperDual` numbers, interpolation policies, and intervals.
+Import common traits and types via `broomstick::prelude::*`. Enable `serde` separately to serialize `DoubleDouble`, `Scaled`, `OnlineStats`/`OnlineCovariance`, complex numbers, `Dual`/`Jet`/`HyperDual`, interpolation tables/policies, intervals, and `MatrixStorage`.
 
 ## License ##
 

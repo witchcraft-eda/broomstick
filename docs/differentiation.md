@@ -2,9 +2,10 @@ Finite differences, forward-mode automatic differentiation, Jacobians, and Hessi
 
 Enable `differentiation`. Use `central`, `forward`, or `jacobian` when only
 black-box evaluations are available, `Dual` / `Jet` (`derivative`, `gradient`,
-`jacobian_forward`) for exact first derivatives, or `HyperDual`
+`jacobian_forward`) for exact first derivatives, `HyperDual`
 (`second_derivative`, `hessian_forward`) for exact second derivatives and
-symmetric Hessians.
+symmetric Hessians, or `gradient_into` / `jacobian_forward_into` /
+`hessian_forward_into` for runtime-sized inputs.
 
 ```rust
 use broomstick::differentiation::{HyperDual, Jet, central, derivative, gradient, hessian_forward};

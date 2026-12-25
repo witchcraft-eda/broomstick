@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -94,6 +95,9 @@ pub mod prelude {
 
     #[cfg(feature = "complex")]
     pub use crate::complex::{Complex, Complex32, Complex64};
+
+    #[cfg(feature = "differentiation")]
+    pub use crate::differentiation::{Dual, HyperDual, Jet};
 
     #[cfg(feature = "interval")]
     pub use crate::interval::Interval;

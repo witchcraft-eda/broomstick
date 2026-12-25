@@ -1,0 +1,334 @@
+//! Cross-crate differential verification tests exercising mathematical
+//! invariants at the seams between Broomstick modules.
+
+use broomstick::core::Elementary;
+use broomstick::differentiation::{
+    Dual, HyperDual, Jet, central, derivative, gradient, gradient_into, hessian_forward,
+    hessian_forward_into, jacobian, jacobian_forward, jacobian_forward_into, optimal_step_central,
+};
+use broomstick::interpolation::{
+    Axis, BicubicGrid, Boundary, Curve, Interpolation, SplineBoundary,
+};
+use broomstick::interval::Interval;
+use broomstick::quadrature::{AdaptiveOptions, gauss_kronrod, integrate_curve};
+use broomstick::roots::{newton, toms748};
+use broomstick::views::{MatrixView, MatrixViewMut};
+
+#[test]
+fn curve_analytic_slopes_agree_with_finite_differences_across_all_modes() {
+    let knots = [-2.0_f64, -0.75, 0.1, 1.25, 2.5, 4.0];
+    let values: Vec<f64> = knots
+        .iter()
+        .map(|&x| (0.7 * x).sin() + 0.15 * x * x)
+        .collect();
+
+    let modes = [
+        Interpolation::Linear,
+        Interpolation::MonotoneCubic,
+        Interpolation::CubicSpline(SplineBoundary::Natural),
+        Interpolation::CubicSpline(SplineBoundary::NotAKnot),
+        Interpolation::CubicSpline(SplineBoundary::Clamped(0.5, -0.25)),
+    ];
+
+    for kind in modes {
+        let curve = Curve::from_slices(&knots, &values, Boundary::Reject, kind).unwrap();
+
+        // Sample interior points well away from knots so linear/PCHIP derivatives are smooth.
+        for seg in knots.windows(2) {
+            for frac in [0.2, 0.5, 0.8] {
+                let x = seg[0] + frac * (seg[1] - seg[0]);
+                let (_, slope) = curve.sample_with_slope(x).unwrap();
+                let h = optimal_step_central(x, 1.0).min(0.05 * (seg[1] - seg[0]));
+                let fd = central(|t| curve.sample(t).unwrap(), x, h).unwrap();
+
+                assert!(
+                    (slope - fd).abs() <= 1e-7 * slope.abs().max(1.0),
+                    "kind={kind:?}, x={x}: slope={slope}, fd={fd}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bicubic_grid_gradients_agree_with_finite_difference_jacobian() {
+    let xs = [-1.5_f64, -0.4, 0.6, 1.7, 2.8];
+    let ys = [-2.0_f64, -0.5, 0.75, 1.9, 3.1];
+    let mut vals = Vec::with_capacity(xs.len() * ys.len());
+
+    for &x in &xs {
+        for &y in &ys {
+            vals.push((0.6 * x).sin() * (0.5 * y).cos() + 0.2 * x * y);
+        }
+    }
+
+    let pchip = BicubicGrid::new(
+        [
+            Axis::new(xs.to_vec(), Boundary::Clamp),
+            Axis::new(ys.to_vec(), Boundary::Clamp),
+        ],
+        vals.clone(),
+    )
+    .unwrap();
+    let spline = BicubicGrid::with_spline(
+        [
+            Axis::new(xs.to_vec(), Boundary::Clamp),
+            Axis::new(ys.to_vec(), Boundary::Clamp),
+        ],
+        vals,
+        SplineBoundary::NotAKnot,
+    )
+    .unwrap();
+
+    for grid in [&pchip, &spline] {
+        for pt in [[-0.9, -1.1], [0.1, 0.2], [1.2, 1.4], [2.1, 2.4]] {
+            let (_, grad) = grid.sample_with_gradient(pt).unwrap();
+            let j_fd = jacobian(|p: [f64; 2]| [grid.sample(p).unwrap()], pt, [1e-6, 1e-6]).unwrap();
+
+            for axis in 0..2 {
+                assert!(
+                    (grad[axis] - j_fd[0][axis]).abs() <= 1e-7 * grad[axis].abs().max(1.0),
+                    "pt={pt:?}, axis={axis}: grad={}, fd={}",
+                    grad[axis],
+                    j_fd[0][axis]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn integrate_curve_matches_adaptive_gauss_kronrod_across_interpolation_modes() {
+    let knots = [-1.0_f64, -0.2, 0.5, 1.4, 2.7, 3.5];
+    let values = [0.5_f64, 1.8, -0.4, 2.1, 0.7, -1.2];
+    let opts = AdaptiveOptions::default()
+        .with_abs_tol(1e-12)
+        .with_rel_tol(1e-12);
+
+    let modes = [
+        Interpolation::Linear,
+        Interpolation::MonotoneCubic,
+        Interpolation::CubicSpline(SplineBoundary::Natural),
+        Interpolation::CubicSpline(SplineBoundary::NotAKnot),
+        Interpolation::CubicSpline(SplineBoundary::Clamped(-1.0, 2.0)),
+    ];
+
+    for kind in modes {
+        let curve = Curve::from_slices(&knots, &values, Boundary::Reject, kind).unwrap();
+        let exact = integrate_curve(&curve).unwrap();
+
+        // Integrate piecewise per knot segment with GK15 so derivative kinks at knots
+        // do not limit convergence of Gauss-Kronrod.
+        let mut numeric = 0.0;
+
+        for seg in knots.windows(2) {
+            let rep = opts
+                .gauss_kronrod(seg[0], seg[1], |x| curve.sample(x).unwrap())
+                .unwrap();
+
+            assert!(rep.converged, "kind={kind:?}, seg={seg:?}");
+            numeric += rep.value;
+        }
+
+        assert!(
+            (exact - numeric).abs() <= 1e-11 * exact.abs().max(1.0),
+            "kind={kind:?}: integrate_curve={exact}, gk15={numeric}"
+        );
+    }
+
+    // Periodic C^2 spline integrated over one full period.
+    let p_knots: Vec<f64> = (0..=8)
+        .map(|i| core::f64::consts::TAU * f64::from(i) / 8.0)
+        .collect();
+    let mut p_vals: Vec<f64> = p_knots
+        .iter()
+        .map(|&x| (2.0 * x).cos() + 0.5 * x.sin() + 1.0)
+        .collect();
+    *p_vals.last_mut().unwrap() = p_vals[0];
+
+    let periodic = Curve::new(
+        Axis::new(p_knots.clone(), Boundary::Periodic),
+        p_vals,
+        Interpolation::CubicSpline(SplineBoundary::Natural),
+    )
+    .unwrap();
+
+    let exact_p = integrate_curve(&periodic).unwrap();
+    let gk_p = gauss_kronrod(0.0, core::f64::consts::TAU, |x| periodic.sample(x).unwrap()).unwrap();
+
+    assert!(gk_p.converged);
+    assert!((exact_p - gk_p.value).abs() <= 1e-9);
+}
+
+#[test]
+fn curve_crossings_agree_with_toms748_and_miss_no_sign_changes() {
+    let knots: Vec<f64> = (0..=12).map(|i| f64::from(i) * 0.6).collect();
+    let values: Vec<f64> = knots
+        .iter()
+        .map(|&x| (1.4 * x).sin() + 0.25 * (0.5 * x).cos())
+        .collect();
+
+    for kind in [
+        Interpolation::Linear,
+        Interpolation::MonotoneCubic,
+        Interpolation::CubicSpline(SplineBoundary::NotAKnot),
+    ] {
+        let curve = Curve::from_slices(&knots, &values, Boundary::Reject, kind).unwrap();
+
+        for target in [-0.7, -0.1, 0.0, 0.35, 0.8] {
+            let crossings = curve.crossings(target);
+
+            // Strictly increasing and tiny residuals.
+            for w in crossings.windows(2) {
+                assert!(
+                    w[0] < w[1],
+                    "duplicate or unsorted crossings: {crossings:?}"
+                );
+            }
+
+            for &r in &crossings {
+                let err = (curve.sample(r).unwrap() - target).abs();
+
+                assert!(
+                    err <= 1e-11,
+                    "kind={kind:?}, target={target}, root={r}: residual={err:e}"
+                );
+            }
+
+            // Dense sign-change scan: every sign change must match a reported crossing
+            // and agree with TOMS 748 to near machine precision.
+            let (lo, hi) = curve.domain();
+            let steps = 400usize;
+
+            for i in 0..steps {
+                let x0 = lo + (hi - lo) * (i as f64 / steps as f64);
+                let x1 = lo + (hi - lo) * ((i + 1) as f64 / steps as f64);
+                let f0 = curve.sample(x0).unwrap() - target;
+                let f1 = curve.sample(x1).unwrap() - target;
+
+                if (f0 < 0.0 && f1 > 0.0) || (f0 > 0.0 && f1 < 0.0) {
+                    let root = toms748(x0, x1, |x| curve.sample(x).unwrap() - target)
+                        .unwrap()
+                        .root;
+                    let closest = crossings
+                        .iter()
+                        .map(|&c| (c - root).abs())
+                        .fold(f64::INFINITY, f64::min);
+
+                    assert!(
+                        closest <= 1e-10,
+                        "kind={kind:?}, target={target}: TOMS 748 root {root} missed by crossings {crossings:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ad_powered_safeguarded_newton_matches_toms748() {
+    fn f1<T: Elementary + From<f64> + Copy>(x: T) -> T {
+        x.exp() - T::from(3.0) * x - T::from(1.0)
+    }
+
+    fn f2<T: Elementary + From<f64> + Copy>(x: T) -> T {
+        x.cos() - x * x + T::from(0.5)
+    }
+
+    fn f3<T: Elementary + From<f64> + Copy>(x: T) -> T {
+        (x * x + T::from(1.0)).ln() - T::from(0.8) * x.sin() - T::from(0.6)
+    }
+
+    let r1_n = newton(0.5_f64, 3.0, 1.5, |x| derivative(f1::<Dual<f64>>, x)).unwrap();
+    let r1_t = toms748(0.5_f64, 3.0, f1::<f64>).unwrap();
+    assert!((r1_n.root - r1_t.root).abs() <= 4.0 * f64::EPSILON);
+
+    let r2_n = newton(0.0_f64, 2.0, 1.0, |x| derivative(f2::<Dual<f64>>, x)).unwrap();
+    let r2_t = toms748(0.0_f64, 2.0, f2::<f64>).unwrap();
+    assert!((r2_n.root - r2_t.root).abs() <= 4.0 * f64::EPSILON);
+
+    let r3_n = newton(0.0_f64, 3.0, 1.2, |x| derivative(f3::<Dual<f64>>, x)).unwrap();
+    let r3_t = toms748(0.0_f64, 3.0, f3::<f64>).unwrap();
+    assert!((r3_n.root - r3_t.root).abs() <= 4.0 * f64::EPSILON);
+
+    // Certified interval enclosure around the root bracket must contain 0.
+    let root_iv = Interval::from_bounds(r1_n.bracket.0, r1_n.bracket.1).unwrap();
+    let three = Interval::point(3.0).unwrap();
+    let residual_iv = root_iv.exp() - three * root_iv - Interval::ONE;
+
+    assert!(residual_iv.contains(0.0));
+}
+
+#[test]
+fn dynamic_and_static_forward_ad_agree_with_finite_differences() {
+    fn objective<T: Elementary + From<f64> + Copy>(v: &[T]) -> T {
+        let [a, b, c] = [v[0], v[1], v[2]];
+        (a * b).sin() + (b * b + c * c + T::from(1.0)).ln() * a.exp()
+    }
+
+    let p = [0.6_f64, -0.8, 1.1];
+
+    let (v_static, g_static) = gradient(|x: [Jet<f64, 3>; 3]| objective(&x), p);
+    let (v_hess, g_hess, h_static) = hessian_forward(|x: [HyperDual<f64>; 3]| objective(&x), p);
+
+    let mut g_dyn = [0.0_f64; 3];
+    let v_dyn = gradient_into(objective::<Dual<f64>>, &p, &mut g_dyn).unwrap();
+
+    let mut g_hdyn = [0.0_f64; 3];
+    let mut h_buf = [0.0_f64; 9];
+    let v_hdyn = hessian_forward_into(
+        objective::<HyperDual<f64>>,
+        &p,
+        &mut g_hdyn,
+        MatrixViewMut::from_row_major(&mut h_buf, 3, 3).unwrap(),
+    )
+    .unwrap();
+
+    let h_view = MatrixView::from_row_major(&h_buf, 3, 3).unwrap();
+
+    assert!((v_static - v_dyn).abs() <= 1e-14);
+    assert!((v_static - v_hess).abs() <= 1e-14);
+    assert!((v_static - v_hdyn).abs() <= 1e-14);
+
+    for i in 0..3 {
+        assert!((g_static[i] - g_dyn[i]).abs() <= 1e-14);
+        assert!((g_static[i] - g_hess[i]).abs() <= 1e-14);
+        assert!((g_static[i] - g_hdyn[i]).abs() <= 1e-14);
+
+        for j in 0..3 {
+            assert!((h_static[i][j] - h_view[(i, j)]).abs() <= 1e-13);
+        }
+    }
+
+    // Vector map R^3 -> R^2: jacobian_forward vs jacobian_forward_into vs finite differences.
+    let (_, j_static) = jacobian_forward(
+        |[a, b, c]: [Jet<f64, 3>; 3]| [a * b.exp() + c, (a * a + c * c).sqrt() - b.cos()],
+        p,
+    );
+
+    let mut j_buf = [0.0_f64; 6];
+    jacobian_forward_into(
+        |x, out| {
+            out[0] = x[0] * x[1].exp() + x[2];
+            out[1] = (x[0] * x[0] + x[2] * x[2]).sqrt() - x[1].cos();
+        },
+        &p,
+        MatrixViewMut::from_col_major(&mut j_buf, 2, 3).unwrap(),
+    )
+    .unwrap();
+
+    let j_view = MatrixView::from_col_major(&j_buf, 2, 3).unwrap();
+    let j_fd = jacobian(
+        |[a, b, c]: [f64; 3]| [a * b.exp() + c, (a * a + c * c).sqrt() - b.cos()],
+        p,
+        [1e-6; 3],
+    )
+    .unwrap();
+
+    for i in 0..2 {
+        for j in 0..3 {
+            assert!((j_static[i][j] - j_view[(i, j)]).abs() <= 1e-14);
+            assert!((j_static[i][j] - j_fd[i][j]).abs() <= 1e-8 * j_static[i][j].abs().max(1.0));
+        }
+    }
+}

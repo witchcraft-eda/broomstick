@@ -50,12 +50,32 @@ workspace = true
 all-features = true
 
 [features]
-default = ["core"]
+default = ["std", "core"]
+std = [
+    "alloc",
+    "broomstick-core?/std",
+    "broomstick-complex?/std",
+    "broomstick-differentiation?/std",
+    "broomstick-interpolation?/std",
+    "broomstick-interval?/std",
+    "broomstick-interval?/exact",
+    "broomstick-quadrature?/std",
+    "broomstick-roots?/std",
+    "broomstick-simd?/std",
+    "broomstick-sum?/std",
+    "broomstick-views?/std",
+]
+alloc = [
+    "broomstick-core?/alloc",
+    "broomstick-differentiation?/alloc",
+    "broomstick-roots?/alloc",
+    "broomstick-views?/alloc",
+]
 core = ["dep:broomstick-core"]
 sum = ["dep:broomstick-sum", "core"]
 complex = ["dep:broomstick-complex", "sum", "broomstick-interpolation?/complex"]
 views = ["dep:broomstick-views"]
-interpolation = ["dep:broomstick-interpolation"]
+interpolation = ["dep:broomstick-interpolation", "alloc"]
 interval = ["dep:broomstick-interval", "views"]
 quadrature = ["dep:broomstick-quadrature", "interpolation", "sum"]
 roots = ["dep:broomstick-roots", "core"]
@@ -63,23 +83,26 @@ simd = ["dep:broomstick-simd", "sum"]
 differentiation = ["dep:broomstick-differentiation", "core", "views"]
 full = ["core", "differentiation", "sum", "complex", "views", "interpolation", "interval", "quadrature", "roots", "simd"]
 serde = [
+    "broomstick-core?/serde",
     "broomstick-complex?/serde",
     "broomstick-differentiation?/serde",
     "broomstick-interpolation?/serde",
     "broomstick-interval?/serde",
+    "broomstick-sum?/serde",
+    "broomstick-views?/serde",
 ]
 
 [dependencies]
-broomstick-differentiation = { workspace = true, optional = true }
-broomstick-core = { workspace = true, optional = true }
-broomstick-sum = { workspace = true, optional = true }
-broomstick-complex = { workspace = true, optional = true }
-broomstick-views = { workspace = true, optional = true }
-broomstick-interpolation = { workspace = true, optional = true }
-broomstick-interval = { workspace = true, optional = true }
-broomstick-quadrature = { workspace = true, optional = true }
-broomstick-roots = { workspace = true, optional = true }
-broomstick-simd = { workspace = true, optional = true }
+broomstick-differentiation = { workspace = true, default-features = false, optional = true }
+broomstick-core = { workspace = true, default-features = false, optional = true }
+broomstick-sum = { workspace = true, default-features = false, optional = true }
+broomstick-complex = { workspace = true, default-features = false, optional = true }
+broomstick-views = { workspace = true, default-features = false, optional = true }
+broomstick-interpolation = { workspace = true, default-features = false, optional = true }
+broomstick-interval = { workspace = true, default-features = false, optional = true }
+broomstick-quadrature = { workspace = true, default-features = false, optional = true }
+broomstick-roots = { workspace = true, default-features = false, optional = true }
+broomstick-simd = { workspace = true, default-features = false, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
@@ -87,7 +110,11 @@ serde_json = { workspace = true }
 [[bench]]
 name = "numerics"
 harness = false
-required-features = ["full"]
+required-features = ["full", "std"]
+
+[[test]]
+name = "differential"
+required-features = ["full", "std"]
 
 [[example]]
 name = "engine_torque"
@@ -103,7 +130,7 @@ required-features = ["quadrature"]
 
 [[example]]
 name = "tolerances"
-required-features = ["interval"]
+required-features = ["interval", "std"]
 
 [[example]]
 name = "frequency_response"

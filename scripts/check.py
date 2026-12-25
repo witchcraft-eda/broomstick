@@ -73,7 +73,7 @@ def check_consumer(project, features, examples, rustdoc):
     guides = []
 
     for feature in features:
-        manifest.append(f'{feature} = ["broomstick/{feature}"]')
+        manifest.append(f'{feature} = ["broomstick/std", "broomstick/{feature}"]')
         filename = f"{feature}.md"
         snippets = rendered_examples(rustdoc / feature)
         (project / "src" / filename).write_text(snippets, encoding="utf-8")
@@ -87,7 +87,8 @@ def check_consumer(project, features, examples, rustdoc):
 
     for target in examples:
         name = target["name"]
-        required = ",".join(target["required-features"])
+        required_list = [f for f in target["required-features"] if f != "std"]
+        required = ",".join(required_list)
         shutil.copyfile(target["src_path"], project / "examples" / f"{name}.rs")
         cargo("run", "--example", name, "--features", required, cwd=project)
 
@@ -117,8 +118,17 @@ def main():
     no_std_lib_checks = [
         ("broomstick-roots", []),
         ("broomstick-views", []),
+        ("broomstick-views", ["--features", "serde"]),
         ("broomstick-differentiation", []),
         ("broomstick-differentiation", ["--features", "serde"]),
+        (
+            "broomstick",
+            [
+                "--features",
+                "core,sum,complex,roots,simd,views,differentiation,interval,serde",
+            ],
+        ),
+        ("broomstick", ["--features", "alloc,full,serde"]),
     ]
     for crate, extra in no_std_lib_checks:
         cargo(
@@ -128,13 +138,14 @@ def main():
 
     no_std_full_checks = [
         ("broomstick-core", []),
-        ("broomstick-core", ["--features", "alloc"]),
+        ("broomstick-core", ["--features", "alloc,serde"]),
         ("broomstick-sum", []),
+        ("broomstick-sum", ["--features", "serde"]),
         ("broomstick-simd", []),
         ("broomstick-complex", []),
         ("broomstick-complex", ["--features", "serde"]),
         ("broomstick-roots", ["--features", "alloc"]),
-        ("broomstick-views", ["--features", "alloc"]),
+        ("broomstick-views", ["--features", "alloc,serde"]),
         ("broomstick-differentiation", ["--features", "alloc,serde"]),
         ("broomstick-interval", []),
         ("broomstick-interval", ["--features", "serde"]),
@@ -153,11 +164,15 @@ def main():
         "",
         *features,
         "serde",
+        "core,serde",
+        "sum,serde",
         "complex,serde",
         "differentiation,serde",
         "interpolation,serde",
         "interval,serde",
+        "views,alloc,serde",
         "full",
+        "std,full,serde",
     ]:
         flags = ["-p", "broomstick", "--no-default-features"]
         if feature:

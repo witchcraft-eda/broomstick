@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use broomstick::core::poly;
 use broomstick::differentiation::{Dual, HyperDual, Jet, gradient, hessian_forward};
 use broomstick::interpolation::{Axis, BicubicGrid, Boundary, Cursor, Curve, Interpolation};
-use broomstick::quadrature::{AdaptiveOptions, gauss_kronrod, tanh_sinh};
+use broomstick::quadrature::AdaptiveOptions;
 use broomstick::sum::{Neumaier, OnlineStats, SumAlgorithm};
 use broomstick::{Complex64, Interval, interval, roots, simd};
 
@@ -220,13 +220,7 @@ fn searches() {
         roots::newton(black_box(1.), 2., 1.5, |x| (f(x), 2. * x)).unwrap()
     });
     measure("roots/minimize_brent", 1, || {
-        roots::minimize_brent(
-            black_box(-2.0_f64),
-            5.0,
-            roots::MinimizeOptions::default(),
-            |x| (x - 1.3).powi(2),
-        )
-        .unwrap()
+        roots::minimize_brent(black_box(-2.0_f64), 5.0, |x| (x - 1.3).powi(2)).unwrap()
     });
 }
 
@@ -236,10 +230,12 @@ fn quadrature() {
         .with_rel_tol(1e-10);
 
     measure("quadrature/gk15", 1, || {
-        gauss_kronrod(black_box(0.0), 1.0, opts, |x| 1.0 / (1.0 + 25.0 * x * x)).unwrap()
+        opts.gauss_kronrod(black_box(0.0), 1.0, |x| 1.0 / (1.0 + 25.0 * x * x))
+            .unwrap()
     });
     measure("quadrature/tanh_sinh", 1, || {
-        tanh_sinh(black_box(0.0), 1.0, opts, |x| 1.0 / x.sqrt()).unwrap()
+        opts.tanh_sinh(black_box(0.0), 1.0, |x| 1.0 / x.sqrt())
+            .unwrap()
     });
 }
 

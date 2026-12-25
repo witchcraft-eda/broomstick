@@ -15,6 +15,7 @@ pub mod checked;
 pub mod compensated;
 mod field;
 mod identity;
+pub mod poly;
 pub mod product;
 pub mod scaled;
 

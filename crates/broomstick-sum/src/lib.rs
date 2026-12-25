@@ -24,6 +24,7 @@ mod algorithm;
 mod dot;
 mod iterator;
 mod normalize;
+mod online;
 mod product;
 mod reduction;
 mod scaled;
@@ -35,6 +36,7 @@ pub use algorithm::{BlockedNeumaier, Kahan, Naive, Neumaier, SumAlgorithm, WideN
 pub use dot::{DotWithNorms, ScaledDot, adaptive_dot, scaled_dot_with_norms};
 pub use iterator::SumExt;
 pub use normalize::{NormalizeError, normalization_factors, normalize};
+pub use online::{OnlineCovariance, OnlineStats};
 pub use product::{ProductAccumulator, ProductElement};
 pub use reduction::{Accuracy, dot, hermitian_sum, norm, norm2, sum};
 pub use scaled::{ScaledSum, scaled_mean, sum_products};

@@ -113,6 +113,7 @@ def main():
     cargo("test", "--workspace")
     cargo("test", "--workspace", "--all-features")
     cargo("test", "--workspace", "--release", "--all-features")
+    cargo("test", "--test", "ulp_audit", "--no-default-features", "--features", "core")
 
     # Verify no_std, alloc, and minimal feature builds on component crates.
     no_std_lib_checks = [

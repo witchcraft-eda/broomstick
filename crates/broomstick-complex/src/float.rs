@@ -147,6 +147,17 @@ impl<T: Float> Complex<T> {
             return Self::new(radius, self.im);
         }
 
+        if self.re.is_infinite() && !self.im.is_finite() {
+            // C99 Annex G.6.3.1:
+            // cexp(-inf + i*(±inf|NaN)) = ±0 ± i*0
+            // cexp(+inf + i*(±inf|NaN)) = ±inf + i*NaN
+            return if self.re.is_sign_negative() {
+                Self::new(T::ZERO, T::ZERO)
+            } else {
+                Self::new(T::INFINITY, T::NAN)
+            };
+        }
+
         if radius.is_infinite() && self.im.is_finite() {
             // An overflowing magnitude can still have two finite components.
             let (s, c) = self.im.sin_cos();

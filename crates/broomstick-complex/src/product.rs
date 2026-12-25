@@ -210,6 +210,10 @@ where
             && (c != 0.0 || d != 0.0)
         {
             divide_infinite(a, b, c, d)
+        } else if c == 0.0 && d == 0.0 && (a != 0.0 || b != 0.0) && (!a.is_nan() || !b.is_nan()) {
+            // C99 Annex G.5.1: nonzero finite or infinite divided by (±0, ±0) is a complex infinity.
+            let scale = f64::INFINITY.copysign(c);
+            [scale * a, scale * b]
         } else {
             let denominator = c * c + d * d;
             [(a * c + b * d) / denominator, (b * c - a * d) / denominator]

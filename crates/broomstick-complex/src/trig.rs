@@ -68,6 +68,10 @@ impl<T: Float> Complex<T> {
         let (x, y) = (self.re, self.im);
 
         if y.is_zero() {
+            if !x.is_finite() {
+                return Self::new(T::NAN, T::NAN);
+            }
+
             return Self::new(x.tan(), y);
         }
         if x.is_zero() || (y.is_infinite() && !x.is_finite()) {

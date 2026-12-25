@@ -122,6 +122,22 @@ required-features = ["full", "std"]
 name = "differential"
 required-features = ["full", "std"]
 
+[[test]]
+name = "ulp_audit"
+required-features = ["core"]
+
+[[test]]
+name = "c99_annex_g"
+required-features = ["complex", "std"]
+
+[[test]]
+name = "interval_ieee1788"
+required-features = ["interval", "std"]
+
+[[test]]
+name = "quadpack_toms748"
+required-features = ["full", "std"]
+
 [[example]]
 name = "engine_torque"
 required-features = ["interpolation"]

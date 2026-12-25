@@ -69,6 +69,10 @@ impl<T: Float> Complex<T> {
             return Self::ZERO;
         }
 
+        if self.is_zero() && !exponent.im.is_finite() {
+            return Self::new(T::NAN, T::NAN);
+        }
+
         if !self.is_finite() || !exponent.is_finite() || self.is_zero() {
             return (exponent.map(T::to_f64) * self.map(T::to_f64).ln())
                 .exp()

@@ -420,6 +420,10 @@ impl DoubleDouble {
             return self;
         }
 
+        if self.hi.abs() < 1.0e-20 {
+            return self - (self * self).halved();
+        }
+
         if self.hi.abs() < 0.0625 {
             let u = self / (Self::from(2.0) + self);
             let u2 = u * u;
@@ -446,6 +450,12 @@ impl DoubleDouble {
         }
 
         if self.is_zero() {
+            return (self, Self::ONE);
+        }
+
+        // Below 1e-18, x^2/2 < 5e-37 << 2^-106; avoiding `.shifted(-5)`
+        // also prevents subnormal inputs from losing bits before angle doubling.
+        if self.hi.abs() < 1.0e-18 {
             return (self, Self::ONE);
         }
 
@@ -646,6 +656,10 @@ impl DoubleDouble {
 
 /// Evaluate `exp(r) - 1` for `|r| <= 0.35` via 5 halvings and degree-13 Taylor series.
 fn exp_m1_reduced(r: DoubleDouble) -> DoubleDouble {
+    if r.hi.abs() < 1.0e-20 {
+        return r + (r * r).halved();
+    }
+
     let u = r.shifted(-5);
     let mut sum = DoubleDouble::ONE;
     let mut k = 13_usize;
@@ -1563,6 +1577,21 @@ mod tests {
         assert!((p * p_inv - D::ONE).abs() <= D::from(5e-31));
         assert_eq!(D::from(f64::NAN).powi(0), D::ONE);
         assert_eq!(D::from(2.0).powi(-1025), D::from(scale_pow2(1.0, -1025)));
+    }
+
+    #[test]
+    fn subnormal_sin_exp_m1_and_ln_1p_preserve_low_bits() {
+        for bits in [1_u64, 7, 17, 0x0000_0000_0001_2345] {
+            for sign in [0_u64, 1_u64 << 63] {
+                let x = f64::from_bits(bits | sign);
+                let dd = D::from(x);
+
+                assert_eq!(dd.sin().rounded().to_bits(), x.to_bits());
+                assert_eq!(dd.cos().rounded().to_bits(), 1.0_f64.to_bits());
+                assert_eq!(dd.exp_m1().rounded().to_bits(), x.to_bits());
+                assert_eq!(dd.ln_1p().rounded().to_bits(), x.to_bits());
+            }
+        }
     }
 
     #[test]

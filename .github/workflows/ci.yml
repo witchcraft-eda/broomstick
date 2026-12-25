@@ -16,6 +16,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace
       - run: cargo test --workspace --all-features
+      - run: cargo test --test ulp_audit --no-default-features --features core
       - run: cargo test --examples --all-features
 
   no-std-and-wasm:

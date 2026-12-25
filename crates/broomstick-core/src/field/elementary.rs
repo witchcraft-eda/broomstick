@@ -112,11 +112,23 @@ pub trait Elementary: Arithmetic {
 macro_rules! elementary_methods {
     ($ty:ty) => {
         forward_unary!($ty, sin, cos, tan, asin, acos, atan);
-        forward_unary!($ty, sinh, cosh, tanh, asinh, acosh, atanh);
+        forward_unary!($ty, sinh, cosh, tanh, asinh, acosh);
         forward_unary!($ty, recip);
         forward_unary!($ty, exp, exp2, exp_m1);
         forward_unary!($ty, ln, ln_1p, log2, log10);
         forward_unary!($ty, sqrt, cbrt);
+
+        #[inline]
+        fn atanh(self) -> Self {
+            // Rust `std` evaluates `0.5 * ((2x)/(1 - x)).ln_1p()` without folding sign,
+            // losing a half-ULP in `1 - x` at `x = -1.0.next_up()` (an error of 0.5*ln(2)).
+            // Exploiting odd symmetry guarantees full accuracy near both ±1 endpoints.
+            if self.is_nan() {
+                self
+            } else {
+                <$ty>::atanh(self.abs()).copysign(self)
+            }
+        }
 
         #[inline]
         fn sin_cos(self) -> (Self, Self) {

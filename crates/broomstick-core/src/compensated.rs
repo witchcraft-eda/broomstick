@@ -56,10 +56,27 @@ pub fn two_prod<F: Float>(a: F, b: F) -> (F, F) {
 /// particular, nonzero divided by signed zero produces a signed infinity,
 /// while indeterminate operations such as zero divided by zero produce NaN.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[must_use]
 pub struct DoubleDouble {
     hi: f64,
     lo: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for DoubleDouble {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "DoubleDouble")]
+        struct RawDoubleDouble {
+            hi: f64,
+            lo: f64,
+        }
+
+        let raw = RawDoubleDouble::deserialize(deserializer)?;
+
+        Ok(Self::new(raw.hi, raw.lo))
+    }
 }
 
 impl From<f64> for DoubleDouble {
@@ -962,5 +979,37 @@ mod tests {
         assert!(format!("{}", D::from(f64::MAX)).starts_with("1.7976931348623157"));
         assert!(format!("{}", D::from(f64::MAX)).ends_with("e308"));
         assert!(format!("{}", D::from(f64::from_bits(1))).ends_with("e-324"));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn double_double_serde_roundtrip_preserves_both_words() {
+        // Short exact decimals round-trip bit-for-bit through JSON.
+        for value in [
+            D::from(0.0),
+            D::from(-0.0),
+            D::new(1.5, 0.0),
+            D::new(-42.5, 0.125),
+        ] {
+            let json = serde_json::to_string(&value).unwrap();
+            let back: D = serde_json::from_str(&json).unwrap();
+
+            assert_eq!(back.rounded().to_bits(), value.rounded().to_bits());
+            assert_eq!(back.lo().to_bits(), value.lo().to_bits());
+        }
+
+        // General values round-trip within serde_json's decimal float parser precision.
+        for value in [
+            D::from(2.0).sqrt(),
+            D::new(1.0, f64::EPSILON / 4.0),
+            D::new(-1e200, 1e180),
+            D::from(f64::from_bits(1)),
+        ] {
+            let json = serde_json::to_string(&value).unwrap();
+            let back: D = serde_json::from_str(&json).unwrap();
+
+            assert!(back.rounded().to_bits().abs_diff(value.rounded().to_bits()) <= 2);
+            assert!(back.lo().to_bits().abs_diff(value.lo().to_bits()) <= 2);
+        }
     }
 }

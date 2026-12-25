@@ -2,7 +2,8 @@
 
 Scalar traits, checked arithmetic, extended-precision `DoubleDouble`,
 extended-range `Scaled`, safe product bounds, and polynomial evaluation/roots
-(`poly`). Supports `#![no_std]` with built-in IEEE-754 math fallbacks.
+(`poly`). Supports `#![no_std]` with built-in IEEE-754 math fallbacks, and
+optional `serde` serialization for `DoubleDouble` and `Scaled`.
 
 ```rust
 use broomstick_core::{Scaled, poly};

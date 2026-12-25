@@ -104,10 +104,31 @@ const fn common_exponent(p: f64, pe: i32, q: f64, qe: i32) -> i32 {
 
 /// A real number with a separate, saturating `i32` binary exponent.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[must_use]
 pub struct Scaled<F> {
     fraction: F,
     exponent: i32,
+}
+
+#[cfg(feature = "serde")]
+impl<'de, F: Float + serde::Deserialize<'de>> serde::Deserialize<'de> for Scaled<F> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "Scaled")]
+        struct RawScaled<F> {
+            fraction: F,
+            exponent: i32,
+        }
+
+        let raw = RawScaled::<F>::deserialize(deserializer)?;
+
+        if raw.fraction == F::ZERO || !raw.fraction.is_finite() {
+            Ok(Self::new(raw.fraction))
+        } else {
+            Ok(Self::normalized(raw.fraction, raw.exponent))
+        }
+    }
 }
 
 impl<F> Scaled<F> {
@@ -756,5 +777,55 @@ mod tests {
 
         check::<f32>();
         check::<f64>();
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn scaled_serde_roundtrip_and_normalization_invariant() {
+        // Dyadic fractions round-trip bit-for-bit even at extreme extended exponents.
+        for value in [
+            Scaled::new(0.0_f64),
+            Scaled::new(-0.0_f64),
+            Scaled::new(1.5_f64),
+            Scaled::new(-3.25_f64),
+            Scaled::new(1.75_f64).shifted(5000),
+            Scaled::new(f64::MIN_POSITIVE).shifted(-5000),
+        ] {
+            let json = serde_json::to_string(&value).unwrap();
+            let back: Scaled<f64> = serde_json::from_str(&json).unwrap();
+
+            assert_eq!(
+                back.into_parts().0.to_bits(),
+                value.into_parts().0.to_bits()
+            );
+            assert_eq!(back.into_parts().1, value.into_parts().1);
+        }
+
+        // Near-binade values (f64::MAX fraction is 2 - 2^-52) stay normalized and within 1 ULP.
+        let huge_64 = Scaled::new(f64::MAX).shifted(5000);
+        let huge_64_back: Scaled<f64> =
+            serde_json::from_str(&serde_json::to_string(&huge_64).unwrap()).unwrap();
+
+        assert!((1.0..2.0).contains(&huge_64_back.into_parts().0.abs()));
+        assert!((huge_64_back.ratio(huge_64) - 1.0).abs() <= f64::EPSILON);
+
+        let big_f32 = Scaled::new(1.75_f32).shifted(1000);
+        let json32 = serde_json::to_string(&big_f32).unwrap();
+        let back32: Scaled<f32> = serde_json::from_str(&json32).unwrap();
+
+        assert_eq!(back32.into_parts(), big_f32.into_parts());
+
+        // Unnormalized wire inputs are re-normalized so ordering and equality hold.
+        let unnorm: Scaled<f64> =
+            serde_json::from_str(r#"{"fraction":4.0,"exponent":10}"#).unwrap();
+
+        assert_eq!(unnorm.into_parts(), (1.0, 12));
+        assert_eq!(unnorm, Scaled::new(4096.0));
+
+        let unnorm_zero: Scaled<f64> =
+            serde_json::from_str(r#"{"fraction":-0.0,"exponent":99}"#).unwrap();
+
+        assert_eq!(unnorm_zero.into_parts().0.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(unnorm_zero.into_parts().1, 0);
     }
 }

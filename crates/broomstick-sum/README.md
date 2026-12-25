@@ -2,7 +2,8 @@
 
 Compensated sums, dot products, norms, scaled products, and mergeable
 extended-range streaming statistics (`OnlineStats`, `OnlineCovariance`).
-Supports `#![no_std]`.
+Supports `#![no_std]` and optional `serde` serialization for `OnlineStats`,
+`OnlineCovariance`, and `ScaledSum`.
 
 ```rust
 use broomstick_sum::{OnlineStats, sum};

@@ -92,14 +92,14 @@ macro_rules! forward_unary {
     };
 }
 
-// Forward to pure-Rust f64 helpers when `feature = "std"` is disabled.
+// Forward to pure-Rust helpers when `feature = "std"` is disabled.
 #[cfg(not(feature = "std"))]
 macro_rules! forward_no_std_unary {
-    ($ty:ty, $($method:ident => $func:ident),+ $(,)?) => {
+    ($($method:ident => $func:ident),+ $(,)?) => {
         $(
             #[inline]
             fn $method(self) -> Self {
-                crate::no_std_math::$func(self as f64) as $ty
+                crate::no_std_math::$func(self)
             }
         )+
     };

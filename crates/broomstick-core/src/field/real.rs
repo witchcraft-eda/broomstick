@@ -274,9 +274,42 @@ macro_rules! real_std_methods {
 
 #[cfg(not(feature = "std"))]
 macro_rules! real_std_methods {
-    ($ty:ident) => {
+    (f32) => {
         forward_no_std_unary!(
-            $ty,
+            floor => f32_floor,
+            ceil => f32_ceil,
+            trunc => f32_trunc,
+            round => f32_round,
+            round_ties_even => f32_round_ties_even,
+        );
+
+        #[inline]
+        fn fract(self) -> Self {
+            self - self.trunc()
+        }
+
+        #[inline]
+        fn div_euclid(self, rhs: Self) -> Self {
+            crate::no_std_math::f32_div_euclid(self, rhs)
+        }
+
+        #[inline]
+        fn rem_euclid(self, rhs: Self) -> Self {
+            crate::no_std_math::f32_rem_euclid(self, rhs)
+        }
+
+        #[inline]
+        fn atan2(self, x: Self) -> Self {
+            crate::no_std_math::f32_atan2(self, x)
+        }
+
+        #[inline]
+        fn hypot(self, other: Self) -> Self {
+            crate::no_std_math::f32_hypot(self, other)
+        }
+    };
+    (f64) => {
+        forward_no_std_unary!(
             floor => f64_floor,
             ceil => f64_ceil,
             trunc => f64_trunc,
@@ -291,22 +324,22 @@ macro_rules! real_std_methods {
 
         #[inline]
         fn div_euclid(self, rhs: Self) -> Self {
-            crate::no_std_math::f64_div_euclid(self as f64, rhs as f64) as $ty
+            crate::no_std_math::f64_div_euclid(self, rhs)
         }
 
         #[inline]
         fn rem_euclid(self, rhs: Self) -> Self {
-            crate::no_std_math::f64_rem_euclid(self as f64, rhs as f64) as $ty
+            crate::no_std_math::f64_rem_euclid(self, rhs)
         }
 
         #[inline]
         fn atan2(self, x: Self) -> Self {
-            crate::no_std_math::f64_atan2(self as f64, x as f64) as $ty
+            crate::no_std_math::f64_atan2(self, x)
         }
 
         #[inline]
         fn hypot(self, other: Self) -> Self {
-            crate::no_std_math::f64_hypot(self as f64, other as f64) as $ty
+            crate::no_std_math::f64_hypot(self, other)
         }
     };
 }

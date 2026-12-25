@@ -10,6 +10,11 @@ use broomstick_core::{
 /// correction retains small residuals through that cancellation. The result
 /// still depends on input order and is not guaranteed to be correctly rounded.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(bound(deserialize = "F: Float + serde::Deserialize<'de>"))
+)]
 pub struct ScaledSum<F> {
     sum: Scaled<F>,
     correction: Scaled<F>,

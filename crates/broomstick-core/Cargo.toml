@@ -17,6 +17,11 @@ all-features = true
 default = ["std"]
 alloc = []
 std = ["alloc", "thiserror/std"]
+serde = ["dep:serde"]
 
 [dependencies]
+serde = { workspace = true, default-features = false, features = ["derive"], optional = true }
 thiserror = { workspace = true, default-features = false }
+
+[dev-dependencies]
+serde_json = { workspace = true }

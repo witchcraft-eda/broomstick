@@ -22,7 +22,8 @@ pub mod checked;
 pub mod compensated;
 mod field;
 mod identity;
-#[cfg(not(feature = "std"))]
+#[cfg(any(not(feature = "std"), test))]
+#[cfg_attr(feature = "std", allow(dead_code))]
 pub(crate) mod no_std_math;
 pub mod poly;
 pub mod product;

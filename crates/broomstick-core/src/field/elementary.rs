@@ -137,9 +137,49 @@ macro_rules! elementary_methods {
 
 #[cfg(not(feature = "std"))]
 macro_rules! elementary_methods {
-    ($ty:ty) => {
+    (f32) => {
         forward_no_std_unary!(
-            $ty,
+            sin => f32_sin,
+            cos => f32_cos,
+            tan => f32_tan,
+            asin => f32_asin,
+            acos => f32_acos,
+            atan => f32_atan,
+            sinh => f32_sinh,
+            cosh => f32_cosh,
+            tanh => f32_tanh,
+            asinh => f32_asinh,
+            acosh => f32_acosh,
+            atanh => f32_atanh,
+            exp => f32_exp,
+            exp2 => f32_exp2,
+            exp_m1 => f32_exp_m1,
+            ln => f32_ln,
+            ln_1p => f32_ln_1p,
+            log2 => f32_log2,
+            log10 => f32_log10,
+            sqrt => f32_sqrt,
+            cbrt => f32_cbrt,
+        );
+        forward_unary!(f32, recip);
+
+        #[inline]
+        fn sin_cos(self) -> (Self, Self) {
+            crate::no_std_math::f32_sin_cos(self)
+        }
+
+        #[inline]
+        fn powf(self, exponent: Self::Real) -> Self {
+            crate::no_std_math::f32_powf(self, exponent)
+        }
+
+        #[inline]
+        fn log(self, base: Self::Real) -> Self {
+            crate::no_std_math::f32_log(self, base)
+        }
+    };
+    (f64) => {
+        forward_no_std_unary!(
             sin => f64_sin,
             cos => f64_cos,
             tan => f64_tan,
@@ -162,28 +202,27 @@ macro_rules! elementary_methods {
             sqrt => f64_sqrt,
             cbrt => f64_cbrt,
         );
-        forward_unary!($ty, recip);
+        forward_unary!(f64, recip);
 
         #[inline]
         fn sin_cos(self) -> (Self, Self) {
-            let (s, c) = crate::no_std_math::f64_sin_cos(self as f64);
-            (s as $ty, c as $ty)
+            crate::no_std_math::f64_sin_cos(self)
         }
 
         #[inline]
         fn powf(self, exponent: Self::Real) -> Self {
-            crate::no_std_math::f64_powf(self as f64, exponent as f64) as $ty
+            crate::no_std_math::f64_powf(self, exponent)
         }
 
         #[inline]
         fn log(self, base: Self::Real) -> Self {
-            crate::no_std_math::f64_log(self as f64, base as f64) as $ty
+            crate::no_std_math::f64_log(self, base)
         }
     };
 }
 
 macro_rules! real_elementary {
-    ($ty:ty) => {
+    ($ty:ident, $powi_fn:path) => {
         impl Elementary for $ty {
             elementary_methods!($ty);
 
@@ -193,7 +232,7 @@ macro_rules! real_elementary {
                     #[cfg(feature = "std")]
                     let value = self.powi(exponent);
                     #[cfg(not(feature = "std"))]
-                    let value = crate::no_std_math::f64_powi(f64::from(self), exponent) as $ty;
+                    let value = $powi_fn(self, exponent);
 
                     // Negative powers can overflow before reciprocation.
                     if exponent >= 0 || value != 0.0 {
@@ -209,5 +248,5 @@ macro_rules! real_elementary {
     };
 }
 
-real_elementary!(f32);
-real_elementary!(f64);
+real_elementary!(f32, crate::no_std_math::f32_powi);
+real_elementary!(f64, crate::no_std_math::f64_powi);

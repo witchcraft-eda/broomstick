@@ -545,6 +545,62 @@ pub(crate) fn f64_powf(x: f64, y: f64) -> f64 {
     f64_pow_positive(x, y)
 }
 
+/// Exact Payne-Hanek range reduction of `x` modulo `π/2` for large finite `|x| >= 2^20`.
+///
+/// Returns `(quadrant, r)` with `quadrant ∈ 0..4` and `r ∈ [-π/4, π/4]`.
+fn payne_hanek_reduce(x: f64) -> (i32, f64) {
+    // Word 0 is the integer part (0); word k (k >= 1) is floor(2^(64k) / (2π)) mod 2^64.
+    const INV_TAU: [u64; 20] = [
+        0x0000_0000_0000_0000,
+        0x28be_60db_9391_054a,
+        0x7f09_d5f4_7d4d_3770,
+        0x36d8_a566_4f10_e410,
+        0x7f94_58ea_f7ae_f158,
+        0x6dc9_1b8e_9093_74b8,
+        0x0192_4bba_8274_6487,
+        0x3f87_7ac7_2c4a_69cf,
+        0xba20_8d7d_4bae_d121,
+        0x3a67_1c09_ad17_df90,
+        0x4e64_758e_60d4_ce7d,
+        0x2721_17e2_ef7e_4a0e,
+        0xc7fe_25ff_f781_6603,
+        0xfbcb_c462_d682_9b47,
+        0xdb4d_9fb3_c9f2_c26d,
+        0xd3d1_8fd9_a797_fa8b,
+        0x5d49_eeb1_faf9_7c5e,
+        0xcf41_ce7d_e294_a4ba,
+        0x9afe_d7ec_47e3_5742,
+        0x1580_cc11_bf1e_daea,
+    ];
+
+    let bits = x.abs().to_bits();
+    let significand = u128::from((bits & ((1_u64 << 52) - 1)) | (1_u64 << 52));
+    let exponent = ((bits >> 52) as usize) - 1023;
+    let start = 64 + exponent - 52;
+    let words = &INV_TAU[start / 64..];
+    let shift = start % 64;
+
+    let word = |i: usize| {
+        let pair = (u128::from(words[i]) << 64) | u128::from(words[i + 1]);
+        (pair << shift) >> 64
+    };
+
+    let high = (word(0) << 64) | word(1);
+    let carry = (word(2) * significand) >> 64;
+    let turns = high.wrapping_mul(significand).wrapping_add(carry);
+    let turns = if x.is_sign_negative() {
+        turns.wrapping_neg()
+    } else {
+        turns
+    };
+
+    let quadrant = (turns.wrapping_add(1_u128 << 125) >> 126) as i32;
+    let remainder = (turns << 2) as i128;
+    let angle = (remainder as f64) * crate::scaled::scale_pow2(FRAC_PI_2, -128);
+
+    (quadrant, angle)
+}
+
 /// Simultaneous sine and cosine via quadrant reduction to `[-π/4, π/4]`.
 pub(crate) fn f64_sin_cos(x: f64) -> (f64, f64) {
     // Three-part Cody-Waite reduction modulo π/2 (33 + 33 + 53 = 119 bits).
@@ -560,9 +616,13 @@ pub(crate) fn f64_sin_cos(x: f64) -> (f64, f64) {
         return (x, 1.0);
     }
 
-    let q_f = f64_round(x * FRAC_2_PI);
-    let r = ((x - q_f * PIO2_HI) - q_f * PIO2_MID) - q_f * PIO2_LO;
-    let q = (f64_rem_euclid(q_f, 4.0) as i32) & 3;
+    let (q, r) = if x.abs() >= 1_048_576.0 {
+        payne_hanek_reduce(x)
+    } else {
+        let q_f = f64_round(x * FRAC_2_PI);
+        let r = ((x - q_f * PIO2_HI) - q_f * PIO2_MID) - q_f * PIO2_LO;
+        ((f64_rem_euclid(q_f, 4.0) as i32) & 3, r)
+    };
     let r2 = r * r;
 
     let s = r
@@ -953,6 +1013,33 @@ mod tests {
 
         assert_eq!(f64_sin_cos(-0.0).0.to_bits(), (-0.0_f64).to_bits());
         assert_eq!(f64_sin_cos(-0.0).1, 1.0);
+
+        // Large-argument Payne-Hanek trig reduction all the way to f64::MAX.
+        for x in [
+            1_048_576.0_f64,
+            -1_048_576.5,
+            1e7,
+            -1e10,
+            1e20,
+            -1e50,
+            1e100,
+            -1e300,
+            f64::MAX,
+            -f64::MAX,
+        ] {
+            let (s, c) = f64_sin_cos(x);
+
+            assert!(
+                ulp_distance(s, x.sin()) <= 2,
+                "sin({x:e}): got {s:e}, expected {:e}",
+                x.sin()
+            );
+            assert!(
+                ulp_distance(c, x.cos()) <= 2,
+                "cos({x:e}): got {c:e}, expected {:e}",
+                x.cos()
+            );
+        }
 
         for x in [-1.0_f64, -0.9, -0.5, -0.1, 0.0, 0.1, 0.5, 0.9, 1.0] {
             assert!(ulp_distance(f64_asin(x), x.asin()) <= 4, "asin({x})");

@@ -89,37 +89,114 @@ impl<T: ProductElement> ScaledDot<T> {
     }
 }
 
-fn tiny_component<R: Float>(v: R) -> bool {
-    (v != R::ZERO) & (v.abs() < R::MIN_POSITIVE.sqrt())
+#[inline]
+fn in_range<R: Float>(v: R, lower: R, upper: R) -> bool {
+    let magnitude = v.abs();
+    (v == R::ZERO) | ((magnitude >= lower) & (magnitude <= upper))
+}
+
+#[cold]
+fn inf_norm<T: ProductElement>(values: &[T]) -> T::Real {
+    let mut max = T::Real::ZERO;
+
+    for &x in values {
+        let m = x.abs();
+
+        if m.is_nan() {
+            return m;
+        }
+
+        max = max.max(m);
+    }
+
+    max
 }
 
 /// Return a direct dot when the products and sum fit, plus the two infinity
 /// norms used by the Hermitian checks. Avoid dividing either vector by its
 /// largest entry, which can erase a factor before it meets its counterpart.
 #[inline]
-fn direct_dot<T: ProductElement>(a: &[T], b: &[T]) -> (Option<T>, T::Real, T::Real) {
-    let mut sa = T::Real::ZERO;
-    let mut sb = T::Real::ZERO;
-    let mut tiny = false;
-    let mut sum = T::ZERO;
+fn direct_dot<T: ProductElement, const NORMS: bool>(
+    a: &[T],
+    b: &[T],
+) -> (Option<T>, T::Real, T::Real) {
+    let lower = T::Real::MIN_POSITIVE.sqrt();
+    // Reserve headroom for up to 2*n real products (accounting for complex FMA
+    // intermediates) plus squared-magnitude tracking without overflow.
+    let depth = (a.len().max(1) as f64) * 2.0;
+    let upper = (T::Real::MAX / T::Real::from_f64(depth)).sqrt() * T::Real::from_f64(0.5);
 
-    for (&x, &y) in a.iter().zip(b) {
-        sa = sa.max(x.abs());
-        sb = sb.max(y.abs());
-        tiny |= tiny_component(x.real())
-            | tiny_component(x.imag())
-            | tiny_component(y.real())
-            | tiny_component(y.imag());
-        sum = Arithmetic::mul_add(x.conj(), y, sum);
-    }
-
-    if tiny || sa > T::Real::MAX.sqrt() || sb > T::Real::MAX.sqrt() {
+    if lower > upper {
+        let (sa, sb) = if NORMS {
+            (inf_norm(a), inf_norm(b))
+        } else {
+            (T::Real::ZERO, T::Real::ZERO)
+        };
         return (None, sa, sb);
     }
 
-    // Retry an overflowing partial sum. Near-zero results are routine in
-    // Arnoldi reorthogonalization, even for perfectly well-scaled data.
-    (sum.abs().is_finite().then_some(sum), sa, sb)
+    let mut ca = T::Real::ZERO;
+    let mut cb = T::Real::ZERO;
+    let mut sq_a = T::Real::ZERO;
+    let mut sq_b = T::Real::ZERO;
+    let mut has_imag_a = false;
+    let mut has_imag_b = false;
+    let mut ok = true;
+    let mut sum = T::ZERO;
+
+    for (&x, &y) in a.iter().zip(b) {
+        let (ar, ai) = (x.real(), x.imag());
+        let (br, bi) = (y.real(), y.imag());
+
+        ok &= in_range(ar, lower, upper)
+            & in_range(ai, lower, upper)
+            & in_range(br, lower, upper)
+            & in_range(bi, lower, upper);
+
+        if NORMS {
+            let (aar, aai) = (ar.abs(), ai.abs());
+            let (bbr, bbi) = (br.abs(), bi.abs());
+
+            ca = ca.max(aar).max(aai);
+            cb = cb.max(bbr).max(bbi);
+
+            if aai != T::Real::ZERO {
+                has_imag_a = true;
+                sq_a = sq_a.max(aar.mul_add(aar, aai * aai));
+            } else if has_imag_a {
+                sq_a = sq_a.max(aar * aar);
+            }
+
+            if bbi != T::Real::ZERO {
+                has_imag_b = true;
+                sq_b = sq_b.max(bbr.mul_add(bbr, bbi * bbi));
+            } else if has_imag_b {
+                sq_b = sq_b.max(bbr * bbr);
+            }
+        }
+
+        sum = Arithmetic::mul_add(x.conj(), y, sum);
+    }
+
+    if !ok || !sum.is_finite() {
+        let (sa, sb) = if NORMS {
+            (inf_norm(a), inf_norm(b))
+        } else {
+            (T::Real::ZERO, T::Real::ZERO)
+        };
+        return (None, sa, sb);
+    }
+
+    let (sa, sb) = if NORMS {
+        (
+            if has_imag_a { sq_a.sqrt().max(ca) } else { ca },
+            if has_imag_b { sq_b.sqrt().max(cb) } else { cb },
+        )
+    } else {
+        (T::Real::ZERO, T::Real::ZERO)
+    };
+
+    (Some(sum), sa, sb)
 }
 
 fn extended_dot<T: ProductElement>(a: &[T], b: &[T]) -> ProductAccumulator<T> {
@@ -146,7 +223,7 @@ pub fn scaled_dot_with_norms<T: ProductElement>(
 ) -> Result<DotWithNorms<T>, LengthMismatch> {
     LengthMismatch::check(a.len(), b.len())?;
 
-    let (direct, sa, sb) = direct_dot(a, b);
+    let (direct, sa, sb) = direct_dot::<T, true>(a, b);
     let (mantissa, scale) = match direct {
         Some(value) => (value, Scaled::new(T::Real::ONE)),
         None => extended_dot(a, b).normalized(),
@@ -166,7 +243,7 @@ pub fn scaled_dot_with_norms<T: ProductElement>(
 pub fn adaptive_dot<T: ProductElement>(a: &[T], b: &[T]) -> Result<T, LengthMismatch> {
     LengthMismatch::check(a.len(), b.len())?;
 
-    Ok(direct_dot(a, b)
+    Ok(direct_dot::<T, false>(a, b)
         .0
         .unwrap_or_else(|| extended_dot(a, b).rounded()))
 }

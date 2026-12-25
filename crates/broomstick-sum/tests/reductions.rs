@@ -180,3 +180,24 @@ fn blocks_continue_at_the_next_lane_after_scalar_updates() {
 
     assert_eq!(state.total(), 5.);
 }
+
+#[test]
+fn adaptive_and_scaled_dot_respect_length_headroom_and_nan_norms() {
+    use broomstick_sum::{adaptive_dot, scaled_dot_with_norms};
+
+    // Individual entries are below MAX.sqrt(), yet partial sums exceed MAX before canceling.
+    let s = 0.75 * f64::MAX.sqrt();
+    let a = [s, s, s, s];
+    let b = [s, s, -s, -s];
+    assert_eq!(adaptive_dot(&a, &b).unwrap(), 0.0);
+
+    let (dot, sa, sb) = scaled_dot_with_norms(&a, &b).unwrap();
+    assert!(dot.is_zero());
+    assert_eq!((sa, sb), (s, s));
+
+    // NaN inputs propagate into both the dot product and the corresponding infinity norm.
+    let (dot, sa, sb) = scaled_dot_with_norms(&[1.0_f64, f64::NAN], &[2.0, 3.0]).unwrap();
+    assert!(dot.mantissa.is_nan());
+    assert!(sa.is_nan());
+    assert_eq!(sb, 3.0);
+}

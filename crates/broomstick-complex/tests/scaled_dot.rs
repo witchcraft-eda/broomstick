@@ -45,3 +45,30 @@ fn scaled_complex_ratios_are_invariant_under_a_common_factor() {
         }
     }
 }
+
+#[test]
+fn complex_scaled_dot_with_norms_tracks_modulus_across_real_and_complex_entries() {
+    let cases = [
+        (
+            [Complex::new(10.0_f64, 0.0), Complex::new(3.0, 4.0)],
+            [Complex::new(1.0, 0.0), Complex::new(0.0, 2.0)],
+            (10.0, 2.0),
+        ),
+        (
+            [Complex::new(3.0_f64, 4.0), Complex::new(10.0, 0.0)],
+            [Complex::new(0.0, 2.0), Complex::new(1.0, 0.0)],
+            (10.0, 2.0),
+        ),
+        (
+            [Complex::new(1.0_f64, 0.0), Complex::new(3.0, 4.0)],
+            [Complex::new(5.0, 12.0), Complex::new(2.0, 0.0)],
+            (5.0, 13.0),
+        ),
+    ];
+
+    for (a, b, (expected_sa, expected_sb)) in cases {
+        let (dot, sa, sb) = scaled_dot_with_norms(&a, &b).unwrap();
+        assert_eq!((sa, sb), (expected_sa, expected_sb));
+        assert!(dot.is_finite());
+    }
+}

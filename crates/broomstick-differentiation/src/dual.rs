@@ -434,7 +434,110 @@ impl<F: Float> Arithmetic for Dual<F, F> {
     }
 }
 
+/// Recover a finite product or quotient derivative when intermediate terms
+/// overflow before cancelling, using extended-range compensated products.
+#[cold]
+pub(crate) fn recover_tangent<F: Float>(
+    ordinary: F,
+    [x, dx, y, dy]: [f64; 4],
+    quotient: bool,
+) -> F {
+    use broomstick_core::scaled::{Scaled, product_sum};
+
+    if ![x, dx, y, dy].into_iter().all(f64::is_finite) || (quotient && y == 0.0) {
+        return ordinary;
+    }
+
+    let (mantissa, exponent) = product_sum(dx, y, if quotient { -x } else { x }, dy);
+    let mut result = Scaled::normalized(mantissa, exponent);
+
+    if quotient {
+        let denominator = Scaled::new(y);
+        result = result.quotient(denominator.product(denominator));
+    }
+
+    F::from_f64(result.rounded())
+}
+
+/// Compute `exp(x) * tangent` with a cold extended-range fallback when `exp(x)`
+/// overflows or underflows while the scaled product remains representable.
+#[inline]
+pub(crate) fn exp_tangent<F: Float>(x: F, exp_x: F, tangent: F) -> F {
+    let direct = exp_x * tangent;
+
+    if direct.is_finite() && (direct != F::ZERO || exp_x != F::ZERO || tangent == F::ZERO) {
+        direct
+    } else {
+        broomstick_core::scaled::exp_product(x, tangent, Elementary::exp)
+    }
+}
+
+/// Compute `2^x * ln(2) * tangent` with a cold extended-range fallback when `2^x`
+/// overflows or underflows while the scaled product remains representable.
+#[inline]
+pub(crate) fn exp2_tangent<F: Float>(x: F, exp2_x: F, tangent: F) -> F {
+    let direct = exp2_x * (F::LN_2 * tangent);
+
+    if direct.is_finite() && (direct != F::ZERO || exp2_x != F::ZERO || tangent == F::ZERO) {
+        direct
+    } else {
+        broomstick_core::scaled::exp_product(x * F::LN_2, tangent * F::LN_2, Elementary::exp)
+    }
+}
+
 impl<F: Float> Dual<F, F> {
+    /// Multiply with extended-range recovery when product-rule terms overflow
+    /// before cancelling.
+    #[inline]
+    pub fn mul_recovered(self, rhs: Self) -> Self {
+        let value = self.value * rhs.value;
+        let tangent = self.tangent * rhs.value + self.value * rhs.tangent;
+
+        if tangent.is_finite() {
+            return Self::new(value, tangent);
+        }
+
+        Self::new(
+            value,
+            recover_tangent(
+                tangent,
+                [
+                    self.value.to_f64(),
+                    self.tangent.to_f64(),
+                    rhs.value.to_f64(),
+                    rhs.tangent.to_f64(),
+                ],
+                false,
+            ),
+        )
+    }
+
+    /// Divide with extended-range recovery when quotient-rule terms overflow
+    /// before cancelling.
+    #[inline]
+    pub fn div_recovered(self, rhs: Self) -> Self {
+        let value = self.value / rhs.value;
+        let tangent = self.tangent / rhs.value - value * (rhs.tangent / rhs.value);
+
+        if tangent.is_finite() {
+            return Self::new(value, tangent);
+        }
+
+        Self::new(
+            value,
+            recover_tangent(
+                tangent,
+                [
+                    self.value.to_f64(),
+                    self.tangent.to_f64(),
+                    rhs.value.to_f64(),
+                    rhs.tangent.to_f64(),
+                ],
+                true,
+            ),
+        )
+    }
+
     /// Absolute value `|self|` with directional sign applied to the tangent.
     #[inline]
     pub fn abs(self) -> Self {
@@ -475,20 +578,24 @@ impl<F: Float> Dual<F, F> {
     #[inline]
     pub fn exp(self) -> Self {
         let e = self.value.exp();
-        Self::new(e, e * self.tangent)
+        Self::new(e, exp_tangent(self.value, e, self.tangent))
     }
 
     /// Base-two exponential `2^self`.
     #[inline]
     pub fn exp2(self) -> Self {
         let e = self.value.exp2();
-        Self::new(e, e * F::LN_2 * self.tangent)
+        Self::new(e, exp2_tangent(self.value, e, self.tangent))
     }
 
     /// `exp(self) - 1`, accurate near zero.
     #[inline]
     pub fn exp_m1(self) -> Self {
-        Self::new(self.value.exp_m1(), self.value.exp() * self.tangent)
+        let e = self.value.exp();
+        Self::new(
+            self.value.exp_m1(),
+            exp_tangent(self.value, e, self.tangent),
+        )
     }
 
     /// Natural logarithm `ln(self)`.
@@ -1062,6 +1169,34 @@ mod tests {
         assert!(Dual::<f64>::ZERO.is_zero());
         assert!(Dual::<f64>::ONE.is_one());
         assert_eq!(derivative(|t| t.powi(3) - 2.0 * t, 2.0_f64), (4.0, 10.0));
+    }
+
+    #[test]
+    fn overflow_and_underflow_tangent_recovery() {
+        let huge = 1.0e200_f64;
+        let a = Dual::new(huge, huge);
+        let b = Dual::new(1.0e200_f64, -1.0e200_f64);
+
+        let p = a.mul_recovered(b);
+
+        assert_eq!(p.tangent(), 0.0);
+
+        let q = Dual::new(huge, 1.0e200).div_recovered(Dual::new(huge, 1.0e200));
+
+        assert_eq!(q.value(), 1.0);
+        assert_eq!(q.tangent(), 0.0);
+
+        // exp(-800) underflows primal to 0, yet exp(-800) * 1e300 is finite & nonzero.
+        let tiny_exp = Dual::new(-800.0_f64, 1.0e300).exp();
+
+        assert_eq!(tiny_exp.value(), 0.0);
+        assert!(tiny_exp.tangent().is_finite() && tiny_exp.tangent() > 0.0);
+
+        // exp(800) overflows primal to inf, yet exp(800) * 1e-300 is finite & nonzero.
+        let huge_exp = Dual::new(800.0_f64, 1.0e-300).exp();
+
+        assert!(huge_exp.value().is_infinite());
+        assert!(huge_exp.tangent().is_finite() && huge_exp.tangent() > 0.0);
     }
 
     #[cfg(feature = "serde")]

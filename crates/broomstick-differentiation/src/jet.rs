@@ -202,7 +202,22 @@ impl<F: Float, const N: usize> Mul for Jet<F, N> {
         Self {
             value: self.value * rhs.value,
             partials: core::array::from_fn(|i| {
-                self.partials[i].mul_add(rhs.value, self.value * rhs.partials[i])
+                let d = self.partials[i].mul_add(rhs.value, self.value * rhs.partials[i]);
+
+                if d.is_finite() {
+                    d
+                } else {
+                    crate::dual::recover_tangent(
+                        d,
+                        [
+                            self.value.to_f64(),
+                            self.partials[i].to_f64(),
+                            rhs.value.to_f64(),
+                            rhs.partials[i].to_f64(),
+                        ],
+                        false,
+                    )
+                }
             }),
         }
     }
@@ -218,7 +233,22 @@ impl<F: Float, const N: usize> Div for Jet<F, N> {
         Self {
             value,
             partials: core::array::from_fn(|i| {
-                self.partials[i] / rhs.value - value * (rhs.partials[i] / rhs.value)
+                let d = self.partials[i] / rhs.value - value * (rhs.partials[i] / rhs.value);
+
+                if d.is_finite() {
+                    d
+                } else {
+                    crate::dual::recover_tangent(
+                        d,
+                        [
+                            self.value.to_f64(),
+                            self.partials[i].to_f64(),
+                            rhs.value.to_f64(),
+                            rhs.partials[i].to_f64(),
+                        ],
+                        true,
+                    )
+                }
             }),
         }
     }
@@ -512,20 +542,30 @@ impl<F: Float, const N: usize> Jet<F, N> {
     #[inline]
     pub fn exp(self) -> Self {
         let e = self.value.exp();
-        self.chain(e, e)
+        Self::new(
+            e,
+            core::array::from_fn(|i| crate::dual::exp_tangent(self.value, e, self.partials[i])),
+        )
     }
 
     /// Base-two exponential `2^self`.
     #[inline]
     pub fn exp2(self) -> Self {
         let e = self.value.exp2();
-        self.chain(e, e * F::LN_2)
+        Self::new(
+            e,
+            core::array::from_fn(|i| crate::dual::exp2_tangent(self.value, e, self.partials[i])),
+        )
     }
 
     /// `exp(self) - 1`, accurate near zero.
     #[inline]
     pub fn exp_m1(self) -> Self {
-        self.chain(self.value.exp_m1(), self.value.exp())
+        let e = self.value.exp();
+        Self::new(
+            self.value.exp_m1(),
+            core::array::from_fn(|i| crate::dual::exp_tangent(self.value, e, self.partials[i])),
+        )
     }
 
     /// Natural logarithm `ln(self)`.
@@ -1015,6 +1055,27 @@ mod tests {
         // exp_m1(x).ln_1p() == x, so derivative is sech^2(0.5) + 1
         let expected_d = 1.0 / (0.5_f64.cosh().powi(2)) + 1.0;
         assert!((g.partials()[0] - expected_d).abs() <= 1e-14);
+    }
+
+    #[test]
+    fn jet_overflow_and_underflow_recovery() {
+        let huge = 1.0e200_f64;
+        let a = Jet::new(huge, [huge, 1.0]);
+        let b = Jet::new(huge, [-huge, 0.0]);
+
+        let prod = a * b;
+
+        assert_eq!(prod.partials()[0], 0.0);
+
+        let quot = Jet::new(huge, [huge, 0.0]) / Jet::new(huge, [huge, 0.0]);
+
+        assert_eq!(quot.value(), 1.0);
+        assert_eq!(quot.partials()[0], 0.0);
+
+        let tiny_exp = Jet::new(-800.0_f64, [1.0e300, 0.0]).exp();
+
+        assert_eq!(tiny_exp.value(), 0.0);
+        assert!(tiny_exp.partials()[0].is_finite() && tiny_exp.partials()[0] > 0.0);
     }
 
     #[cfg(feature = "serde")]

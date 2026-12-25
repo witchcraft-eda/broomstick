@@ -12,19 +12,19 @@ broomstick = { git = "https://github.com/witchcraft-eda/broomstick.git" }
 Only `core` is enabled by default, add `features = ["full"]` for all modules or pick them up individually.
 
 | Feature         | What it provides |
-|:--------------- |:-------------------------------------------------- |
-| core            | Scalar traits, checked scaling, and extended range |
-| complex         | Complex numbers                                    |
-| interpolation   | Curves, grids and derivatives                      |
-| interval        | Interval arithmetic                                |
-| quadrature      | Integration of samples, curves and spectra         |
-| differentiation | Finite differences and Jacobians                   |
-| roots           | Brent, bisection and safeguarded Newton solvers    |
-| simd            | Slice transforms, scans and reductions             |
-| sum             | Compensated sums, dot products and norms           |
-| views           | Borrowed matrix and vector views                   |
+|:--------------- |:------------------------------------------------------------------------ |
+| core            | Scalar traits, checked scaling, extended range, `DoubleDouble`, polynomials (`no_std`) |
+| complex         | Complex numbers and elementary functions (`no_std`)                      |
+| differentiation | Finite differences, forward-mode `Dual`/`Jet` AD, and Jacobians (`no_std`) |
+| interpolation   | Linear, PCHIP, C² splines, `LogCurve`, `ComplexCurve`, crossings, `BicubicGrid` |
+| interval        | Directed-rounding interval arithmetic, elementary functions, exact decimals |
+| quadrature      | Sampled/curve integration, power-law spectra, adaptive GK15/tanh-sinh/Simpson |
+| roots           | Brent, TOMS 748, bisection, safeguarded Newton, auto-bracketing, 1D minimization (`no_std`) |
+| simd            | Slice transforms, scans, and compensated reductions (`no_std`)           |
+| sum             | Compensated sums, dot products, norms, and mergeable online statistics (`no_std`) |
+| views           | Borrowed matrix/vector views and checked owned storage (`no_std`)        |
 
-Enable `serde` separately to serialize complex numbers and interpolation policies.
+Import common traits and types via `broomstick::prelude::*`. Enable `serde` separately to serialize complex numbers, `Dual`/`Jet` numbers, interpolation policies, and intervals.
 
 ## License ##
 

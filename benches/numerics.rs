@@ -3,8 +3,11 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use broomstick::interpolation::{Axis, Boundary, Cursor, Curve, Interpolation};
-use broomstick::sum::{Neumaier, SumAlgorithm};
+use broomstick::core::poly;
+use broomstick::differentiation::{Dual, Jet, gradient};
+use broomstick::interpolation::{Axis, BicubicGrid, Boundary, Cursor, Curve, Interpolation};
+use broomstick::quadrature::{AdaptiveOptions, gauss_kronrod, tanh_sinh};
+use broomstick::sum::{Neumaier, OnlineStats, SumAlgorithm};
 use broomstick::{Complex64, Interval, interval, roots, simd};
 
 const LEN: usize = 4096;
@@ -67,6 +70,12 @@ fn slices() {
     measure("sum/simd_blocked", LEN, || {
         simd::sum_blocked_neumaier(black_box(&input))
     });
+    measure("sum/online_stats", LEN, || {
+        black_box(&input)
+            .iter()
+            .copied()
+            .collect::<OnlineStats<f64>>()
+    });
     measure("simd/min_max_f32", LEN, || {
         simd::min_max(black_box(&single))
     });
@@ -116,6 +125,52 @@ fn interpolation() {
             black_box(curve.sample_with_slope_and_cursor(x, &mut cursor).unwrap());
         }
     });
+
+    let xs: Vec<f64> = (0..32).map(|i| i as f64).collect();
+    let ys: Vec<f64> = (0..32).map(|i| i as f64).collect();
+    let mut vals = Vec::with_capacity(32 * 32);
+
+    for &x in &xs {
+        for &y in &ys {
+            vals.push((x * 0.2).sin() * (y * 0.2).cos());
+        }
+    }
+
+    let grid = BicubicGrid::new(
+        [
+            Axis::new(xs, Boundary::Clamp),
+            Axis::new(ys, Boundary::Clamp),
+        ],
+        vals,
+    )
+    .unwrap();
+
+    measure("grid/bicubic", 1, || {
+        grid.sample_with_gradient(black_box([15.3, 12.7])).unwrap()
+    });
+}
+
+fn polynomials_and_ad() {
+    measure("core/cubic_roots", 1, || {
+        poly::cubic_roots(
+            black_box(1.0_f64),
+            black_box(-6.0),
+            black_box(11.0),
+            black_box(-6.0),
+        )
+    });
+
+    measure("diff/dual_elem", 1, || {
+        let x = Dual::variable(black_box(1.25_f64));
+        (x.sin().exp() / (x * x + 1.0).sqrt()).into_parts()
+    });
+
+    measure("diff/jet_grad4", 1, || {
+        gradient(
+            |[a, b, c, d]: [Jet<f64, 4>; 4]| (a * b + c).sin() + (d * d + 1.0).ln(),
+            black_box([1.1_f64, -0.5, 0.7, 2.3]),
+        )
+    });
 }
 
 fn intervals() {
@@ -123,6 +178,9 @@ fn intervals() {
     let b = Interval::<f64>::from_bounds(0.5, 1.5).unwrap();
 
     measure("interval/multiply", 1, || black_box(a) * black_box(b));
+    measure("interval/exp", 1, || black_box(a).exp());
+    measure("interval/ln", 1, || black_box(b).ln().unwrap());
+    measure("interval/atan", 1, || black_box(a).atan());
 
     let lhs = vec![a; LEN];
     let rhs = vec![b; LEN];
@@ -139,11 +197,36 @@ fn searches() {
     measure("roots/brent", 1, || {
         roots::brent(black_box(1.), 2., f).unwrap()
     });
+    measure("roots/toms748", 1, || {
+        roots::toms748(black_box(1.), 2., f).unwrap()
+    });
     measure("roots/bisect", 1, || {
         roots::bisect(black_box(1.), 2., f).unwrap()
     });
     measure("roots/newton", 1, || {
         roots::newton(black_box(1.), 2., 1.5, |x| (f(x), 2. * x)).unwrap()
+    });
+    measure("roots/minimize_brent", 1, || {
+        roots::minimize_brent(
+            black_box(-2.0_f64),
+            5.0,
+            roots::MinimizeOptions::default(),
+            |x| (x - 1.3).powi(2),
+        )
+        .unwrap()
+    });
+}
+
+fn quadrature() {
+    let opts = AdaptiveOptions::default()
+        .with_abs_tol(1e-10)
+        .with_rel_tol(1e-10);
+
+    measure("quadrature/gk15", 1, || {
+        gauss_kronrod(black_box(0.0), 1.0, opts, |x| 1.0 / (1.0 + 25.0 * x * x)).unwrap()
+    });
+    measure("quadrature/tanh_sinh", 1, || {
+        tanh_sinh(black_box(0.0), 1.0, opts, |x| 1.0 / x.sqrt()).unwrap()
     });
 }
 
@@ -156,7 +239,9 @@ fn main() {
     println!("{:<32} {:>12} {:>12}", "Benchmark", "ns/call", "ns/item");
     complex();
     slices();
+    polynomials_and_ad();
     interpolation();
     intervals();
+    quadrature();
     searches();
 }

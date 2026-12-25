@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to the Broomstick workspace are documented in this file.
+
+## [0.2.0]
+
+### Added
+- **Facade (`broomstick`)**: Added `broomstick::prelude` for common traits and types, and wired `serde` across `complex`, `differentiation`, `interpolation`, and `interval`.
+- **`broomstick-core`**:
+  - Added `#![no_std]` support (`default = ["std"]`, optional `alloc`) with pure-Rust IEEE-754 math fallbacks, prescaled Dekker `mul_add`, and ULP verification tests.
+  - Added `poly` module with `horner`, `horner_with_deriv`, `compensated_horner`, `quadratic_roots`, and `cubic_roots`.
+  - Added `ProductBounds` for branch-free safe-band detection in product reductions.
+  - Added `DoubleDouble` assignment operators, ordering, `abs`, `sqrt`, `Display`/`LowerExp`/`UpperExp` formatting, and `Real`/`Field` trait implementations.
+- **`broomstick-sum`**:
+  - Added `#![no_std]` support (`default = ["std"]`) and derived `Clone`/`Copy` on summation state types.
+  - Added mergeable extended-range `OnlineStats` and `OnlineCovariance`.
+  - Added `Accumulator::merge`, `Extend`, `add_product`, and `ProductAccumulator::merge`.
+- **`broomstick-complex`**:
+  - Added `#![no_std]` support with zero-allocation `Display`/`LowerExp`/`UpperExp` formatting.
+  - Added `Complex::new`, assignment operators, borrowed reference ops, `Product` impls, and extended-precision `powf`/`powc`.
+- **`broomstick-differentiation`**:
+  - Added `#![no_std]` support (`default = ["std"]`, optional `alloc`) and `serde` support for `Dual` and `Jet`.
+  - Added forward-mode automatic differentiation: generic `Dual<V, D>`, multi-tangent `Jet<F, N>`, `derivative`, `gradient`, and `jacobian_forward` with overflow/underflow tangent recovery.
+  - Generalized finite-difference APIs over `Float`, adding fallible `try_*`, auto-step helpers, and slice/view `directional_into`/`jacobian_into`.
+- **`broomstick-interpolation`**:
+  - Added C² cubic splines (`Interpolation::CubicSpline` with `SplineBoundary::{Natural, NotAKnot, Clamped}`, plus automatic periodic C² continuity on `Boundary::Periodic`).
+  - Added `LogCurve`, `ComplexCurve` (under feature `complex`), `BicubicGrid`, `sample_many`, and root crossings (`crossings`, `first_crossing`, `for_each_crossing`).
+- **`broomstick-interval`**:
+  - Added certified elementary functions (`exp`, `ln`, `tan`, `atan`) backed by 1200-digit independent reference fixtures, plus `powi`, `hypot`, `recip`, `abs`, `min`, `max`, `mignitude`, `magnitude`, `radius`, `mul_add`, extended `div_split`, and `serde`.
+  - Added `with_nearest` hardware FP-environment scopes on `aarch64` (`fpcr`) and `x86_64` (`MXCSR`), with cross-architecture register restore and thread-environment tests.
+- **`broomstick-quadrature`**:
+  - Added adaptive Gauss-Kronrod (`gauss_kronrod`, `try_gauss_kronrod`), double-exponential tanh-sinh (`tanh_sinh`, `try_tanh_sinh`), and composite Simpson (`simpson`).
+- **`broomstick-roots`**:
+  - Added `#![no_std]` support (`default = ["std"]`, optional `alloc`).
+  - Added Alefeld-Potra-Shi (`toms748`), auto-bracketing (`bracket_outward`, `scan_brackets`), relative tolerance (`x_rtol`), `Report::bracket`, endpoint-derivative reuse in safeguarded Newton, and bounded 1D minimization (`minimize_brent`, `try_minimize_brent`).
+- **`broomstick-simd`** & **`broomstick-views`**:
+  - Added `#![no_std]` support (`broomstick-views` with optional `alloc` for `MatrixStorage`).
+  - Added `MatrixLayout::packed_row_major`/`packed_col_major` and `From<&[T]>`/`From<&mut [T]>` for `VectorView`/`VectorViewMut`.
+- **Workspace**:
+  - Centralized `[workspace.lints]` in root `Cargo.toml`, added `docs.rs` metadata across feature-gated crates, and expanded `scripts/check.py` and CI with `no_std`/`alloc` checks, `x86_64` release checks, and expanded Miri coverage.
+
+## [0.1.0]
+
+- Initial workspace release with `broomstick-core`, `broomstick-sum`, `broomstick-complex`, `broomstick-views`, `broomstick-interpolation`, `broomstick-interval`, `broomstick-quadrature`, `broomstick-roots`, `broomstick-simd`, `broomstick-differentiation`, and the `broomstick` facade crate.

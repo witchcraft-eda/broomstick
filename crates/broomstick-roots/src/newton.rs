@@ -71,16 +71,17 @@ pub(super) fn search<F: Float, E>(
             return Err(Error::NonFinite);
         }
 
-        if let Some(report) = options.residual(x, y, iterations + 1) {
-            return Ok(report);
-        }
-
         if (y > F::ZERO) == (fa > F::ZERO) {
             a = x;
             fa = y;
         } else {
             b = x;
             fb = y;
+        }
+
+        let bracket = if y == F::ZERO { (x, x) } else { (a, b) };
+        if let Some(report) = options.residual(x, y, bracket, iterations + 1) {
+            return Ok(report);
         }
 
         let lo = a.min(b);

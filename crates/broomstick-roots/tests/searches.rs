@@ -46,7 +46,7 @@ fn brackets_shrink_in_both_directions() {
     fn check<F: Float>() {
         for reverse in [false, true] {
             for sign in [F::ONE, -F::ONE] {
-                for method in ["brent", "bisect", "newton"] {
+                for method in ["brent", "toms748", "bisect", "newton"] {
                     let mut lo = F::ONE;
                     let mut hi = F::from_f64(2.);
                     let mut calls = 0;
@@ -77,6 +77,7 @@ fn brackets_shrink_in_both_directions() {
                     let bracket = Bracket::cached(a, b);
                     let report = match method {
                         "brent" => bracket.brent(&mut evaluate),
+                        "toms748" => bracket.toms748(&mut evaluate),
                         "bisect" => bracket.bisect(&mut evaluate),
                         _ => bracket.newton(F::from_f64(1.5), |x| (evaluate(x), sign * (x + x))),
                     }
@@ -264,4 +265,74 @@ fn newton_reuses_endpoint_derivatives_and_converges_quadratically() {
         .unwrap();
     assert_eq!(wide.root, 0.5);
     assert_eq!(wide.iterations, 2);
+}
+
+#[test]
+fn relative_tolerance_report_bracket_auto_bracketing_and_toms748() {
+    use broomstick_roots::{bracket_outward, scan_brackets, toms748};
+
+    // Relative tolerance works cleanly across femto and giga scales.
+    for scale in [1e-15_f64, 1e9_f64] {
+        let target = scale * 2.0_f64.sqrt();
+        let opts = Options::default().with_x_rtol(1e-9);
+        let rep = Bracket::new(scale, 2.0 * scale)
+            .with_options(opts)
+            .toms748(|x| {
+                let u = x / scale;
+                u * u - 2.0
+            })
+            .unwrap();
+        assert_eq!(rep.reason, Stop::Width);
+        let (lo, hi) = rep.bracket;
+        assert!(lo <= rep.root && rep.root <= hi);
+        assert!((hi - lo) <= 1e-9 * lo.abs().max(hi.abs()));
+        assert!((rep.root - target).abs() <= 1e-9 * target);
+    }
+
+    // Negative x_rtol is rejected before evaluating the callback.
+    let err = Bracket::new(1.0_f64, 2.0)
+        .with_options(Options::default().with_x_rtol(-1e-6))
+        .toms748(|_| panic!("invalid rtol"))
+        .unwrap_err();
+    assert_eq!(err, Error::InvalidTolerance);
+
+    // TOMS 748 reaches adjacent floats across directions and signs, beating Brent on smooth roots.
+    for reverse in [false, true] {
+        let (a, b) = if reverse { (2.0_f64, 1.0) } else { (1.0, 2.0) };
+        let rep = toms748(a, b, |x| x * x - 2.0).unwrap();
+        assert_eq!(rep.reason, Stop::Adjacent);
+        assert_eq!(rep.bracket.0.next_float(), rep.bracket.1);
+        assert!(rep.bracket.0 <= rep.root && rep.root <= rep.bracket.1);
+        assert_eq!(rep.root, if reverse { rep.bracket.0 } else { rep.bracket.1 });
+        assert!(rep.iterations <= 10, "toms748 took {} evals", rep.iterations);
+    }
+
+    // Auto-bracketing outward finds roots on either side without redundant endpoint calls.
+    let b_pos = bracket_outward(0.0_f64, 0.25, 40, |x| x - 12.5).unwrap();
+    let r_pos = b_pos.toms748(|x| x - 12.5).unwrap();
+    assert!((r_pos.root - 12.5).abs() <= 1e-14);
+
+    let b_neg = bracket_outward(0.0_f64, 0.25, 40, |x| x + 9.25).unwrap();
+    let r_neg = b_neg.brent(|x| x + 9.25).unwrap();
+    assert!((r_neg.root + 9.25).abs() <= 1e-14);
+
+    // Exact zero at x0 produces a 0-iteration bracket.
+    let b_zero = bracket_outward(3.0_f64, 0.5, 10, |x| x - 3.0).unwrap();
+    let r_zero = b_zero.brent(|x| x - 3.0).unwrap();
+    assert_eq!(r_zero.root, 3.0);
+    assert_eq!(r_zero.iterations, 0);
+    assert_eq!(r_zero.bracket, (3.0, 3.0));
+
+    // Grid scan finds multiple roots including exact knot zeros without duplicates.
+    let grid = [0.0_f64, 1.0, 2.0, 3.0, 4.0];
+    let f = |x: f64| (x - 1.0) * (x - 2.5) * (x - 3.75);
+    let found = scan_brackets(&grid, f).unwrap();
+    assert_eq!(found.len(), 3);
+    let roots: Vec<f64> = found
+        .into_iter()
+        .map(|b| b.toms748(f).unwrap().root)
+        .collect();
+    assert!((roots[0] - 1.0).abs() < 1e-14);
+    assert!((roots[1] - 2.5).abs() < 1e-14);
+    assert!((roots[2] - 3.75).abs() < 1e-14);
 }

@@ -7,11 +7,14 @@ mod brent;
 mod decision;
 mod endpoints;
 mod newton;
+mod search;
+mod toms748;
 
 use broomstick_core::Float;
 
-pub use bracket::{Bracket, bisect, brent, newton};
+pub use bracket::{Bracket, bisect, brent, newton, toms748};
 pub use decision::{Decision, bisect_by, try_bisect_by};
+pub use search::{bracket_outward, scan_brackets, try_bracket_outward, try_scan_brackets};
 
 /// Absolute tolerances in the independent and dependent coordinates.
 /// Defaults continue until an exact zero or two adjacent floats.
@@ -45,6 +48,8 @@ pub use decision::{Decision, bisect_by, try_bisect_by};
 pub struct Options<F> {
     /// Maximum absolute width of a converged bracket.
     pub x_tolerance: F,
+    /// Relative width tolerance (`|b - a| <= x_tolerance + x_rtol * max(|a|, |b|)`).
+    pub x_rtol: F,
     /// Maximum acceptable absolute function value.
     pub residual_tolerance: F,
     /// Limit on interior evaluations, excluding the two endpoints.
@@ -57,6 +62,7 @@ impl<F: Float> Default for Options<F> {
         // smallest subnormal after 80 interpolation attempts.
         Self {
             x_tolerance: F::ZERO,
+            x_rtol: F::ZERO,
             residual_tolerance: F::ZERO,
             max_iterations: 2180,
         }
@@ -74,13 +80,15 @@ pub enum Stop {
     Adjacent,
 }
 
-/// A root estimate and the final function value.
+/// A root estimate, its enclosing bracket, and the final function value.
 #[derive(Debug, Clone, Copy)]
 pub struct Report<F> {
     /// Accepted coordinate.
     pub root: F,
     /// Signed value of the function at the accepted coordinate.
     pub residual: F,
+    /// Ordered enclosing interval `(lo, hi)` containing `root` with `lo <= hi`.
+    pub bracket: (F, F),
     /// Number of interior evaluations.
     pub iterations: usize,
     /// Criterion that accepted this estimate.
@@ -148,6 +156,13 @@ impl<F: Float> Options<F> {
     #[must_use]
     pub fn with_x_tolerance(mut self, tolerance: F) -> Self {
         self.x_tolerance = tolerance;
+        self
+    }
+
+    /// Stop once the bracket width is at most `x_tolerance + x_rtol * max(|a|, |b|)`.
+    #[must_use]
+    pub fn with_x_rtol(mut self, tolerance: F) -> Self {
+        self.x_rtol = tolerance;
         self
     }
 

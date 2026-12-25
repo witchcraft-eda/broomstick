@@ -17,6 +17,19 @@ pub fn brent<F: Float>(a: F, b: F, f: impl FnMut(F) -> F) -> Result<Report<F>, E
     Bracket::new(a, b).brent(f)
 }
 
+/// Find a zero of a continuous function using the Alefeld-Potra-Shi (TOMS 748) method.
+///
+/// Typically uses fewer callback evaluations than [`brent()`] on smooth functions
+/// by combining inverse cubic, quadratic Newton, and double-length secant steps.
+///
+/// # Errors
+///
+/// Has the same input and convergence requirements as [`brent()`].
+#[doc(alias = "alefeld_potra_shi")]
+pub fn toms748<F: Float>(a: F, b: F, f: impl FnMut(F) -> F) -> Result<Report<F>, Error> {
+    Bracket::new(a, b).toms748(f)
+}
+
 /// Bisect a sign-changing bracket with default tolerances.
 ///
 /// # Errors
@@ -131,6 +144,29 @@ impl<F: Float> Bracket<F> {
         let start = self.prepare(&mut f)?;
 
         super::brent::search(start, self.options, INTERPOLATION_STEPS, f)
+    }
+
+    /// Run [`toms748()`] with this bracket and its options.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid options, nonfinite inputs, missing sign changes and exhausted budgets.
+    pub fn toms748(self, mut f: impl FnMut(F) -> F) -> Result<Report<F>, Error> {
+        self.try_toms748(|x| Ok(f(x)))
+    }
+
+    /// Run [`toms748()`] with a fallible callback.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Error::Evaluation`] in addition to bracket and convergence errors.
+    pub fn try_toms748<E>(
+        self,
+        mut f: impl FnMut(F) -> Result<F, E>,
+    ) -> Result<Report<F>, Error<E>> {
+        let start = self.prepare(&mut f)?;
+
+        super::toms748::search(start, self.options, f)
     }
 
     /// Run [`bisect`] with this bracket and its options.

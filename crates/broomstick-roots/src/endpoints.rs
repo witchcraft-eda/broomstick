@@ -19,7 +19,7 @@ impl<F: Float> Options<F> {
             return Err(Error::NonFinite);
         }
 
-        if [self.x_tolerance, self.residual_tolerance]
+        if [self.x_tolerance, self.x_rtol, self.residual_tolerance]
             .iter()
             .any(|&v| !v.is_finite() || v < F::ZERO)
         {
@@ -63,7 +63,7 @@ impl<F: Float> Options<F> {
         }
 
         // Avoid a second callback when the first endpoint already suffices.
-        if let Some(report) = self.residual(start.0, start.1, 0) {
+        if let Some(report) = self.residual(start.0, start.1, (start.0, start.0), 0) {
             return Ok(Start::Solved(report));
         }
 
@@ -73,7 +73,7 @@ impl<F: Float> Options<F> {
             return Err(Error::NonFinite);
         }
 
-        if let Some(report) = self.residual(end.0, end.1, 0) {
+        if let Some(report) = self.residual(end.0, end.1, (end.0, end.0), 0) {
             return Ok(Start::Solved(report));
         }
 
@@ -84,10 +84,17 @@ impl<F: Float> Options<F> {
         Ok(Start::Bracket { start, end })
     }
 
-    pub(super) fn residual(&self, x: F, y: F, iterations: usize) -> Option<Report<F>> {
+    pub(super) fn residual(
+        &self,
+        x: F,
+        y: F,
+        bracket: (F, F),
+        iterations: usize,
+    ) -> Option<Report<F>> {
         (y.abs() <= self.residual_tolerance).then_some(Report {
             root: x,
             residual: y,
+            bracket: (bracket.0.min(bracket.1), bracket.0.max(bracket.1)),
             iterations,
             reason: Stop::Residual,
         })
@@ -102,10 +109,23 @@ impl<F: Float> Options<F> {
         destination: F,
         iterations: usize,
     ) -> ControlFlow<Report<F>, F> {
-        if (x - other.0).abs() <= self.x_tolerance {
+        let bracket = (x.min(other.0), x.max(other.0));
+        let width = (x - other.0).abs();
+        let scale = x.abs().max(other.0.abs());
+        let width_converged = if width.is_finite() {
+            width <= self.x_rtol.mul_add(scale, self.x_tolerance)
+        } else {
+            let half = F::from_f64(0.5);
+            let half_width = (half * x - half * other.0).abs();
+            let half_tol = self.x_rtol.mul_add(half * scale, half * self.x_tolerance);
+            half_width <= half_tol
+        };
+
+        if width_converged {
             return ControlFlow::Break(Report {
                 root: x,
                 residual: y,
+                bracket,
                 iterations,
                 reason: Stop::Width,
             });
@@ -127,6 +147,7 @@ impl<F: Float> Options<F> {
         ControlFlow::Break(Report {
             root,
             residual,
+            bracket,
             iterations,
             reason: Stop::Adjacent,
         })

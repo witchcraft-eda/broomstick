@@ -119,7 +119,14 @@ pub(super) fn search<F: Float, E>(
             return Err(Error::NonFinite);
         }
 
-        if let Some(report) = options.residual(b, fb, iteration + 1) {
+        let bracket = if fb == zero {
+            (b, b)
+        } else if (fb > zero) == (fc > zero) {
+            (a, b)
+        } else {
+            (b, c)
+        };
+        if let Some(report) = options.residual(b, fb, bracket, iteration + 1) {
             return Ok(report);
         }
     }

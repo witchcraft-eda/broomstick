@@ -104,7 +104,7 @@ pub mod prelude {
     pub use crate::complex::{Complex, Complex32, Complex64};
 
     #[cfg(feature = "differentiation")]
-    pub use crate::differentiation::{Dual, HyperDual, Jet};
+    pub use crate::differentiation::{Dual, HyperDual, Jet, ReverseTape, Taylor};
 
     #[cfg(feature = "interval")]
     pub use crate::interval::Interval;

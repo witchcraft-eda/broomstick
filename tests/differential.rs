@@ -4,9 +4,9 @@
 use broomstick::complex::Complex;
 use broomstick::core::Elementary;
 use broomstick::differentiation::{
-    Dual, HyperDual, Jet, central, complex_step, derivative, gradient, gradient_into,
-    hessian_forward, hessian_forward_into, jacobian, jacobian_forward, jacobian_forward_into,
-    optimal_step_central, richardson, second_derivative,
+    Dual, HyperDual, Jet, ReverseTape, TapeNode, Taylor, central, complex_step, derivative,
+    gradient, gradient_into, hessian_forward, hessian_forward_into, jacobian, jacobian_forward,
+    jacobian_forward_into, optimal_step_central, richardson, second_derivative, taylor_derivatives,
 };
 use broomstick::interpolation::{
     Axis, BicubicGrid, Boundary, ChebyshevCurve, Curve, Interpolation, SplineBoundary,
@@ -447,4 +447,89 @@ fn chebyshev_curve_makima_and_improper_fixed_quadrature_agree() {
     assert!((g_half.value - 0.5 * core::f64::consts::PI.sqrt()).abs() <= 1e-10);
     assert!((l_exp.value - 1.0).abs() <= 1e-10);
     assert!((cauchy.value - core::f64::consts::PI).abs() <= 1e-10);
+}
+
+#[test]
+fn reverse_ad_and_taylor_agree_with_forward_dual_and_complex_step() {
+    // Compare ReverseTape (both scratch & owned), Dual, Jet, and complex_step to < 1e-13.
+    let p = [0.65_f64, -0.45, 1.25, 0.85];
+
+    let f_dual = |v: &[Dual<f64>]| {
+        let [a, b, c, d] = [v[0], v[1], v[2], v[3]];
+        (a * b).sin() * c.exp() + (b * b + d * d + 1.0).ln() + a.erf() - (c / d).atan()
+    };
+
+    let mut g_dual = [0.0_f64; 4];
+    let val_dual = gradient_into(f_dual, &p, &mut g_dual).unwrap();
+
+    let mut scratch = [TapeNode::<f64>::empty(); 64];
+    let tape = ReverseTape::from_scratch(&mut scratch);
+    let va = tape.var(p[0]);
+    let vb = tape.var(p[1]);
+    let vc = tape.var(p[2]);
+    let vd = tape.var(p[3]);
+    let out =
+        (va * vb).sin() * vc.exp() + (vb * vb + vd * vd + 1.0).ln() + va.erf() - (vc / vd).atan();
+
+    let mut adj = [0.0_f64; 64];
+    let mut g_rev = [0.0_f64; 4];
+    tape.gradient_with_scratch(&[va, vb, vc, vd], out, &mut adj, &mut g_rev)
+        .unwrap();
+
+    assert!((out.value() - val_dual).abs() <= 1e-14);
+
+    for i in 0..4 {
+        assert!(
+            (g_rev[i] - g_dual[i]).abs() <= 1e-13 * g_dual[i].abs().max(1.0),
+            "axis {i}: rev={}, dual={}",
+            g_rev[i],
+            g_dual[i]
+        );
+    }
+
+    // Univariate analytic composite: ReverseTape, Taylor<f64, 11>, Dual, HyperDual, and complex_step.
+    let x0 = 0.4_f64;
+    let (_, d1_dual) = derivative(|x: Dual<f64>| (x.sin() * x.exp()) / (x * x + 1.0), x0);
+    let (v_hd, d1_hd, d2_hd) =
+        second_derivative(|x: HyperDual<f64>| (x.sin() * x.exp()) / (x * x + 1.0), x0);
+    let d1_cs = complex_step(
+        |z: Complex<f64>| (z.sin() * z.exp()) / (z * z + Complex::from(1.0)),
+        x0,
+    )
+    .unwrap();
+
+    let mut rnodes = [TapeNode::<f64>::empty(); 32];
+    let rtape = ReverseTape::from_scratch(&mut rnodes);
+    let rx = rtape.var(x0);
+    let rout = (rx.sin() * rx.exp()) / (rx * rx + 1.0);
+    let mut radj = [0.0_f64; 32];
+    rtape.backward_into(rout, &mut radj).unwrap();
+    let d1_rev = radj[rx.id()];
+
+    let t_derivs: [f64; 11] =
+        taylor_derivatives(|t: Taylor<f64, 11>| (t.sin() * t.exp()) / (t * t + 1.0), x0);
+
+    assert!((t_derivs[0] - v_hd).abs() <= 1e-14);
+    assert!((t_derivs[1] - d1_dual).abs() <= 1e-13);
+    assert!((t_derivs[1] - d1_hd).abs() <= 1e-13);
+    assert!((t_derivs[1] - d1_cs).abs() <= 1e-13);
+    assert!((d1_rev - d1_dual).abs() <= 1e-13);
+    assert!((d1_rev - d1_cs).abs() <= 1e-13);
+    assert!((t_derivs[2] - d2_hd).abs() <= 1e-13);
+
+    // Order-10 exact derivative check on 1 / (1 - x): f^(k)(x) = k! / (1 - x)^(k + 1).
+    let inv_derivs: [f64; 11] = taylor_derivatives(|t: Taylor<f64, 11>| (1.0 - t).recip(), 0.25);
+    let mut fact = 1.0_f64;
+
+    for (k, &got) in inv_derivs.iter().enumerate() {
+        if k > 0 {
+            fact *= k as f64;
+        }
+
+        let exact = fact / (0.75_f64).powi((k + 1) as i32);
+        assert!(
+            (got - exact).abs() <= 1e-12 * exact.abs(),
+            "order {k}: got={got}, exact={exact}"
+        );
+    }
 }

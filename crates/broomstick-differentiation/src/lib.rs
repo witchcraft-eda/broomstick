@@ -13,10 +13,14 @@ extern crate std;
 mod complex_step;
 mod macros;
 mod richardson;
+#[cfg(feature = "alloc")]
+pub mod sparse_coloring;
 
 pub mod dual;
 pub mod hyper_dual;
 pub mod jet;
+pub mod reverse;
+pub mod taylor;
 
 #[cfg(feature = "alloc")]
 use alloc::vec;
@@ -37,10 +41,18 @@ pub use dual::{gradient_into, jacobian_forward_into};
 pub use hyper_dual::hessian_forward_into;
 pub use hyper_dual::{HyperDual, hessian_forward, second_derivative};
 pub use jet::{Jet, gradient, jacobian_forward};
+pub use reverse::{RevVar, ReverseError, ReverseTape, TapeCheckpoint, TapeNode};
 pub use richardson::{
     RichardsonOptions, RichardsonReport, richardson, richardson_with, try_richardson,
     try_richardson_with,
 };
+#[cfg(feature = "alloc")]
+pub use sparse_coloring::{
+    Coloring, SparsityPattern, color_hessian_symmetric, color_jacobian_columns,
+    color_jacobian_rows, sparse_hessian_forward_into, sparse_hessian_from_gradient_into,
+    sparse_jacobian_forward_into, sparse_jacobian_reverse_into,
+};
+pub use taylor::{Taylor, taylor_derivatives};
 
 /// Failure to construct a finite numerical derivative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

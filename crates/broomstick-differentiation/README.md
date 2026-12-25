@@ -2,14 +2,18 @@
 
 Finite differences (with actual representable spacings, fallible callbacks,
 adaptive `richardson` extrapolation, and view-backed Jacobians), complex-step
-differentiation (`complex_step` under feature `complex`), and forward-mode
-automatic differentiation via `Dual` (`derivative`, `gradient_into`,
-`jacobian_forward_into`), `Jet` (`gradient`, `jacobian_forward`), and
-`HyperDual` (`second_derivative`, `hessian_forward`, `hessian_forward_into`),
-including `erf`/`erfc`. Supports `#![no_std]` and optional `alloc`/`complex`/`serde`.
+differentiation (`complex_step` under feature `complex`), forward-mode AD via
+`Dual` / `Jet` / `HyperDual`, zero-allocation Wengert reverse-mode AD
+(`ReverseTape` / `RevVar`), arbitrary-order univariate truncated Taylor
+arithmetic (`Taylor<F, N>`), and distance-1 / distance-2 sparse Jacobian and
+Hessian graph-coloring compression (`SparsityPattern`, `Coloring`). Supports
+`#![no_std]` and optional `alloc`/`complex`/`serde`.
 
 ```rust
-use broomstick_differentiation::{HyperDual, central, derivative, hessian_forward, richardson};
+use broomstick_differentiation::{
+    HyperDual, ReverseTape, TapeNode, Taylor, central, derivative, hessian_forward, richardson,
+    taylor_derivatives,
+};
 
 fn main() -> Result<(), broomstick_differentiation::Error> {
     let slope = central(|x| x * x, 2.0, 0.25)?;
@@ -27,6 +31,19 @@ fn main() -> Result<(), broomstick_differentiation::Error> {
     );
     assert_eq!(grad, [7.0, 2.0]);
     assert_eq!(hess, [[2.0, 1.0], [1.0, 0.0]]);
+
+    let mut nodes = [TapeNode::<f64>::empty(); 16];
+    let tape = ReverseTape::from_scratch(&mut nodes);
+    let x = tape.var(2.0);
+    let y = tape.var(3.0);
+    let out = x * x + x * y;
+    let mut adj = [0.0_f64; 16];
+    let mut rgrad = [0.0_f64; 2];
+    tape.gradient_with_scratch(&[x, y], out, &mut adj, &mut rgrad).unwrap();
+    assert_eq!(rgrad, [7.0, 2.0]);
+
+    let derivs: [f64; 5] = taylor_derivatives(|t: Taylor<f64, 5>| t.exp(), 0.0);
+    assert_eq!(derivs, [1.0, 1.0, 1.0, 1.0, 1.0]);
     Ok(())
 }
 ```

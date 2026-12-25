@@ -21,8 +21,9 @@ pub fn sum<T: Accumulable>(values: &[T]) -> T::Total {
 
 /// Compensated inner product, conjugating the left input for complex values.
 ///
-/// Products are rounded in the input precision and may overflow. For an
-/// extended exponent range use [`hermitian_sum`] with [`Accuracy::Extended`].
+/// Retains product and summation rounding residuals in working precision, though
+/// individual products can still overflow. For an extended exponent range use
+/// [`hermitian_sum`] with [`Accuracy::Extended`].
 ///
 /// # Errors
 ///
@@ -75,10 +76,24 @@ pub fn norm<T: Arithmetic>(values: &[T]) -> T::Real {
 pub enum Accuracy {
     /// Ordinary working precision with fused multiply-add.
     Fast,
-    /// Correct summation error in working precision. Products can still overflow.
+    /// Correct product and summation error in working precision. Products can still overflow.
     Compensated,
     /// Use extended exponents for products and round after accumulation.
     Extended,
+}
+
+#[inline]
+fn add_compensated_product<R: Float>(
+    state: &mut <Neumaier as SumAlgorithm>::State<R>,
+    a: R,
+    b: R,
+) {
+    let product = a * b;
+    Neumaier::add(state, product);
+
+    if product.is_finite() && product != R::ZERO {
+        Neumaier::add(state, a.mul_add(b, -product));
+    }
 }
 
 /// Sum conjugate products of already paired entries. The caller checks shapes.
@@ -95,9 +110,22 @@ pub fn hermitian_sum<T: ProductElement>(
             let mut i = Neumaier::start();
 
             for (x, y) in pairs {
-                let v = x.conj() * y;
-                Neumaier::add(&mut r, v.real());
-                Neumaier::add(&mut i, v.imag());
+                if x.is_finite() && y.is_finite() {
+                    let (xr, xi) = (x.real(), x.imag());
+                    let (yr, yi) = (y.real(), y.imag());
+
+                    add_compensated_product(&mut r, xr, yr);
+
+                    if xi != T::Real::ZERO || yi != T::Real::ZERO {
+                        add_compensated_product(&mut r, xi, yi);
+                        add_compensated_product(&mut i, xr, yi);
+                        add_compensated_product(&mut i, -xi, yr);
+                    }
+                } else {
+                    let v = x.conj() * y;
+                    Neumaier::add(&mut r, v.real());
+                    Neumaier::add(&mut i, v.imag());
+                }
             }
 
             T::from_parts(Neumaier::total(r), Neumaier::total(i))
@@ -188,6 +216,28 @@ mod tests {
         assert_eq!(
             hermitian_sum([(f64::MAX, 2.), (-f64::MAX, 2.)], Accuracy::Extended),
             0.
+        );
+
+        // Accuracy::Compensated retains FMA product residuals (Dot2) in both precisions.
+        let e64 = f64::EPSILON;
+        assert_eq!(
+            dot(&[1.0 + e64, 1.0], &[1.0 - e64, -1.0]).unwrap(),
+            -e64 * e64
+        );
+        let e32 = f32::EPSILON;
+        assert_eq!(
+            dot(&[1.0 + e32, 1.0], &[1.0 - e32, -1.0]).unwrap(),
+            -e32 * e32
+        );
+
+        // Overflowing and infinite products preserve signed infinity instead of turning into NaN.
+        assert_eq!(
+            hermitian_sum([(f64::MAX, 2.0)], Accuracy::Compensated),
+            f64::INFINITY
+        );
+        assert_eq!(
+            hermitian_sum([(1.0, f64::INFINITY)], Accuracy::Compensated),
+            f64::INFINITY
         );
     }
 }

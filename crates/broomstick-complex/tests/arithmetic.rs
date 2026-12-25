@@ -276,3 +276,19 @@ fn complex_streams_keep_each_correction_until_the_end() {
     assert_eq!(values.iter().sum_with::<Neumaier>(), expected);
     assert_eq!(values.into_iter().sum::<Complex<f64>>(), expected);
 }
+
+#[test]
+fn compensated_complex_dot_retains_product_residuals_and_axis_infinities() {
+    use broomstick_sum::{Accuracy, dot, hermitian_sum};
+
+    let e = f64::EPSILON;
+    let x = [Complex::new(1.0 + e, 1.0)];
+    let y = [Complex::new(1.0 - e, -1.0)];
+    assert_eq!(dot(&x, &y).unwrap(), Complex::new(-e * e, -2.0));
+
+    let inf = hermitian_sum(
+        [(Complex::new(1.0_f64, 0.0), Complex::new(f64::INFINITY, 0.0))],
+        Accuracy::Compensated,
+    );
+    assert_eq!(inf, Complex::new(f64::INFINITY, 0.0));
+}

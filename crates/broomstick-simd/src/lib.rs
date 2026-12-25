@@ -7,9 +7,9 @@
 //! Scaling and affine operations use `f64` intermediates for both input types.
 //! Reductions use four lanes, so their rounding order can differ from a serial sum.
 //!
-//! The separate NEON and portable Rust backends keep this crate usable on
-//! stable Rust while `std::simd` remains nightly-only
-//! ([rust-lang/rust#86656](https://github.com/rust-lang/rust/issues/86656)).
+//! Separate `aarch64` NEON, `x86_64` AVX2+FMA, `wasm32` `simd128`, and portable
+//! Rust backends keep this crate usable on stable Rust while `std::simd` remains
+//! nightly-only ([rust-lang/rust#86656](https://github.com/rust-lang/rust/issues/86656)).
 
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
@@ -19,27 +19,66 @@ use broomstick_core::Float;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm;
+
+#[cfg(target_arch = "x86_64")]
+mod x86_64;
+
 mod portable;
 
 #[cfg(target_arch = "aarch64")]
 use neon as backend;
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
 use portable as backend;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use wasm as backend;
+#[cfg(target_arch = "x86_64")]
+use x86_64 as backend;
 
 // Positive infinity has all exponent bits set and zero sign and fraction bits.
 const F64_EXP_MASK: u64 = f64::INFINITY.to_bits();
 const F32_EXP_MASK: u32 = f32::INFINITY.to_bits();
 
+// Exact power-of-two scaling bands for overflow/underflow-safe Euclidean norms.
+// Multiplying by exact powers of two introduces zero rounding error.
+const F64_HI_THRESH: f64 = f64::from_bits((1023 + 500) << 52);
+const F64_LO_THRESH: f64 = f64::from_bits((1023 - 500) << 52);
+const F64_HI_SCALE: f64 = f64::from_bits((1023 - 600) << 52);
+const F64_HI_INV_SCALE: f64 = f64::from_bits((1023 + 600) << 52);
+const F64_LO_SCALE: f64 = f64::from_bits((1023 + 600) << 52);
+const F64_LO_INV_SCALE: f64 = f64::from_bits((1023 - 600) << 52);
+
+const F32_HI_THRESH: f32 = f32::from_bits((127 + 50) << 23);
+const F32_LO_THRESH: f32 = f32::from_bits((127 - 50) << 23);
+const F32_HI_SCALE: f32 = f32::from_bits((127 - 72) << 23);
+const F32_HI_INV_SCALE: f32 = f32::from_bits((127 + 72) << 23);
+const F32_LO_SCALE: f32 = f32::from_bits((127 + 96) << 23);
+const F32_LO_INV_SCALE: f32 = f32::from_bits((127 - 96) << 23);
+
 trait Kernels: Sized {
     fn linear(src: &[Self], dst: &mut [Self], scale: f64, divide: bool);
     fn affine(src: &[Self], dst: &mut [Self], scale: f64, offset: f64, inverse: bool);
+    fn axpy(a: Self, x: &[Self], y: &mut [Self]);
+    fn axpby(a: Self, x: &[Self], b: Self, y: &[Self], dst: &mut [Self]);
+    fn fma(a: &[Self], b: &[Self], c: &[Self], dst: &mut [Self]);
+    fn abs_slice(src: &[Self], dst: &mut [Self]);
+    fn clamp_slice(src: &[Self], dst: &mut [Self], lo: Self, hi: Self);
+    fn prefix_sum(src: &[Self], dst: &mut [Self]);
     fn finite(src: &[Self]) -> bool;
     fn extrema(src: &[Self]) -> Option<(Self, Self)>;
+    fn max_abs_val(src: &[Self]) -> Option<Self>;
     fn sum(src: &[Self]) -> Self;
+    fn sum_abs_val(src: &[Self]) -> Self;
     fn dot(a: &[Self], b: &[Self]) -> Self;
+    fn l2_norm(src: &[Self]) -> Self;
 }
 
-/// Scalar supported by the four-lane kernels. Implemented for f32 and f64.
+/// Scalar supported by the four-lane kernels. Implemented for `f32` and `f64`.
 #[expect(
     private_bounds,
     reason = "only checked entry points may invoke the kernels"
@@ -50,8 +89,10 @@ macro_rules! kernels {
     (
         $f:ty,
         $scale:ident, $affine:ident,
-        $finite:ident, $extrema:ident,
-        $sum:ident, $dot:ident $(,)?
+        $axpy:ident, $axpby:ident, $fma:ident,
+        $abs:ident, $clamp:ident, $prefix_sum:ident,
+        $finite:ident, $extrema:ident, $max_abs:ident,
+        $sum:ident, $sum_abs:ident, $dot:ident, $norm_l2:ident $(,)?
     ) => {
         impl SimdScalar for $f {}
 
@@ -67,6 +108,36 @@ macro_rules! kernels {
             }
 
             #[inline]
+            fn axpy(a: Self, x: &[Self], y: &mut [Self]) {
+                backend::$axpy(a, x, y);
+            }
+
+            #[inline]
+            fn axpby(a: Self, x: &[Self], b: Self, y: &[Self], dst: &mut [Self]) {
+                backend::$axpby(a, x, b, y, dst);
+            }
+
+            #[inline]
+            fn fma(a: &[Self], b: &[Self], c: &[Self], dst: &mut [Self]) {
+                backend::$fma(a, b, c, dst);
+            }
+
+            #[inline]
+            fn abs_slice(src: &[Self], dst: &mut [Self]) {
+                backend::$abs(src, dst);
+            }
+
+            #[inline]
+            fn clamp_slice(src: &[Self], dst: &mut [Self], lo: Self, hi: Self) {
+                backend::$clamp(src, dst, lo, hi);
+            }
+
+            #[inline]
+            fn prefix_sum(src: &[Self], dst: &mut [Self]) {
+                backend::$prefix_sum(src, dst);
+            }
+
+            #[inline]
             fn finite(src: &[Self]) -> bool {
                 backend::$finite(src)
             }
@@ -77,13 +148,28 @@ macro_rules! kernels {
             }
 
             #[inline]
+            fn max_abs_val(src: &[Self]) -> Option<Self> {
+                backend::$max_abs(src)
+            }
+
+            #[inline]
             fn sum(src: &[Self]) -> Self {
                 backend::$sum(src)
             }
 
             #[inline]
+            fn sum_abs_val(src: &[Self]) -> Self {
+                backend::$sum_abs(src)
+            }
+
+            #[inline]
             fn dot(a: &[Self], b: &[Self]) -> Self {
                 backend::$dot(a, b)
+            }
+
+            #[inline]
+            fn l2_norm(src: &[Self]) -> Self {
+                backend::$norm_l2(src)
             }
         }
     };
@@ -93,20 +179,38 @@ kernels!(
     f32,
     linear_scale_f32,
     affine_f32,
+    axpy_f32,
+    axpby_f32,
+    fma_f32,
+    abs_f32,
+    clamp_f32,
+    prefix_sum_f32,
     all_finite_f32,
     min_max_f32,
+    max_abs_f32,
     sum_blocked_neumaier_f32,
+    sum_abs_f32,
     dot_blocked_neumaier_f32,
+    norm_l2_f32,
 );
 
 kernels!(
     f64,
     linear_scale_f64,
     affine_f64,
+    axpy_f64,
+    axpby_f64,
+    fma_f64,
+    abs_f64,
+    clamp_f64,
+    prefix_sum_f64,
     all_finite_f64,
     min_max_f64,
+    max_abs_f64,
     sum_blocked_neumaier_f64,
+    sum_abs_f64,
     dot_blocked_neumaier_f64,
+    norm_l2_f64,
 );
 
 pub use broomstick_sum::LengthMismatch;
@@ -146,7 +250,7 @@ pub fn divide_into<F: SimdScalar>(
     Ok(())
 }
 
-/// Compute x × scale + offset for each input.
+/// Compute `x * scale + offset` for each input using binary64 intermediates.
 ///
 /// Reuse the output buffer across calls. No temporary allocation is needed.
 ///
@@ -185,7 +289,7 @@ pub fn affine_into<F: SimdScalar>(
     Ok(())
 }
 
-/// Compute (x − offset) / scale for each input.
+/// Compute `(x - offset) / scale` for each input using binary64 intermediates.
 ///
 /// # Errors
 ///
@@ -202,19 +306,133 @@ pub fn inverse_affine_into<F: SimdScalar>(
     Ok(())
 }
 
+/// Update `y[i] = a * x[i] + y[i]` in place using IEEE working-precision
+/// multiply and add (bit-identical across all SIMD backends).
+///
+/// # Errors
+///
+/// A length mismatch leaves `y` unchanged.
+#[inline]
+pub fn axpy_into<F: SimdScalar>(a: F, x: &[F], y: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(x.len(), y.len())?;
+    F::axpy(a, x, y);
+    Ok(())
+}
+
+/// Compute `dst[i] = a * x[i] + b * y[i]` using IEEE working-precision
+/// arithmetic (bit-identical across all SIMD backends).
+///
+/// # Errors
+///
+/// Any length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn axpby_into<F: SimdScalar>(
+    a: F,
+    x: &[F],
+    b: F,
+    y: &[F],
+    dst: &mut [F],
+) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(x.len(), y.len())?;
+    LengthMismatch::check(x.len(), dst.len())?;
+    F::axpby(a, x, b, y, dst);
+    Ok(())
+}
+
+/// Compute single-rounding IEEE fused multiply-add `dst[i] = a[i].mul_add(b[i], c[i])`.
+///
+/// # Errors
+///
+/// Any length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn fma_into<F: SimdScalar>(
+    a: &[F],
+    b: &[F],
+    c: &[F],
+    dst: &mut [F],
+) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(a.len(), b.len())?;
+    LengthMismatch::check(a.len(), c.len())?;
+    LengthMismatch::check(a.len(), dst.len())?;
+    F::fma(a, b, c, dst);
+    Ok(())
+}
+
+/// Clear the sign bit of each element (`dst[i] = |src[i]|`).
+///
+/// # Errors
+///
+/// A length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn abs_into<F: SimdScalar>(src: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), dst.len())?;
+    F::abs_slice(src, dst);
+    Ok(())
+}
+
+/// Clamp each element of `src` to `[lo, hi]`, preserving `NaN` elements.
+///
+/// # Panics
+///
+/// Panics if `!(lo <= hi)` (matching `f64::clamp` / `f32::clamp`).
+///
+/// # Errors
+///
+/// A length mismatch leaves `dst` unchanged (checked before evaluating bounds).
+#[inline]
+pub fn clamp_into<F: SimdScalar>(
+    src: &[F],
+    dst: &mut [F],
+    lo: F,
+    hi: F,
+) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), dst.len())?;
+    assert!(lo <= hi, "clamp bounds must satisfy lo <= hi");
+    F::clamp_slice(src, dst, lo, hi);
+    Ok(())
+}
+
+/// Compute the inclusive compensated (Neumaier) running prefix sum into `dst`.
+///
+/// # Errors
+///
+/// A length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn prefix_sum_into<F: SimdScalar>(src: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), dst.len())?;
+    F::prefix_sum(src, dst);
+    Ok(())
+}
+
 /// Whether every element is finite.
+#[inline]
 pub fn all_finite<F: SimdScalar>(x: &[F]) -> bool {
     F::finite(x)
 }
 
-/// Extrema, ignoring NaNs unless all elements are NaN. Empty slices return None.
+/// Extrema, ignoring NaNs unless all elements are NaN. Empty slices return `None`.
+#[inline]
 pub fn min_max<F: SimdScalar>(x: &[F]) -> Option<(F, F)> {
     F::extrema(x)
 }
 
-/// Sum with four independent compensation lanes.
+/// Maximum absolute value (`L∞` norm), ignoring NaNs unless all elements are
+/// NaN (which returns `Some(NaN)`). Empty slices return `None`.
+#[inline]
+pub fn max_abs<F: SimdScalar>(x: &[F]) -> Option<F> {
+    F::max_abs_val(x)
+}
+
+/// Sum with four independent Neumaier compensation lanes.
+#[inline]
 pub fn sum_blocked_neumaier<F: SimdScalar>(x: &[F]) -> F {
     F::sum(x)
+}
+
+/// Sum of absolute values (`L1` norm) with four independent Neumaier lanes.
+#[inline]
+pub fn sum_abs<F: SimdScalar>(x: &[F]) -> F {
+    F::sum_abs_val(x)
 }
 
 /// Four-lane compensated dot product of two equal-length slices.
@@ -222,9 +440,19 @@ pub fn sum_blocked_neumaier<F: SimdScalar>(x: &[F]) -> F {
 /// # Errors
 ///
 /// Returns [`LengthMismatch`] for unequal input lengths.
+#[inline]
 pub fn dot_blocked_neumaier<F: SimdScalar>(x: &[F], y: &[F]) -> Result<F, LengthMismatch> {
     LengthMismatch::check(x.len(), y.len())?;
     Ok(F::dot(x, y))
+}
+
+/// Overflow/underflow-safe 4-lane compensated Euclidean (`L2`) norm.
+///
+/// Returns `0.0` for empty slices, `NaN` if any element is `NaN`, and `+inf`
+/// if any element is infinite (with no `NaN`).
+#[inline]
+pub fn norm_l2<F: SimdScalar>(x: &[F]) -> F {
+    F::l2_norm(x)
 }
 
 #[cfg(test)]
@@ -243,15 +471,21 @@ mod tests {
         assert_eq!(divide_into(&[1.], &mut y, 2.), Err(err));
         assert_eq!(affine_into(&[1.], &mut y, 2., 3.), Err(err));
         assert_eq!(inverse_affine_into(&[1.], &mut y, 2., 3.), Err(err));
+        assert_eq!(axpy_into(2.0_f32, &[1.], &mut y), Err(err));
+        assert_eq!(axpby_into(2.0_f32, &[1.], 3.0, &[1.], &mut y), Err(err));
+        assert_eq!(fma_into(&[1.], &[1.], &[1.], &mut y), Err(err));
+        assert_eq!(abs_into(&[1.], &mut y), Err(err));
+        assert_eq!(clamp_into(&[1.], &mut y, 0.0, 1.0), Err(err));
+        assert_eq!(prefix_sum_into(&[1.], &mut y), Err(err));
         assert_eq!(dot_blocked_neumaier(&[1.], &y), Err(err));
         assert_eq!(y, [42.; 2]);
     }
 
     #[test]
-    fn forward_and_inverse() {
-        let x = [-1., 0., 1., 2., 3.];
-        let mut y = [0.; 5];
-        let mut z = [0.; 5];
+    fn forward_inverse_scans_linear_combos_and_norms() {
+        let x = [-1.0_f64, 0.0, 1.0, 2.0, 3.0];
+        let mut y = [0.0_f64; 5];
+        let mut z = [0.0_f64; 5];
 
         affine_into(&x, &mut y, 2., 5.).unwrap();
         inverse_affine_into(&y, &mut z, 2., 5.).unwrap();
@@ -259,9 +493,58 @@ mod tests {
         assert_eq!(z, x);
         assert!(all_finite(&z));
         assert_eq!(min_max(&z), Some((-1., 3.)));
+        assert_eq!(max_abs(&z), Some(3.0));
         assert_eq!(sum_blocked_neumaier(&z), 5.);
+        assert_eq!(sum_abs(&z), 7.0);
+
+        // Compensated prefix sum retains tiny increment across 1e16 cancellation.
+        let mut ps = [0.0_f64; 4];
+        prefix_sum_into(&[1e16_f64, 1.0, -1e16, 2.0], &mut ps).unwrap();
+        assert_eq!(ps, [1e16, 1e16, 1.0, 3.0]);
+
+        // axpy, axpby, fma, abs, clamp
+        let mut acc = [10.0_f64, 20.0, 30.0, 40.0, 50.0];
+        axpy_into(2.0, &x, &mut acc).unwrap();
+        assert_eq!(acc, [8.0, 20.0, 32.0, 44.0, 56.0]);
+
+        let mut comb = [0.0_f64; 5];
+        axpby_into(2.0, &x, -1.0, &acc, &mut comb).unwrap();
+        assert_eq!(comb, [-10.0, -20.0, -30.0, -40.0, -50.0]);
+
+        // True single-rounding FMA: (1 + eps) * (1 - eps) - 1 == -eps^2
+        let e = f64::EPSILON;
+        let mut fma_out = [0.0_f64; 1];
+        fma_into(&[1.0 + e], &[1.0 - e], &[-1.0], &mut fma_out).unwrap();
+        assert_eq!(fma_out[0], -e * e);
+
+        let mut abs_out = [0.0_f64; 5];
+        abs_into(&x, &mut abs_out).unwrap();
+        assert_eq!(abs_out, [1.0, 0.0, 1.0, 2.0, 3.0]);
+
+        let mut clamp_out = [0.0_f64; 5];
+        clamp_into(&[-5.0, -0.5, 0.5, 5.0, f64::NAN], &mut clamp_out, 0.0, 1.0).unwrap();
+        assert_eq!(clamp_out[..4], [0.0, 0.0, 0.5, 1.0]);
+        assert!(clamp_out[4].is_nan());
+
+        // Overflow/underflow-safe L2 norm in both precisions.
+        assert_eq!(norm_l2::<f64>(&[]), 0.0);
+        assert_eq!(norm_l2(&[3.0_f64, 4.0]), 5.0);
+        assert!((norm_l2(&[3.0e300_f64, 4.0e300]) / 5.0e300 - 1.0).abs() <= 2.0 * f64::EPSILON);
+        assert!((norm_l2(&[3.0e-300_f64, 4.0e-300]) / 5.0e-300 - 1.0).abs() <= 2.0 * f64::EPSILON);
+        assert_eq!(norm_l2(&[f64::from_bits(1)]), f64::from_bits(1));
+        assert_eq!(norm_l2(&[f32::from_bits(1)]), f32::from_bits(1));
+        assert!((norm_l2(&[3.0e35_f32, 4.0e35]) / 5.0e35 - 1.0).abs() <= 2.0 * f32::EPSILON);
+        assert!(norm_l2(&[f64::INFINITY, f64::NAN]).is_nan());
+        assert_eq!(norm_l2(&[1.0_f64, f64::NEG_INFINITY]), f64::INFINITY);
     }
 }
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    any(
+        target_arch = "aarch64",
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )
+))]
 mod parity_tests;

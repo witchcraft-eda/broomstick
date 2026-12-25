@@ -1,12 +1,21 @@
 # broomstick-simd
 
-Transform, scan, and compensated-sum slices of `f32` or `f64` using NEON on
-AArch64 and portable Rust elsewhere. Supports `#![no_std]`.
+Transform, scan, linear-combine, and compensated-reduce slices of `f32` or
+`f64` using `aarch64` NEON, `x86_64` AVX2+FMA, `wasm32` `simd128`, and
+bit-identical portable Rust fallback kernels. Supports `#![no_std]`.
 
 ```rust
-use broomstick_simd::scale_into;
+use broomstick_simd::{axpy_into, norm_l2, prefix_sum_into, scale_into};
 
-let mut output = [0.0; 3];
+let mut output = [0.0_f64; 3];
 scale_into(&[1.0, 2.0, 3.0], &mut output, 2.0).unwrap();
 assert_eq!(output, [2.0, 4.0, 6.0]);
+
+axpy_into(0.5, &[2.0, 4.0, 6.0], &mut output).unwrap();
+assert_eq!(output, [3.0, 6.0, 9.0]);
+
+let mut scan = [0.0_f64; 3];
+prefix_sum_into(&[1.0, 2.0, 3.0], &mut scan).unwrap();
+assert_eq!(scan, [1.0, 3.0, 6.0]);
+assert_eq!(norm_l2(&[3.0_f64, 4.0]), 5.0);
 ```

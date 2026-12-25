@@ -87,6 +87,35 @@ fn slices() {
     measure("simd/affine_f64", LEN, || {
         simd::affine_into(black_box(&input), black_box(&mut out), 1.8, 32.).unwrap();
     });
+
+    for &n in &[64usize, 1024, 65536] {
+        let xs: Vec<f64> = (0..n).map(|i| (i as f64 * 0.01).sin()).collect();
+        let ys: Vec<f64> = (0..n).map(|i| (i as f64 * 0.02).cos()).collect();
+        let zs: Vec<f64> = (0..n).map(|i| (i as f64) * 1e-4).collect();
+        let mut dst = vec![0.0_f64; n];
+
+        measure(&format!("simd/axpy_f64/{n}"), n, || {
+            simd::axpy_into(1.5, black_box(&xs), black_box(&mut dst)).unwrap();
+        });
+        measure(&format!("simd/fma_f64/{n}"), n, || {
+            simd::fma_into(
+                black_box(&xs),
+                black_box(&ys),
+                black_box(&zs),
+                black_box(&mut dst),
+            )
+            .unwrap();
+        });
+        measure(&format!("simd/prefix_sum_f64/{n}"), n, || {
+            simd::prefix_sum_into(black_box(&xs), black_box(&mut dst)).unwrap();
+        });
+        measure(&format!("simd/norm_l2_f64/{n}"), n, || {
+            simd::norm_l2(black_box(&xs))
+        });
+        measure(&format!("simd/sum_abs_f64/{n}"), n, || {
+            simd::sum_abs(black_box(&xs))
+        });
+    }
 }
 
 fn interpolation() {

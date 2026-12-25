@@ -3,9 +3,11 @@
 //! These operations extend precision within the exponent range of `f64`.
 //! The transforms recover the exact residual when it and the result fit.
 
-use core::ops::{Add, Div, Mul, Neg, Sub};
+use core::cmp::Ordering;
+use core::fmt::{self, Display, LowerExp, UpperExp, Write as _};
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-use crate::Float;
+use crate::{Field, Float, One, Scaled, Zero};
 
 /// Return the rounded sum and its error in either operand order.
 #[inline]
@@ -124,6 +126,81 @@ impl DoubleDouble {
         )
     }
 
+    /// Return the absolute value, preserving both words.
+    #[inline]
+    pub const fn abs(self) -> Self {
+        if !self.hi.is_finite() {
+            Self {
+                hi: self.hi.abs(),
+                lo: 0.0,
+            }
+        } else if self.hi == 0.0 {
+            Self {
+                hi: 0.0,
+                lo: self.lo.abs(),
+            }
+        } else if self.hi < 0.0 {
+            Self {
+                hi: -self.hi,
+                lo: -self.lo,
+            }
+        } else {
+            self
+        }
+    }
+
+    /// Compute the square root to double-double precision.
+    /// Negative inputs yield NaN and signed zeros are preserved.
+    #[inline]
+    pub fn sqrt(self) -> Self {
+        if self.hi.is_nan() || self.lo.is_nan() {
+            return Self::from(f64::NAN);
+        }
+
+        if self.hi < 0.0 || (self.hi == 0.0 && self.lo < 0.0) {
+            return Self::from(f64::NAN);
+        }
+
+        if self.hi == 0.0 {
+            return if self.lo == 0.0 {
+                Self {
+                    hi: self.hi.sqrt(),
+                    lo: 0.0,
+                }
+            } else {
+                Self::from(self.lo).sqrt()
+            };
+        }
+
+        if !self.hi.is_finite() {
+            return Self::from(self.hi);
+        }
+
+        // Keep `x * x` and its residual strictly inside the normal range.
+        const HIGH_LIMIT: f64 = 1.0e280;
+        const LOW_LIMIT: f64 = 1.0e-280;
+
+        let (scaled, unscale) = if self.hi > HIGH_LIMIT {
+            (self.shifted(-200), 100)
+        } else if self.hi < LOW_LIMIT {
+            (self.shifted(1100), -550)
+        } else {
+            (self, 0)
+        };
+
+        let x = scaled.hi.sqrt();
+        let (x2_hi, x2_lo) = two_prod(x, x);
+        let remainder = (scaled.hi - x2_hi) + (scaled.lo - x2_lo);
+        let (hi, lo) = fast_two_sum(x, remainder / (x + x));
+        let root = Self::new(hi, lo);
+
+        if unscale == 0 {
+            root
+        } else {
+            root.shifted(unscale)
+        }
+    }
+
     #[inline]
     fn product_parts(self, rhs: Self) -> (f64, f64) {
         let (product, error) = two_prod(self.hi, rhs.hi);
@@ -229,6 +306,364 @@ impl Div for DoubleDouble {
     }
 }
 
+impl Default for DoubleDouble {
+    #[inline]
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+impl PartialEq for DoubleDouble {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.hi == other.hi && self.lo == other.lo
+    }
+}
+
+impl PartialOrd for DoubleDouble {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        if self.hi.is_nan() || self.lo.is_nan() || other.hi.is_nan() || other.lo.is_nan() {
+            return None;
+        }
+
+        match self.hi.partial_cmp(&other.hi)? {
+            Ordering::Equal => self.lo.partial_cmp(&other.lo),
+            ordering => Some(ordering),
+        }
+    }
+}
+
+impl AddAssign for DoubleDouble {
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
+
+impl SubAssign for DoubleDouble {
+    #[inline]
+    fn sub_assign(&mut self, rhs: Self) {
+        *self = *self - rhs;
+    }
+}
+
+impl MulAssign for DoubleDouble {
+    #[inline]
+    fn mul_assign(&mut self, rhs: Self) {
+        *self = *self * rhs;
+    }
+}
+
+impl DivAssign for DoubleDouble {
+    #[inline]
+    fn div_assign(&mut self, rhs: Self) {
+        *self = *self / rhs;
+    }
+}
+
+impl Zero for DoubleDouble {
+    const ZERO: Self = Self { hi: 0.0, lo: 0.0 };
+
+    #[inline]
+    fn is_zero(&self) -> bool {
+        self.hi == 0.0 && self.lo == 0.0
+    }
+}
+
+impl One for DoubleDouble {
+    const ONE: Self = Self { hi: 1.0, lo: 0.0 };
+
+    #[inline]
+    fn is_one(&self) -> bool {
+        self.hi == 1.0 && self.lo == 0.0
+    }
+}
+
+impl Field for DoubleDouble {}
+
+const MAX_DISPLAY_DIGITS: usize = 31;
+
+fn pow10_scaled(mut exp: u32) -> Scaled<DoubleDouble> {
+    let mut result = Scaled::from_dd(DoubleDouble::ONE);
+    let mut base = Scaled::from_dd(DoubleDouble::from(10.0));
+
+    while exp != 0 {
+        if exp & 1 != 0 {
+            result = result.wide_product(base);
+        }
+        exp >>= 1;
+        if exp != 0 {
+            base = base.wide_product(base);
+        }
+    }
+
+    result
+}
+
+fn normalize_decimal(x: DoubleDouble) -> (DoubleDouble, i32) {
+    let lead = if x.hi == 0.0 { x.lo } else { x.hi };
+    let mut exp10 = lead.log10().floor() as i32;
+    let sx = Scaled::from_dd(x);
+    let mut y = if exp10 > 0 {
+        sx.wide_quotient(pow10_scaled(exp10 as u32)).to_dd()
+    } else if exp10 < 0 {
+        sx.wide_product(pow10_scaled((-exp10) as u32)).to_dd()
+    } else {
+        x
+    };
+
+    let ten = DoubleDouble::from(10.0);
+    while y >= ten {
+        y /= ten;
+        exp10 += 1;
+    }
+    while y < DoubleDouble::ONE {
+        y *= ten;
+        exp10 -= 1;
+    }
+
+    (y, exp10)
+}
+
+fn extract_digits(mut y: DoubleDouble, count: usize) -> ([u8; MAX_DISPLAY_DIGITS], bool) {
+    debug_assert!((1..=MAX_DISPLAY_DIGITS).contains(&count));
+    let mut digits = [0_u8; MAX_DISPLAY_DIGITS];
+    let ten = DoubleDouble::from(10.0);
+
+    for slot in digits.iter_mut().take(count) {
+        let mut d = y.hi.floor();
+        if d == y.hi && y.lo < 0.0 {
+            d -= 1.0;
+        }
+        let digit = (d as i32).clamp(0, 9) as u8;
+        *slot = digit;
+        y = (y - DoubleDouble::from(f64::from(digit))) * ten;
+    }
+
+    if y < DoubleDouble::from(5.0) {
+        return (digits, false);
+    }
+
+    for slot in digits[..count].iter_mut().rev() {
+        if *slot < 9 {
+            *slot += 1;
+            return (digits, false);
+        }
+        *slot = 0;
+    }
+
+    digits[0] = 1;
+    (digits, true)
+}
+
+fn push_scientific(buf: &mut String, digits: &[u8], exp10: i32, prec: Option<usize>, marker: char) {
+    buf.push((b'0' + digits[0]) as char);
+
+    match prec {
+        Some(0) => {}
+        Some(p) => {
+            buf.push('.');
+            for i in 0..p {
+                let d = digits.get(i + 1).copied().unwrap_or(0);
+                buf.push((b'0' + d) as char);
+            }
+        }
+        None => {
+            if digits.len() > 1 {
+                buf.push('.');
+                for &d in &digits[1..] {
+                    buf.push((b'0' + d) as char);
+                }
+            }
+        }
+    }
+
+    let _ = write!(buf, "{marker}{exp10}");
+}
+
+fn push_fixed(buf: &mut String, digits: &[u8], exp10: i32, prec: Option<usize>) {
+    if exp10 >= 0 {
+        let int_len = (exp10 + 1) as usize;
+        for i in 0..int_len {
+            let d = digits.get(i).copied().unwrap_or(0);
+            buf.push((b'0' + d) as char);
+        }
+
+        match prec {
+            Some(0) => {}
+            Some(p) => {
+                buf.push('.');
+                for i in 0..p {
+                    let d = digits.get(int_len + i).copied().unwrap_or(0);
+                    buf.push((b'0' + d) as char);
+                }
+            }
+            None => {
+                if digits.len() > int_len {
+                    buf.push('.');
+                    for &d in &digits[int_len..] {
+                        buf.push((b'0' + d) as char);
+                    }
+                }
+            }
+        }
+    } else {
+        buf.push('0');
+        let leading_zeros = (-exp10 - 1) as usize;
+
+        match prec {
+            Some(0) => {}
+            Some(p) => {
+                buf.push('.');
+                for i in 0..p {
+                    let d = if i < leading_zeros {
+                        0
+                    } else {
+                        digits.get(i - leading_zeros).copied().unwrap_or(0)
+                    };
+                    buf.push((b'0' + d) as char);
+                }
+            }
+            None => {
+                buf.push('.');
+                for _ in 0..leading_zeros {
+                    buf.push('0');
+                }
+                for &d in digits {
+                    buf.push((b'0' + d) as char);
+                }
+            }
+        }
+    }
+}
+
+impl DoubleDouble {
+    fn is_nonnegative(self) -> bool {
+        if self.hi == 0.0 {
+            if self.lo == 0.0 {
+                self.hi.is_sign_positive()
+            } else {
+                self.lo.is_sign_positive()
+            }
+        } else {
+            self.hi.is_sign_positive()
+        }
+    }
+
+    fn fmt_exp(self, f: &mut fmt::Formatter<'_>, marker: char) -> fmt::Result {
+        if !self.hi.is_finite() || (self.hi == 0.0 && self.lo == 0.0) {
+            return if marker == 'e' {
+                LowerExp::fmt(&self.hi, f)
+            } else {
+                UpperExp::fmt(&self.hi, f)
+            };
+        }
+
+        let (y, mut exp10) = normalize_decimal(self.abs());
+        let prec = f.precision();
+        let count = prec
+            .map_or(MAX_DISPLAY_DIGITS, |p| p.saturating_add(1).min(MAX_DISPLAY_DIGITS));
+        let (digits, carried) = extract_digits(y, count);
+        if carried {
+            exp10 += 1;
+        }
+
+        let mut len = count;
+        if prec.is_none() {
+            while len > 1 && digits[len - 1] == 0 {
+                len -= 1;
+            }
+        }
+
+        let mut buf = String::with_capacity(len + 16);
+        push_scientific(&mut buf, &digits[..len], exp10, prec, marker);
+        f.pad_integral(self.is_nonnegative(), "", &buf)
+    }
+}
+
+impl Display for DoubleDouble {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.hi.is_finite() || (self.hi == 0.0 && self.lo == 0.0) {
+            return Display::fmt(&self.hi, f);
+        }
+
+        let (y, mut exp10) = normalize_decimal(self.abs());
+        let mut buf = String::with_capacity(MAX_DISPLAY_DIGITS + 16);
+
+        if let Some(prec) = f.precision() {
+            let needed = i64::from(exp10) + 1 + prec as i64;
+
+            if needed < 0 {
+                buf.push('0');
+                if prec > 0 {
+                    buf.push('.');
+                    for _ in 0..prec {
+                        buf.push('0');
+                    }
+                }
+            } else if needed == 0 {
+                if y >= DoubleDouble::from(5.0) {
+                    if prec == 0 {
+                        buf.push('1');
+                    } else {
+                        buf.push_str("0.");
+                        for _ in 1..prec {
+                            buf.push('0');
+                        }
+                        buf.push('1');
+                    }
+                } else {
+                    buf.push('0');
+                    if prec > 0 {
+                        buf.push('.');
+                        for _ in 0..prec {
+                            buf.push('0');
+                        }
+                    }
+                }
+            } else {
+                let count = (needed as usize).min(MAX_DISPLAY_DIGITS);
+                let (digits, carried) = extract_digits(y, count);
+                if carried {
+                    exp10 += 1;
+                }
+                push_fixed(&mut buf, &digits[..count], exp10, Some(prec));
+            }
+        } else {
+            let (digits, carried) = extract_digits(y, MAX_DISPLAY_DIGITS);
+            if carried {
+                exp10 += 1;
+            }
+
+            let mut len = MAX_DISPLAY_DIGITS;
+            while len > 1 && digits[len - 1] == 0 {
+                len -= 1;
+            }
+
+            if (-4..MAX_DISPLAY_DIGITS as i32).contains(&exp10) {
+                push_fixed(&mut buf, &digits[..len], exp10, None);
+            } else {
+                push_scientific(&mut buf, &digits[..len], exp10, None, 'e');
+            }
+        }
+
+        f.pad_integral(self.is_nonnegative(), "", &buf)
+    }
+}
+
+impl LowerExp for DoubleDouble {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_exp(f, 'e')
+    }
+}
+
+impl UpperExp for DoubleDouble {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_exp(f, 'E')
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DoubleDouble as D, two_prod, two_sum};
@@ -292,5 +727,132 @@ mod tests {
         assert_eq!((factor - one).rounded(), tiny);
         assert_eq!((factor * factor - one).rounded(), 2.0 * tiny);
         assert_eq!((one / factor - one).rounded(), -tiny);
+    }
+
+    #[test]
+    fn assign_ops_ordering_abs_and_real_field_traits() {
+        use crate::{One, Real, Zero};
+
+        let zero = D::ZERO;
+        let one = D::ONE;
+        let eps = f64::EPSILON / 4.0;
+        let slightly_more = one + D::from(eps);
+        let slightly_less = one - D::from(eps);
+
+        assert!(zero.is_zero());
+        assert!(D::default().is_zero());
+        assert!(one.is_one());
+        assert!(!slightly_more.is_one());
+        assert_eq!(zero, D::from(-0.0));
+
+        assert!(slightly_less < one);
+        assert!(one < slightly_more);
+        assert!(D::from(f64::NEG_INFINITY) < -slightly_more);
+        assert!(slightly_more < D::from(f64::INFINITY));
+        assert!(D::from(f64::NAN).partial_cmp(&one).is_none());
+        assert!(D::new(1.0, f64::NAN).partial_cmp(&D::from(2.0)).is_none());
+        assert_ne!(D::from(f64::NAN), D::from(f64::NAN));
+
+        // abs negates both words together for negative numbers.
+        assert_eq!((-slightly_less).abs(), slightly_less);
+        assert_eq!((-slightly_more).abs(), slightly_more);
+        assert_eq!(D::from(-0.0).abs().rounded().to_bits(), 0);
+        assert_eq!(D::from(f64::NEG_INFINITY).abs(), D::from(f64::INFINITY));
+        assert!(D::from(-f64::NAN).abs().rounded().is_nan());
+
+        let mut acc = one;
+        acc += D::from(eps);
+        assert_eq!(acc, slightly_more);
+        acc -= D::from(eps);
+        assert_eq!(acc, one);
+        acc *= D::from(3.0);
+        assert_eq!(acc, D::from(3.0));
+        acc /= D::from(3.0);
+        assert_eq!(acc, one);
+
+        // DoubleDouble satisfies Real (and Field/Scalar).
+        fn midpoint<R: Real>(a: R, b: R) -> R {
+            (a + b) / (R::ONE + R::ONE)
+        }
+        assert_eq!(midpoint(slightly_less, slightly_more), one);
+    }
+
+    #[test]
+    fn sqrt_keeps_double_double_precision_across_range() {
+        use crate::{One, Zero};
+
+        let two = D::from(2.0);
+        let root2 = two.sqrt();
+        assert!((root2 * root2 - two).abs() <= D::from(1e-31));
+
+        let perturbed = D::ONE + D::from(f64::EPSILON / 4.0);
+        let r = perturbed.sqrt();
+        assert!((r * r - perturbed).abs() <= D::from(1e-31));
+
+        // Extreme exponents (MAX, MIN_POSITIVE, smallest subnormal, 3 * subnormal).
+        let max_root = D::from(f64::MAX).sqrt();
+        assert!(
+            ((max_root.shifted(-100) * max_root.shifted(-100)) - D::from(f64::MAX).shifted(-200))
+                .abs()
+                <= D::from(f64::MAX).shifted(-200) * D::from(1e-30)
+        );
+
+        let min_root = D::from(f64::MIN_POSITIVE).sqrt();
+        assert_eq!(min_root, D::from(f64::MIN_POSITIVE.sqrt()));
+
+        let tiny = f64::from_bits(1);
+        assert_eq!(D::from(tiny).sqrt(), D::from(tiny.sqrt()));
+        let three_tiny = D::from(3.0 * tiny);
+        let three_tiny_root = three_tiny.sqrt();
+        assert!(
+            ((three_tiny_root.shifted(550) * three_tiny_root.shifted(550))
+                - three_tiny.shifted(1100))
+            .abs()
+                <= three_tiny.shifted(1100) * D::from(1e-30)
+        );
+
+        // Exceptional inputs and signed zeros.
+        assert_eq!(D::ZERO.sqrt().rounded().to_bits(), 0);
+        assert_eq!(D::from(-0.0).sqrt().rounded().to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(D::from(f64::INFINITY).sqrt(), D::from(f64::INFINITY));
+        assert!(D::from(-1.0).sqrt().rounded().is_nan());
+        assert!(D::from(f64::NAN).sqrt().rounded().is_nan());
+    }
+
+    #[test]
+    fn display_and_exp_formatting_preserve_low_word() {
+        use crate::One;
+
+        assert_eq!(format!("{}", D::from(0.0)), "0");
+        assert_eq!(format!("{}", D::from(-0.0)), "-0");
+        assert_eq!(format!("{}", D::from(1.5)), "1.5");
+        assert_eq!(format!("{}", D::from(-42.0)), "-42");
+        assert_eq!(format!("{}", D::ONE / D::from(10.0)), "0.1");
+        assert_eq!(
+            format!("{}", D::ONE / D::from(3.0)),
+            "0.3333333333333333333333333333333"
+        );
+        assert_eq!(
+            format!("{}", D::from(2.0).sqrt()),
+            "1.41421356237309504880168872421"
+        );
+        assert_eq!(
+            format!("{:.30}", D::from(2.0).sqrt()),
+            "1.414213562373095048801688724210"
+        );
+        assert_eq!(
+            format!("{}", D::ONE + D::from(1e-25)),
+            "1.0000000000000000000000001"
+        );
+        assert_eq!(format!("{:.2}", D::from(0.006)), "0.01");
+        assert_eq!(format!("{:.2}", D::from(9.999)), "10.00");
+        assert_eq!(format!("{:.4e}", D::from(2.0).sqrt()), "1.4142e0");
+        assert_eq!(format!("{:.4E}", -D::from(2.0).sqrt()), "-1.4142E0");
+        assert_eq!(format!("{}", D::from(f64::INFINITY)), "inf");
+        assert_eq!(format!("{}", D::from(f64::NAN)), "NaN");
+        // Extreme values format cleanly in scientific notation without panicking.
+        assert!(format!("{}", D::from(f64::MAX)).starts_with("1.7976931348623157"));
+        assert!(format!("{}", D::from(f64::MAX)).ends_with("e308"));
+        assert!(format!("{}", D::from(f64::from_bits(1))).ends_with("e-324"));
     }
 }

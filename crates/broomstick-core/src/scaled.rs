@@ -172,6 +172,21 @@ impl Scaled<DoubleDouble> {
         )
     }
 
+    pub(crate) fn from_dd(value: DoubleDouble) -> Self {
+        Self::normalize_wide(value, 0)
+    }
+
+    pub(crate) fn wide_product(self, rhs: Self) -> Self {
+        Self::normalize_wide(
+            self.fraction * rhs.fraction,
+            self.exponent.saturating_add(rhs.exponent),
+        )
+    }
+
+    pub(crate) fn to_dd(self) -> DoubleDouble {
+        self.fraction.shifted(self.exponent)
+    }
+
     #[must_use]
     pub fn rounded_with_shift(self, shift: i32) -> f64 {
         scale_pow2(self.fraction.rounded(), self.exponent.saturating_add(shift))

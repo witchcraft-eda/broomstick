@@ -208,7 +208,7 @@ fn ln_abs_dd(x: f64, y: f64) -> DoubleDouble {
     let mut norm_sq = DoubleDouble::product_sum(u, u, v, v);
 
     if norm_sq.rounded() >= 2.0 {
-        norm_sq = norm_sq * DoubleDouble::from(0.25);
+        norm_sq *= DoubleDouble::from(0.25);
         k += 1;
     }
 

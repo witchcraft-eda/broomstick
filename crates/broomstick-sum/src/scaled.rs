@@ -84,7 +84,7 @@ impl<F: Float> ScaledSum<F> {
                 continue;
             }
 
-            product = product * DoubleDouble::from(fraction);
+            product *= DoubleDouble::from(fraction);
 
             // Both operands have magnitude below two, so one shift suffices.
             if product.rounded().abs() >= 2.0 {

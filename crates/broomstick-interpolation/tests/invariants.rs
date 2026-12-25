@@ -232,6 +232,7 @@ fn pchip_endpoints_do_not_overflow_near_max_and_stay_monotone() {
     let x = [0., 1., 2.];
     let y = [0., 0.8 * f64::MAX, 0.];
     let slopes = pchip_slopes(&x, &y).unwrap();
+
     assert!(slopes.iter().all(|s| s.is_finite()));
     assert_eq!(slopes[0], f64::MAX);
     assert_eq!(slopes[1], 0.);
@@ -244,9 +245,11 @@ fn pchip_endpoints_do_not_overflow_near_max_and_stay_monotone() {
     )
     .unwrap();
     let mut prev = 0.;
+
     for step in 0..=64 {
         let q = f64::from(step) / 64.;
         let v = curve.sample(q).unwrap();
+
         assert!(v.is_finite() && v >= prev && v <= y[1]);
         prev = v;
     }
@@ -256,6 +259,7 @@ fn pchip_endpoints_do_not_overflow_near_max_and_stay_monotone() {
     // clamped 3 * a = 0.6 * MAX is finite and exact.
     let slopes2 =
         pchip_slopes(&[0., 0.875, 1.0], &[0., 0.175 * f64::MAX, 0.05 * f64::MAX]).unwrap();
+
     assert!((slopes2[0] / (0.6 * f64::MAX) - 1.).abs() < 1e-14);
 }
 
@@ -265,13 +269,16 @@ fn hermite_preserves_balanced_width_and_slope_products() {
 
     // Large h with tiny normal slope: h * k = 2.0, while t * k alone underflows to 0.
     let (v, _) = hermite(1e-20, 1e305, 0., 1., 0., 2e-305);
+
     assert!((v - 1e-40).abs() <= 1e-55, "got {v:e}");
 
     // Tiny h with huge normal slope: h * m = 1.0, while h * t * r alone underflows to 0.
     let (v, _) = hermite(1e-20, 1e-305, 0., 1., 1e305, 0.);
+
     assert!((v - 1e-20).abs() <= 1e-35, "got {v:e}");
 
     // When h * m overflows but h * t * r is O(1), fallback stays finite.
     let (v, _) = hermite(1e-200, 1e200, 0., 1., 1e200, 0.);
+
     assert!((v / 1e200 - 1.).abs() <= 1e-14, "got {v:e}");
 }

@@ -52,9 +52,11 @@ impl LogCurve {
         kind: Interpolation,
     ) -> Result<Self, Error> {
         super::validate_knots(0, knots.len(), |i| knots[i])?;
+
         if knots[0] <= 0.0 {
             return Err(Error::NonPositiveKnot);
         }
+
         super::validate_values(knots.len(), values.len(), |i| values[i])?;
 
         let x_domain = (knots[0], knots[knots.len() - 1]);
@@ -66,11 +68,13 @@ impl LogCurve {
                 if values.iter().any(|&v| v <= 0.0) {
                     return Err(Error::Outside);
                 }
+
                 values.iter().map(|&v| v.ln()).collect()
             }
         };
 
         let inner = Curve::new(Axis::new(ln_knots, boundary), transformed_y, kind)?;
+
         Ok(Self {
             inner,
             y_scale,
@@ -116,11 +120,13 @@ impl LogCurve {
         if !x.is_finite() {
             return Err(Error::NonFinite);
         }
+
         if x <= 0.0 {
             return Err(Error::Outside);
         }
 
         let y = self.inner.sample_with_cursor(x.ln(), cursor)?;
+
         match self.y_scale {
             LogScale::Linear => Ok(y),
             LogScale::Log => finite(y.exp()),
@@ -142,6 +148,7 @@ impl LogCurve {
         }
 
         let mut cursor = Cursor::default();
+
         for (&x, dst) in xs.iter().zip(out.iter_mut()) {
             *dst = self.sample_with_cursor(x, &mut cursor)?;
         }
@@ -153,6 +160,7 @@ impl LogCurve {
         if !target.is_finite() {
             return None;
         }
+
         match self.y_scale {
             LogScale::Linear => Some(target),
             LogScale::Log => (target > 0.0).then(|| target.ln()),
@@ -166,7 +174,9 @@ impl LogCurve {
         let Some(t) = self.transform_target(target) else {
             return Vec::new();
         };
+
         let (lo, hi) = self.x_domain;
+
         self.inner
             .crossings(t)
             .into_iter()
@@ -180,6 +190,7 @@ impl LogCurve {
     pub fn first_crossing(&self, target: f64) -> Option<f64> {
         let t = self.transform_target(target)?;
         let (lo, hi) = self.x_domain;
+
         self.inner.first_crossing(t).map(|u| u.exp().clamp(lo, hi))
     }
 }

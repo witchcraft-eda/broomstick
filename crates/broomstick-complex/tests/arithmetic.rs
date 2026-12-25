@@ -284,12 +284,14 @@ fn compensated_complex_dot_retains_product_residuals_and_axis_infinities() {
     let e = f64::EPSILON;
     let x = [Complex::new(1.0 + e, 1.0)];
     let y = [Complex::new(1.0 - e, -1.0)];
+
     assert_eq!(dot(&x, &y).unwrap(), Complex::new(-e * e, -2.0));
 
     let inf = hermitian_sum(
         [(Complex::new(1.0_f64, 0.0), Complex::new(f64::INFINITY, 0.0))],
         Accuracy::Compensated,
     );
+
     assert_eq!(inf, Complex::new(f64::INFINITY, 0.0));
 }
 
@@ -298,35 +300,39 @@ fn complex_accumulators_support_merge_extend_and_add_product() {
     use broomstick_sum::{Accumulator, BlockedNeumaier, WideNeumaier};
 
     // Accumulator merge + FromIterator + Extend for Complex<f64>
-    let mut left: Accumulator<Complex<f64>> =
-        [Complex::new(1e16, -1e16), Complex::new(1.0, 2.0)]
-            .into_iter()
-            .collect();
+    let mut left: Accumulator<Complex<f64>> = [Complex::new(1e16, -1e16), Complex::new(1.0, 2.0)]
+        .into_iter()
+        .collect();
     left.extend([Complex::new(0.5, 0.25)]);
-    let right: Accumulator<Complex<f64>> =
-        [Complex::new(-1e16, 1e16), Complex::new(0.5, 0.75)]
-            .into_iter()
-            .collect();
+
+    let right: Accumulator<Complex<f64>> = [Complex::new(-1e16, 1e16), Complex::new(0.5, 0.75)]
+        .into_iter()
+        .collect();
+
     left.merge(right);
     assert_eq!(left.total(), Complex::new(2.0, 3.0));
 
     // Accumulator::add_product for Complex<f32>, Complex<f64>, and multiple algorithms
     let e64 = f64::EPSILON;
     let mut c64 = Accumulator::new();
+
     c64.add_product(Complex::new(1.0 + e64, 1.0), Complex::new(1.0 - e64, 1.0));
     assert_eq!(c64.total(), Complex::new(-e64 * e64, 2.0));
 
     let e32 = f32::EPSILON;
     let mut c32 = Accumulator::with_algorithm(WideNeumaier);
+
     c32.add_product(Complex::new(1.0 + e32, 1.0), Complex::new(1.0 - e32, 1.0));
     assert_eq!(c32.total(), Complex::new(-e32 * e32, 2.0));
 
     let mut c_blocked = Accumulator::with_algorithm(BlockedNeumaier);
+
     c_blocked.add_product(Complex::new(1.0 + e64, 1.0), Complex::new(1.0 - e64, 1.0));
     assert_eq!(c_blocked.total(), Complex::new(-e64 * e64, 2.0));
 
     // Non-finite complex product follows C99 infinity rules.
     let mut c_inf = Accumulator::new();
+
     c_inf.add_product(Complex::new(1.0_f64, 0.0), Complex::new(f64::INFINITY, 0.0));
     assert_eq!(c_inf.total(), Complex::new(f64::INFINITY, 0.0));
 
@@ -334,9 +340,11 @@ fn complex_accumulators_support_merge_extend_and_add_product() {
     let mut p1 = ProductAccumulator::new();
     p1.add_product(Complex::new(f64::MAX, 0.0), Complex::new(2.0, 1.0));
     p1.add_term(Complex::new(1.0, -2.0));
+
     let mut p2 = ProductAccumulator::new();
     p2.sub_product(Complex::new(f64::MAX, 0.0), Complex::new(2.0, 1.0));
     p2.add_term(Complex::new(3.0, 5.0));
+
     p1.merge(p2);
     assert_eq!(p1.total(), Complex::new(4.0, 3.0));
 }

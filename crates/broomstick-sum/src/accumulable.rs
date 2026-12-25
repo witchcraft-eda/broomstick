@@ -103,19 +103,12 @@ macro_rules! real_accumulation {
 
         impl ProductAccumulable for $ty {
             #[inline]
-            fn accumulate_product<A: SumAlgorithm>(
-                state: &mut Self::State<A>,
-                a: Self,
-                b: Self,
-            ) {
+            fn accumulate_product<A: SumAlgorithm>(state: &mut Self::State<A>, a: Self, b: Self) {
                 let product = a * b;
                 A::add::<Self>(state, product);
 
                 if product.is_finite() && product != 0.0 {
-                    A::add::<Self>(
-                        state,
-                        broomstick_core::Arithmetic::mul_add(a, b, -product),
-                    );
+                    A::add::<Self>(state, broomstick_core::Arithmetic::mul_add(a, b, -product));
                 }
             }
         }

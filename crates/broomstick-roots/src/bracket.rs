@@ -218,14 +218,17 @@ impl<F: Float> Bracket<F> {
         let mut evaluated_start = false;
         let mut start_deriv = None;
         let mut end_deriv = None;
+
         let start = self.prepare(|x| {
             let (value, derivative) = f(x)?;
-            if !evaluated_start {
+
+            if evaluated_start {
+                end_deriv = Some(derivative);
+            } else {
                 start_deriv = Some(derivative);
                 evaluated_start = true;
-            } else {
-                end_deriv = Some(derivative);
             }
+
             Ok(value)
         })?;
 

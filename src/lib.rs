@@ -16,6 +16,13 @@ pub mod complex {
     pub use broomstick_complex::*;
 }
 
+#[cfg(feature = "differentiation")]
+#[doc = include_str!("../docs/differentiation.md")]
+pub mod differentiation {
+    #[doc(inline)]
+    pub use broomstick_differentiation::*;
+}
+
 #[cfg(feature = "interpolation")]
 #[doc = include_str!("../docs/interpolation.md")]
 pub mod interpolation {
@@ -73,13 +80,6 @@ pub use complex::{Complex, Complex32, Complex64};
 
 #[cfg(feature = "interval")]
 pub use interval::Interval;
-
-#[cfg(feature = "differentiation")]
-#[doc = include_str!("../docs/differentiation.md")]
-pub mod differentiation {
-    #[doc(inline)]
-    pub use broomstick_differentiation::*;
-}
 
 /// Commonly used traits and core types for convenient glob imports.
 pub mod prelude {

@@ -41,13 +41,17 @@ fn newton_quadratic<F: Float>(a: F, fa: F, b: F, fb: F, d: F, fd: F, steps: usiz
     };
 
     let two = F::from_f64(2.0);
+
     for _ in 0..steps {
         let pc = fa + (c - a) * (f_ab + quad * (c - b));
         let dpc = f_ab + quad * (two * c - a - b);
+
         if !dpc.is_finite() || dpc == F::ZERO {
             return secant_step(a, fa, b, fb);
         }
+
         c -= pc / dpc;
+
         if !c.is_finite() {
             return secant_step(a, fa, b, fb);
         }
@@ -93,6 +97,7 @@ fn clamp_interior<F: Float>(c: F, a: F, b: F, adjacent: F, margin: F) -> F {
         chosen
     } else {
         let mid = a.midpoint(b);
+
         if mid > a && mid < b { mid } else { adjacent }
     }
 }
@@ -153,6 +158,7 @@ fn evaluate_probe<F: Float, E>(
     };
 
     let bracket = if y == F::ZERO { (x, x) } else { (na, nb) };
+
     if let Some(report) = options.residual(x, y, bracket, *evals) {
         return Ok(Probe::Done(report));
     }
@@ -211,9 +217,7 @@ pub(super) fn search<F: Float, E>(
 
         // Step 1: Cubic interpolation (if 4 distinct residuals), else quadratic.
         let c1 = e_point
-            .filter(|&(_, fe)| {
-                fa != fb && fa != fd && fa != fe && fb != fd && fb != fe && fd != fe
-            })
+            .filter(|&(_, fe)| fa != fb && fa != fd && fa != fe && fb != fd && fb != fe && fd != fe)
             .and_then(|(e, fe)| inverse_cubic(a, fa, b, fb, d, fd, e, fe))
             .unwrap_or_else(|| {
                 let steps = if e_point.is_some() { 3 } else { 2 };
@@ -238,9 +242,7 @@ pub(super) fn search<F: Float, E>(
 
         // Step 2: Second cubic (or 3-step quadratic) interpolation.
         let c2 = e_point
-            .filter(|&(_, fe)| {
-                fa != fb && fa != fd && fa != fe && fb != fd && fb != fe && fd != fe
-            })
+            .filter(|&(_, fe)| fa != fb && fa != fd && fa != fe && fb != fd && fb != fe && fd != fe)
             .and_then(|(e, fe)| inverse_cubic(a, fa, b, fb, d, fd, e, fe))
             .unwrap_or_else(|| newton_quadratic(a, fa, b, fb, d, fd, 3));
 
@@ -267,10 +269,8 @@ pub(super) fn search<F: Float, E>(
         };
         let sec = (fu / (fb - fa)) * (b - a);
         let double_sec = u - two * sec;
-        let c3 = if double_sec > a
-            && double_sec < b
-            && (double_sec - u).abs() <= half * (b - a)
-        {
+
+        let c3 = if double_sec > a && double_sec < b && (double_sec - u).abs() <= half * (b - a) {
             double_sec
         } else {
             a.midpoint(b)
@@ -298,8 +298,10 @@ pub(super) fn search<F: Float, E>(
         } else {
             (half * b - half * a) <= half * (half * prev_width)
         };
+
         if !shrunk {
             let mid = a.midpoint(b);
+
             match evaluate_probe(a, fa, b, fb, gb, mid, options, &mut evals, &mut f)? {
                 Probe::Done(report) => return Ok(report),
                 Probe::Exhausted => break,

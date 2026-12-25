@@ -70,8 +70,10 @@ impl<F> Iterator for RealRootsIter<F> {
         if self.front >= self.back {
             return None;
         }
+
         let item = self.items[self.front].take();
         self.front += 1;
+
         item
     }
 
@@ -88,6 +90,7 @@ impl<F> DoubleEndedIterator for RealRootsIter<F> {
         if self.front >= self.back {
             return None;
         }
+
         self.back -= 1;
         self.items[self.back].take()
     }
@@ -150,6 +153,7 @@ pub fn horner<F: Float>(coeffs: &[F], x: F) -> F {
     };
 
     let mut acc = first;
+
     for &c in iter {
         acc = acc.mul_add(x, c);
     }
@@ -221,20 +225,26 @@ fn collect_sorted_roots<F: Float>(raw: &[F]) -> RealRoots<F> {
         if !r.is_finite() {
             continue;
         }
+
         let r = canonical_zero(r);
         let mut pos = len;
+
         while pos > 0 && buf[pos - 1] > r {
             pos -= 1;
         }
+
         if (pos > 0 && buf[pos - 1] == r) || (pos < len && buf[pos] == r) {
             continue;
         }
+
         if len < 3 {
             let mut k = len;
+
             while k > pos {
                 buf[k] = buf[k - 1];
                 k -= 1;
             }
+
             buf[pos] = r;
             len += 1;
         }
@@ -267,6 +277,7 @@ pub fn quadratic_roots<F: Float>(a: F, b: F, c: F) -> RealRoots<F> {
         if b == F::ZERO {
             return RealRoots::None;
         }
+
         let root = Scaled::new(-c).ratio(Scaled::new(b));
         return collect_sorted_roots(&[root]);
     }
@@ -275,6 +286,7 @@ pub fn quadratic_roots<F: Float>(a: F, b: F, c: F) -> RealRoots<F> {
         if b == F::ZERO {
             return RealRoots::One(F::ZERO);
         }
+
         let other = Scaled::new(-b).ratio(Scaled::new(a));
         return collect_sorted_roots(&[F::ZERO, other]);
     }
@@ -298,6 +310,7 @@ pub fn quadratic_roots<F: Float>(a: F, b: F, c: F) -> RealRoots<F> {
     if !b_scaled.is_zero() && eb > 400 {
         let r1 = Scaled::new(-b).ratio(Scaled::new(a));
         let r2 = Scaled::new(-c).ratio(Scaled::new(b));
+
         return collect_sorted_roots(&[r1, r2]);
     }
 
@@ -314,6 +327,7 @@ pub fn quadratic_roots<F: Float>(a: F, b: F, c: F) -> RealRoots<F> {
     if disc.is_zero() {
         let u = -(DoubleDouble::from(bt) / DoubleDouble::from(2.0 * at));
         let r = F::from_f64(scale_pow2(u.rounded(), s));
+
         return collect_sorted_roots(&[r]);
     }
 
@@ -337,23 +351,30 @@ fn polish_monic_cubic(coeffs: &[f64; 4], mut u: f64) -> f64 {
     for _ in 0..3 {
         let (_, deriv) = horner_with_deriv(coeffs, u);
         let val = compensated_horner(coeffs, u);
+
         if val == 0.0 || !val.is_finite() || deriv == 0.0 || !deriv.is_finite() {
             break;
         }
+
         let step = val / deriv;
+
         if !step.is_finite() || step == 0.0 {
             break;
         }
+
         let next = u - step;
+
         if next == u {
             break;
         }
+
         if compensated_horner(coeffs, next).abs() <= val.abs() {
             u = next;
         } else {
             break;
         }
     }
+
     u
 }
 
@@ -379,10 +400,12 @@ pub fn cubic_roots<F: Float>(a: F, b: F, c: F, d: F) -> RealRoots<F> {
     if d == F::ZERO {
         let mut raw = [F::ZERO; 3];
         let mut count = 1usize;
+
         for r in quadratic_roots(a, b, c) {
             raw[count] = r;
             count += 1;
         }
+
         return collect_sorted_roots(&raw[..count]);
     }
 
@@ -394,15 +417,15 @@ pub fn cubic_roots<F: Float>(a: F, b: F, c: F, d: F) -> RealRoots<F> {
     // Scale x = 2^s * u so the monic cubic u^3 + B*u^2 + C*u + D = 0 has
     // |B|, |C|, |D| <= 16 and at least one coefficient of order 1.
     let (_, ea) = decompose(a64);
-    let sb = if b64 != 0.0 {
+    let sb = if b64 == 0.0 {
+        i32::MIN
+    } else {
         decompose(b64).1 - ea
-    } else {
-        i32::MIN
     };
-    let sc = if c64 != 0.0 {
-        (decompose(c64).1 - ea).div_euclid(2)
-    } else {
+    let sc = if c64 == 0.0 {
         i32::MIN
+    } else {
+        (decompose(c64).1 - ea).div_euclid(2)
     };
     let sd = (decompose(d64).1 - ea).div_euclid(3);
     let s = sb.max(sc).max(sd);
@@ -441,6 +464,7 @@ pub fn cubic_roots<F: Float>(a: F, b: F, c: F, d: F) -> RealRoots<F> {
         } else {
             theta + core::f64::consts::TAU / 3.0
         };
+
         2.0 * r.rounded() * crate::Elementary::cos(angle) - beta.rounded()
     } else if disc.is_zero() {
         if p_dd.is_zero() && q_dd.is_zero() {
@@ -463,6 +487,7 @@ pub fn cubic_roots<F: Float>(a: F, b: F, c: F, d: F) -> RealRoots<F> {
         } else {
             r - third_p.rounded() / r
         };
+
         t - beta.rounded()
     };
 
@@ -478,6 +503,7 @@ pub fn cubic_roots<F: Float>(a: F, b: F, c: F, d: F) -> RealRoots<F> {
         } else {
             -d_monic / u0
         };
+
         let fwd_err = b_monic.abs() + u0.abs();
         let back_err = (c2_back.abs() + c_monic.abs()) / u0.abs();
         let b2 = if back_err < fwd_err {
@@ -485,11 +511,13 @@ pub fn cubic_roots<F: Float>(a: F, b: F, c: F, d: F) -> RealRoots<F> {
         } else {
             b_monic + u0
         };
+
         (b2, c2_back)
     };
 
     let mut raw = [F::ZERO; 3];
     let mut count = 0usize;
+
     raw[count] = F::from_f64(scale_pow2(u0, s));
     count += 1;
 
@@ -551,8 +579,10 @@ mod tests {
         let c32 = [1.0_f32, -4.0, 6.0, -4.0, 1.0];
         let x32 = 1.01_f32;
         let exact32 = (x32 - 1.0_f32).powi(4);
+
         let naive32 = horner(&c32, x32);
         let comp32 = compensated_horner(&c32, x32);
+
         assert!((naive32 - exact32).abs() > 0.1 * exact32);
         assert!((comp32 - exact32).abs() <= 32.0 * exact32 * f32::EPSILON);
     }
@@ -560,11 +590,15 @@ mod tests {
     #[test]
     fn quadratic_roots_handles_cancellation_degeneracy_and_extreme_scales() {
         // Classic roots: (x - 1)(x - 3) = x^2 - 4x + 3
-        assert_eq!(quadratic_roots(1.0_f64, -4.0, 3.0), RealRoots::Two(1.0, 3.0));
+        assert_eq!(
+            quadratic_roots(1.0_f64, -4.0, 3.0),
+            RealRoots::Two(1.0, 3.0)
+        );
         // Double root: (x - 2)^2 = x^2 - 4x + 4
         assert_eq!(quadratic_roots(1.0_f64, -4.0, 4.0), RealRoots::One(2.0));
         // No real roots: x^2 + 1
         assert_eq!(quadratic_roots(1.0_f64, 0.0, 1.0), RealRoots::None);
+
         // Degenerate linear and zero polynomials
         assert_eq!(quadratic_roots(0.0_f64, 2.0, -6.0), RealRoots::One(3.0));
         assert_eq!(quadratic_roots(0.0_f64, 0.0, 5.0), RealRoots::None);
@@ -576,6 +610,7 @@ mod tests {
         let RealRoots::Two(r1, r2) = quadratic_roots(1.0_f64, -1e8, 1.0) else {
             panic!("expected two roots");
         };
+
         assert!((r1 - 1e-8).abs() <= 1e-23);
         assert!((r2 - 1e8).abs() <= 1e-7);
 
@@ -585,10 +620,13 @@ mod tests {
         let a = 94_906_265.625_f64;
         let b = -189_812_534.0_f64;
         let c = 94_906_268.375_f64;
+
         assert_eq!(b * b - 4.0 * a * c, 0.0); // naive discriminant completely vanishes
+
         let RealRoots::Two(lo, hi) = quadratic_roots(a, b, c) else {
             panic!("expected two distinct roots");
         };
+
         assert!((lo - 1.0).abs() <= 2.0 * f64::EPSILON);
         assert!((hi - c / a).abs() <= 2.0 * f64::EPSILON);
 
@@ -606,6 +644,7 @@ mod tests {
         let RealRoots::Two(small, large) = quadratic_roots(1e-200_f64, -1.0, 1e-200) else {
             panic!("expected two roots");
         };
+
         assert!((small - 1e-200).abs() <= 1e-215);
         assert!((large - 1e200).abs() <= 1e185);
     }
@@ -614,8 +653,9 @@ mod tests {
     fn cubic_roots_handles_one_two_three_roots_extreme_scales_and_separation() {
         // Three distinct real roots: (x + 2)(x - 1)(x - 5) = x^3 - 4x^2 - 7x + 10
         let roots = cubic_roots(1.0_f64, -4.0, -7.0, 10.0);
-        assert_eq!(roots.len(), 3);
         let v: Vec<f64> = roots.into_iter().collect();
+
+        assert_eq!(roots.len(), 3);
         assert!((v[0] - (-2.0)).abs() <= 1e-14);
         assert!((v[1] - 1.0).abs() <= 1e-14);
         assert!((v[2] - 5.0).abs() <= 1e-14);
@@ -624,12 +664,14 @@ mod tests {
         let RealRoots::One(r) = cubic_roots(1.0_f64, -3.0, 1.0, -3.0) else {
             panic!("expected one root");
         };
+
         assert!((r - 3.0).abs() <= 1e-14);
 
         // Double + simple root: (x - 1)^2 (x - 4) = x^3 - 6x^2 + 9x - 4
         let RealRoots::Two(a, b) = cubic_roots(1.0_f64, -6.0, 9.0, -4.0) else {
             panic!("expected two distinct roots");
         };
+
         assert!((a - 1.0).abs() <= 1e-14);
         assert!((b - 4.0).abs() <= 1e-14);
 
@@ -637,15 +679,16 @@ mod tests {
         let RealRoots::One(r) = cubic_roots(1.0_f64, -6.0, 12.0, -8.0) else {
             panic!("expected one triple root");
         };
+
         assert!((r - 2.0).abs() <= 1e-14);
 
         // Widely separated roots: (x - 1e10)(x - 1)(x - 2)
         // = x^3 - (1e10 + 3)x^2 + (3e10 + 2)x - 2e10
-        let RealRoots::Three(r0, r1, r2) =
-            cubic_roots(1.0_f64, -(1e10 + 3.0), 3e10 + 2.0, -2e10)
+        let RealRoots::Three(r0, r1, r2) = cubic_roots(1.0_f64, -(1e10 + 3.0), 3e10 + 2.0, -2e10)
         else {
             panic!("expected three separated roots");
         };
+
         assert!((r0 - 1.0).abs() <= 1e-12, "r0 = {r0}");
         assert!((r1 - 2.0).abs() <= 1e-12, "r1 = {r1}");
         assert!((r2 - 1e10).abs() <= 1e-4, "r2 = {r2}");
@@ -654,6 +697,7 @@ mod tests {
         let RealRoots::Three(a, b, c) = cubic_roots(1e250_f64, -4e250, -7e250, 10e250) else {
             panic!("expected three scaled roots");
         };
+
         assert!((a - (-2.0)).abs() <= 1e-14);
         assert!((b - 1.0).abs() <= 1e-14);
         assert!((c - 5.0).abs() <= 1e-14);
@@ -661,12 +705,16 @@ mod tests {
         let RealRoots::Three(a, b, c) = cubic_roots(1e-250_f64, -4e-250, -7e-250, 10e-250) else {
             panic!("expected three small-scaled roots");
         };
+
         assert!((a - (-2.0)).abs() <= 1e-14);
         assert!((b - 1.0).abs() <= 1e-14);
         assert!((c - 5.0).abs() <= 1e-14);
 
         // Degenerate cubic -> quadratic, zero root, and non-finite rejection
-        assert_eq!(cubic_roots(0.0_f64, 1.0, -4.0, 3.0), RealRoots::Two(1.0, 3.0));
+        assert_eq!(
+            cubic_roots(0.0_f64, 1.0, -4.0, 3.0),
+            RealRoots::Two(1.0, 3.0)
+        );
         assert_eq!(
             cubic_roots(1.0_f64, -3.0, 2.0, 0.0),
             RealRoots::Three(0.0, 1.0, 2.0)
@@ -676,9 +724,10 @@ mod tests {
 
         // f32 precision check & iterator ergonomics
         let roots32 = cubic_roots(1.0_f32, -4.0, -7.0, 10.0);
+        let rev: Vec<f32> = roots32.iter().rev().collect();
+
         assert_eq!(roots32.len(), 3);
         assert!(!roots32.is_empty());
-        let rev: Vec<f32> = roots32.iter().rev().collect();
         assert!((rev[0] - 5.0).abs() <= 1e-6);
         assert!((rev[1] - 1.0).abs() <= 1e-6);
         assert!((rev[2] - (-2.0)).abs() <= 1e-6);

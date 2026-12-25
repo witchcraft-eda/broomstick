@@ -41,6 +41,7 @@ fn endpoint(a: f64, b: f64, h: f64, k: f64) -> f64 {
     }
 
     let w = h / (h + k);
+
     if a.abs().max(b.abs()) <= f64::MAX / 4. {
         return endpoint_unscaled(a, b, w);
     }
@@ -50,6 +51,7 @@ fn endpoint(a: f64, b: f64, h: f64, k: f64) -> f64 {
     // PCHIP tangent still exceeds MAX, saturating to ±MAX preserves
     // monotonicity because 1 <= |m / a| <= 3.
     let m = endpoint_unscaled(a * 0.25, b * 0.25, w) * 4.;
+
     if m.is_finite() {
         m
     } else {

@@ -20,6 +20,7 @@ impl<F: Float> Default for MinimizeOptions<F> {
     #[inline]
     fn default() -> Self {
         let root_eps = F::EPSILON.sqrt();
+
         Self {
             x_atol: root_eps,
             x_rtol: root_eps,
@@ -162,14 +163,17 @@ pub fn try_minimize_brent<F: Float, E>(
     let mut eval = |x: F| -> Result<F, MinimizeError<E>> {
         let y = f(x).map_err(MinimizeError::Evaluation)?;
         evaluations += 1;
+
         if !y.is_finite() {
             return Err(MinimizeError::NonFinite);
         }
+
         Ok(y)
     };
 
     if a == b {
         let value = eval(a)?;
+
         return Ok(MinimizeReport {
             x: a,
             value,
@@ -188,15 +192,18 @@ pub fn try_minimize_brent<F: Float, E>(
     let mut lo = a;
     let mut hi = b;
 
-    let mut x = (Scaled::from(lo) + Scaled::from(golden) * (Scaled::from(hi) - Scaled::from(lo)))
-        .rounded();
+    let mut x =
+        (Scaled::from(lo) + Scaled::from(golden) * (Scaled::from(hi) - Scaled::from(lo))).rounded();
+
     if x <= lo || x >= hi {
         x = lo.midpoint(hi);
+
         if x <= lo || x >= hi {
             // Adjacent floating-point bounds: pick the better endpoint.
             let flo = eval(lo)?;
             let fhi = eval(hi)?;
             let (best_x, best_f) = if flo <= fhi { (lo, flo) } else { (hi, fhi) };
+
             return Ok(MinimizeReport {
                 x: best_x,
                 value: best_f,
@@ -252,17 +259,20 @@ pub fn try_minimize_brent<F: Float, E>(
         }
 
         let mut use_golden = true;
+
         if e.abs() > tol1 {
             // Attempt inverse parabolic interpolation through (v, fv), (w, fw), (x, fx).
             let r = (x - w) * (fx - fv);
             let mut q = (x - v) * (fx - fw);
             let mut p = (x - v) * q - (x - w) * r;
             q = two * (q - r);
+
             if q > F::ZERO {
                 p = -p;
             } else {
                 q = -q;
             }
+
             let prev_e = e;
             e = d;
 
@@ -276,9 +286,11 @@ pub fn try_minimize_brent<F: Float, E>(
             if step_ok {
                 d = p / q;
                 let u_try = x + d;
+
                 if (u_try - lo) < tol2 || (hi - u_try) < tol2 {
                     d = if x < mid { tol1 } else { -tol1 };
                 }
+
                 use_golden = false;
             }
         }
@@ -289,6 +301,7 @@ pub fn try_minimize_brent<F: Float, E>(
             } else {
                 (Scaled::from(lo) - Scaled::from(x)).rounded()
             };
+
             d = (Scaled::from(golden) * Scaled::from(e)).rounded();
         }
 
@@ -296,6 +309,7 @@ pub fn try_minimize_brent<F: Float, E>(
             x + d
         } else {
             let nudge = tol1.max(F::EPSILON * x.abs());
+
             if d > F::ZERO || (d == F::ZERO && x < mid) {
                 x + nudge
             } else {
@@ -309,6 +323,7 @@ pub fn try_minimize_brent<F: Float, E>(
             } else {
                 lo.midpoint(x)
             };
+
             if u == x || u <= lo || u >= hi {
                 return Ok(MinimizeReport {
                     x,
@@ -330,6 +345,7 @@ pub fn try_minimize_brent<F: Float, E>(
             } else {
                 lo = x;
             }
+
             v = w;
             fv = fw;
             w = x;
@@ -342,6 +358,7 @@ pub fn try_minimize_brent<F: Float, E>(
             } else {
                 hi = u;
             }
+
             if fu <= fw || w == x {
                 v = w;
                 fv = fw;
@@ -361,59 +378,69 @@ mod tests {
 
     #[test]
     fn brent_minimizes_unimodal_asymmetric_flat_and_boundary_functions_in_f64_and_f32() {
-        // 1. Smooth symmetric quadratic in f64
+        // 1. Smooth symmetric quadratic in f64.
         let opts64 = MinimizeOptions::<f64>::default();
         let r = minimize_brent(-5.0_f64, 10.0, opts64, |x| (x - 2.3).powi(2) + 1.5).unwrap();
+
         assert_eq!(r.reason, MinimizeStop::Tolerance);
         assert!((r.x - 2.3).abs() <= 1e-7);
         assert!((r.value - 1.5).abs() <= 1e-14);
         assert!(r.bracket.0 <= r.x && r.x <= r.bracket.1);
         assert!(r.evaluations < 20);
 
-        // 2. Asymmetric function: exp(x) - 2*x has minimum at ln(2)
+        // 2. Asymmetric function: exp(x) - 2*x has minimum at ln(2).
         let r_asym = minimize_brent(-2.0_f64, 5.0, opts64, |x| x.exp() - 2.0 * x).unwrap();
         let target = core::f64::consts::LN_2;
+
         assert!((r_asym.x - target).abs() <= 1e-7);
         assert!((r_asym.value - (2.0 - 2.0 * target)).abs() <= 1e-14);
 
-        // 3. Open-endpoint singularity: x * ln(x) on [0, 1] has minimum at 1/e, never evaluates x=0
+        // 3. Open-endpoint singularity: x * ln(x) on [0, 1] has minimum at 1/e, never evaluates x=0.
         let r_xlnx = minimize_brent(0.0_f64, 1.0, opts64, |x| {
             assert!(x > 0.0 && x < 1.0);
             x * x.ln()
         })
         .unwrap();
         let inv_e = (-1.0_f64).exp();
+
         assert!((r_xlnx.x - inv_e).abs() <= 1e-7);
         assert!((r_xlnx.value - (-inv_e)).abs() <= 1e-14);
 
-        // 4. Flat constant function converges cleanly without NaN
+        // 4. Flat constant function converges cleanly without NaN.
         let r_flat = minimize_brent(-3.0_f64, 4.0, opts64, |_| 7.0).unwrap();
+
         assert_eq!(r_flat.value, 7.0);
         assert!(r_flat.bracket.0 <= r_flat.x && r_flat.x <= r_flat.bracket.1);
 
-        // 5. Boundary minima (monotone increasing and decreasing)
+        // 5. Boundary minima (monotone increasing and decreasing).
         let r_lo = minimize_brent(0.0_f64, 1.0, opts64, |x| x).unwrap();
+
         assert!(r_lo.x <= 1e-7);
         assert_eq!(r_lo.bracket.0, 0.0);
 
         let r_hi = minimize_brent(0.0_f64, 1.0, opts64, |x| -x).unwrap();
+
         assert!((1.0 - r_hi.x) <= 1e-7);
         assert_eq!(r_hi.bracket.1, 1.0);
 
-        // 6. f32 precision check
+        // 6. f32 precision check.
         let opts32 = MinimizeOptions::<f32>::default();
         let r32 = minimize_brent(0.0_f32, 4.0, opts32, |x| (x - 1.75).powi(2) - 2.0).unwrap();
+
         assert!((r32.x - 1.75).abs() <= 1e-3);
         assert!((r32.value - (-2.0)).abs() <= 1e-6);
 
-        // 7. Relative tolerance works across extreme scales (x ~ 1e12)
+        // 7. Relative tolerance works across extreme scales (x ~ 1e12).
         let r_big = minimize_brent(
             0.0_f64,
             2e12,
-            MinimizeOptions::default().with_x_atol(0.0).with_x_rtol(1e-8),
+            MinimizeOptions::default()
+                .with_x_atol(0.0)
+                .with_x_rtol(1e-8),
             |x| ((x - 1e12) / 1e12).powi(2),
         )
         .unwrap();
+
         assert!((r_big.x - 1e12).abs() / 1e12 <= 1e-7);
     }
 
@@ -421,14 +448,15 @@ mod tests {
     fn brent_error_and_edge_cases() {
         let opts = MinimizeOptions::<f64>::default();
 
-        // Singleton interval [a, a]
+        // Singleton interval [a, a].
         let single = minimize_brent(2.5_f64, 2.5, opts, |x| x * x).unwrap();
+
         assert_eq!(single.x, 2.5);
         assert_eq!(single.value, 6.25);
         assert_eq!(single.evaluations, 1);
         assert_eq!(single.iterations, 0);
 
-        // Reversed bounds, nonfinite bounds, invalid tolerances, nonfinite value
+        // Reversed bounds, nonfinite bounds, invalid tolerances, nonfinite value.
         assert_eq!(
             minimize_brent(3.0_f64, 1.0, opts, |x| x),
             Err(MinimizeError::InvalidBounds)
@@ -446,15 +474,16 @@ mod tests {
             Err(MinimizeError::NonFinite)
         );
 
-        // Fallible callback propagation
+        // Fallible callback propagation.
         assert_eq!(
             try_minimize_brent(0.0_f64, 1.0, opts, |_| Err::<f64, _>("eval-err")),
             Err(MinimizeError::Evaluation("eval-err"))
         );
 
-        // Exhausted iteration budget
+        // Exhausted iteration budget.
         assert!(matches!(
-            minimize_brent(0.0_f64, 10.0, opts.with_max_iterations(1), |x| (x - 3.0).powi(2)),
+            minimize_brent(0.0_f64, 10.0, opts.with_max_iterations(1), |x| (x - 3.0)
+                .powi(2)),
             Err(MinimizeError::NoConvergence { iterations: 1, .. })
         ));
     }

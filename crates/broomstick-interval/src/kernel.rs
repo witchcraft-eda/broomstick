@@ -40,10 +40,8 @@ impl<F: EnclosureScalar> Endpoint<F> {
         },
     );
 
-    pub(super) const ONE_BOUNDS: (Self, Self) = (
-        Self { bits: F::ONE_BITS },
-        Self { bits: F::ONE_BITS },
-    );
+    pub(super) const ONE_BOUNDS: (Self, Self) =
+        (Self { bits: F::ONE_BITS }, Self { bits: F::ONE_BITS });
 
     /// Width of the binary representation in bits.
     pub const BITS: u32 = F::SIGN_BITS.ilog2() + 1;
@@ -355,6 +353,7 @@ pub fn round_ratio<F: Binary>(n: u128, d: u128, power: i32, neg: bool, up: bool)
         } else {
             (n, d << (-shift) as u32)
         };
+
         (num / den + u128::from(upward && !num.is_multiple_of(den))) as u64
     } else {
         // Restoring binary long division over the exact k + 1 significand bits.
@@ -367,13 +366,16 @@ pub fn round_ratio<F: Binary>(n: u128, d: u128, power: i32, neg: bool, up: bool)
         };
 
         let mut quot = 0_u64;
+
         for step in 0..=k {
             quot <<= 1;
+
             if rem_hi || rem >= denom {
                 rem = rem.wrapping_sub(denom);
                 rem_hi = false;
                 quot |= 1;
             }
+
             if step < k {
                 rem_hi = (rem >> 127) != 0;
                 rem <<= 1;
@@ -424,6 +426,7 @@ pub fn round<F: Binary>(value: &Rational, up: bool) -> F {
     }
 
     let result: F = encode(q, unit, upward_magnitude);
+
     if neg { negate(result) } else { result }
 }
 
@@ -435,6 +438,7 @@ pub fn add<F: Binary>(a: F, b: F, up: bool) -> F {
     if !is_finite(b) {
         return b;
     }
+
     if is_zero(a) {
         return b;
     }
@@ -497,6 +501,7 @@ fn add_finite<F: Binary>(a: F, b: F, up: bool, halve: bool) -> F {
             (false, false) => magnitude - 1,
             _ => magnitude,
         };
+
         return F::from_bits(magnitude | if negative(a) { F::SIGN_BITS } else { 0 });
     }
 
@@ -570,6 +575,7 @@ pub(super) fn pow_u32<F: Binary>(a: F, mut exp: u32, up: bool) -> F {
     if exp == 0 {
         return one();
     }
+
     if exp == 1 {
         return a;
     }
@@ -583,7 +589,9 @@ pub(super) fn pow_u32<F: Binary>(a: F, mut exp: u32, up: bool) -> F {
         if exp & 1 != 0 {
             acc = multiply(acc, base, upward);
         }
+
         exp >>= 1;
+
         if exp != 0 {
             base = multiply(base, base, upward);
         }
@@ -598,9 +606,11 @@ pub(super) fn hypot_point<F: Binary>(x: F, y: F, up: bool) -> F {
     if !is_finite(x) || !is_finite(y) {
         return infinity(false);
     }
+
     if is_zero(x) {
         return y;
     }
+
     if is_zero(y) {
         return x;
     }
@@ -612,16 +622,21 @@ pub(super) fn hypot_point<F: Binary>(x: F, y: F, up: bool) -> F {
     let e_small = se + sn.ilog2() as i32;
 
     if e_big - e_small > 60 {
-        if !up {
-            return big;
-        }
-        return F::from_bits(big.bits() + 1);
+        return if up {
+            F::from_bits(big.bits() + 1)
+        } else {
+            big
+        };
     }
 
     // Both scaled operands have exponent in [-60, 0], so scaling by 2^-e_big is exact.
     let big_s: F = round_ratio(bn, 1, be - e_big, false, false);
     let small_s: F = round_ratio(sn, 1, se - e_big, false, false);
-    let sum_sq = add(multiply(big_s, big_s, up), multiply(small_s, small_s, up), up);
+    let sum_sq = add(
+        multiply(big_s, big_s, up),
+        multiply(small_s, small_s, up),
+        up,
+    );
     let root_s = sqrt(sum_sq, up);
     let (rn, re) = decode(root_s);
 

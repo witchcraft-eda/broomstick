@@ -1,6 +1,4 @@
-use broomstick_core::{
-    Arithmetic, Elementary, Float, Magnitude, One, ProductBounds, Scaled, Zero,
-};
+use broomstick_core::{Arithmetic, Elementary, Float, Magnitude, One, ProductBounds, Scaled, Zero};
 
 use crate::{LengthMismatch, ProductAccumulator, ProductElement};
 
@@ -126,6 +124,7 @@ fn direct_dot<T: ProductElement, const NORMS: bool>(
         } else {
             (T::Real::ZERO, T::Real::ZERO)
         };
+
         return (None, sa, sb);
     }
 
@@ -172,6 +171,7 @@ fn direct_dot<T: ProductElement, const NORMS: bool>(
         } else {
             (T::Real::ZERO, T::Real::ZERO)
         };
+
         return (None, sa, sb);
     }
 

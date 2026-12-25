@@ -160,9 +160,11 @@ impl<F: EnclosureScalar> Interval<F> {
         if k::is_nan(lo) || k::is_nan(hi) {
             return Err(EnclosureError::NaN);
         }
+
         if k::cmp(lo, hi).is_gt() {
             return Err(EnclosureError::ReversedBounds);
         }
+
         if k::cmp(lo, k::infinity(false)).is_eq() || k::cmp(hi, k::infinity(true)).is_eq() {
             return Err(EnclosureError::InfinitePoint);
         }
@@ -314,6 +316,7 @@ impl<F: EnclosureScalar> Interval<F> {
             } else {
                 k::min(k::abs_bits(a), k::abs_bits(b))
             };
+
             (lo, hi)
         }))
     }
@@ -377,16 +380,23 @@ impl<F: EnclosureScalar> Interval<F> {
 
         let zero = k::zero();
         let b_contains_zero = k::cmp(b_lo, zero).is_le() && k::cmp(b_hi, zero).is_ge();
+
         if !b_contains_zero {
-            return Split::One(Self::raw(Some(corners((a_lo, a_hi), (b_lo, b_hi), k::divide))));
+            return Split::One(Self::raw(Some(corners(
+                (a_lo, a_hi),
+                (b_lo, b_hi),
+                k::divide,
+            ))));
         }
 
         let a_contains_zero = k::cmp(a_lo, zero).is_le() && k::cmp(a_hi, zero).is_ge();
+
         if a_contains_zero {
             return Split::One(Self::entire());
         }
 
         let b_is_zero = k::is_zero(b_lo) && k::is_zero(b_hi);
+
         if b_is_zero {
             return Split::Empty;
         }
@@ -438,6 +448,7 @@ impl<F: EnclosureScalar> Interval<F> {
         if exp == 0 {
             return Ok(Self::ONE);
         }
+
         if exp == 1 {
             return Ok(self);
         }
@@ -450,6 +461,7 @@ impl<F: EnclosureScalar> Interval<F> {
             } else {
                 k::pow_u32(k::min(k::abs_bits(a), k::abs_bits(b)), n, false)
             };
+
             Self::raw(Some((lo, hi)))
         } else {
             Self::raw(Some((k::pow_u32(a, n, false), k::pow_u32(b, n, true))))
@@ -461,6 +473,7 @@ impl<F: EnclosureScalar> Interval<F> {
             if k::cmp(a, k::zero()).is_le() && k::cmp(b, k::zero()).is_ge() {
                 return Err(EnclosureError::DivisionByZero);
             }
+
             Self::ONE.checked_div(positive_power)
         }
     }

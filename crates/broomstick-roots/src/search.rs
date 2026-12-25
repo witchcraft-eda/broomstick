@@ -35,14 +35,17 @@ pub fn try_bracket_outward<F: Float, E>(
     if !x0.is_finite() {
         return Err(Error::NonFinite);
     }
+
     if !initial_step.is_finite() || initial_step <= F::ZERO {
         return Err(Error::InvalidBounds);
     }
 
     let y0 = f(x0).map_err(Error::Evaluation)?;
+
     if !y0.is_finite() {
         return Err(Error::NonFinite);
     }
+
     if y0 == F::ZERO {
         return Ok(Bracket::cached((x0, y0), (x0, y0)));
     }
@@ -59,12 +62,15 @@ pub fn try_bracket_outward<F: Float, E>(
         if cand_r.is_finite() && cand_r > right_x {
             progressed = true;
             let yr = f(cand_r).map_err(Error::Evaluation)?;
+
             if !yr.is_finite() {
                 return Err(Error::NonFinite);
             }
+
             if yr == F::ZERO || (yr > F::ZERO) != (right_y > F::ZERO) {
                 return Ok(Bracket::cached((right_x, right_y), (cand_r, yr)));
             }
+
             (right_x, right_y) = (cand_r, yr);
         }
 
@@ -72,12 +78,15 @@ pub fn try_bracket_outward<F: Float, E>(
         if cand_l.is_finite() && cand_l < left_x {
             progressed = true;
             let yl = f(cand_l).map_err(Error::Evaluation)?;
+
             if !yl.is_finite() {
                 return Err(Error::NonFinite);
             }
+
             if yl == F::ZERO || (yl > F::ZERO) != (left_y > F::ZERO) {
                 return Ok(Bracket::cached((cand_l, yl), (left_x, left_y)));
             }
+
             (left_x, left_y) = (cand_l, yl);
         }
 
@@ -85,6 +94,7 @@ pub fn try_bracket_outward<F: Float, E>(
         if !next_step.is_finite() || (!progressed && next_step == step) {
             break;
         }
+
         step = if next_step == step {
             step.next_float()
         } else {
@@ -129,6 +139,7 @@ pub fn try_scan_brackets<F: Float, E>(
         }
 
         let y = f(x).map_err(Error::Evaluation)?;
+
         if !y.is_finite() {
             return Err(Error::NonFinite);
         }

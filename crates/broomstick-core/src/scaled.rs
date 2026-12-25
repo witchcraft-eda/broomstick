@@ -618,6 +618,7 @@ mod tests {
         use super::scaled_exp_product;
 
         let shifted = |x, k| scaled_exp_product(x, 1_f64, f64::exp, k);
+
         assert_eq!(shifted(1., i32::MAX), f64::INFINITY);
         assert_eq!(shifted(-1., i32::MIN), 0.);
 
@@ -690,6 +691,11 @@ mod tests {
         use crate::{One, Real, Zero};
 
         fn check<F: Float>() {
+            fn harmonic_mean<R: Real>(a: R, b: R) -> R {
+                let two = R::ONE + R::ONE;
+                (two * a * b) / (a + b)
+            }
+
             let zero = Scaled::<F>::ZERO;
             let neg_zero = Scaled::from(-F::ZERO);
             let one = Scaled::<F>::ONE;
@@ -714,6 +720,7 @@ mod tests {
             assert_eq!(inf, inf.shifted(10));
 
             let mut acc = one;
+
             acc += two;
             assert_eq!(acc, three);
             acc -= one;
@@ -724,7 +731,10 @@ mod tests {
             assert_eq!(acc, three);
 
             // Ordering covers -Inf < -huge < -max < -tiny < 0 < tiny < max < huge < +Inf.
-            let ordered = [neg_inf, -huge, -max, -one, -tiny, zero, tiny, one, max, huge, inf];
+            let ordered = [
+                neg_inf, -huge, -max, -one, -tiny, zero, tiny, one, max, huge, inf,
+            ];
+
             for (i, &left) in ordered.iter().enumerate() {
                 assert!(left.partial_cmp(&nan).is_none());
                 assert!(nan.partial_cmp(&left).is_none());
@@ -736,13 +746,10 @@ mod tests {
                     assert_eq!(left < right, i < j);
                 }
             }
+
             assert_ne!(nan, nan);
 
             // Scaled<F> satisfies Real (and Field/Scalar).
-            fn harmonic_mean<R: Real>(a: R, b: R) -> R {
-                let two = R::ONE + R::ONE;
-                (two * a * b) / (a + b)
-            }
             assert_eq!(harmonic_mean(max, max), max);
             assert_eq!(harmonic_mean(huge, huge), huge);
         }

@@ -123,11 +123,12 @@ fn unequal_lengths_have_one_error_across_dot_products() {
 #[cfg(feature = "interval")]
 #[test]
 fn nested_errors_preserve_the_original_layout_failure() {
+    use std::error::Error;
+
     use broomstick::{
         interval::BatchError,
         views::{LayoutError, ShapeError},
     };
-    use std::error::Error;
 
     let cause = LayoutError::ViewOutOfBounds {
         required: 6,
@@ -154,6 +155,7 @@ fn slice_reductions_and_explicit_policy() {
     use broomstick::sum::{Accumulator, LengthMismatch, WideNeumaier, dot, norm, sum};
 
     let values = [1e16_f64, 1., -1e16];
+
     assert_eq!(sum(&values), 1.);
     assert_eq!(sum::<f64>(&[]), 0.);
     assert_eq!(dot(&values, &[1.; 3]), Ok(1.));
@@ -169,9 +171,11 @@ fn slice_reductions_and_explicit_policy() {
     assert_eq!(norm::<f64>(&[]), 0.);
 
     let mut total = Accumulator::with_algorithm(WideNeumaier);
+
     for value in [f32::MAX, f32::MAX, -f32::MAX] {
         total.add(value);
     }
+
     assert_eq!(total.total(), f32::MAX);
 }
 
@@ -184,6 +188,7 @@ fn complex_dot_conjugates_the_left_argument() {
     };
 
     let z = Complex64::new(3., 4.);
+
     assert_eq!(dot(&[z], &[Complex64::ONE]), Ok(z.conj()));
     assert_eq!(norm(&[z]), 5.);
     assert_eq!(sum(&[z, -z]), Complex64::ZERO);
@@ -193,6 +198,7 @@ fn complex_dot_conjugates_the_left_argument() {
 #[test]
 fn differentiate_a_curve() {
     let slope = broomstick::differentiation::central(|x| x * x, 3.0, 0.5).unwrap();
+
     assert_eq!(slope, 6.0);
 }
 
@@ -208,8 +214,10 @@ fn prelude_exports_core_traits_and_types() {
     assert_eq!(hypot_like(3.0_f64, 4.0), 5.0);
     assert!(f64::zero().is_zero());
     assert!(f64::one().is_one());
+
     let dd = DoubleDouble::from(1.0) + DoubleDouble::from(2.0);
     assert_eq!(dd.rounded(), 3.0);
+
     let s = Scaled::new(2.0_f64) + Scaled::new(3.0);
     assert_eq!(s.rounded(), 5.0);
 }
@@ -225,9 +233,11 @@ fn prelude_exports_sum_complex_and_views() {
         Complex64::new(-1e16, -1.0),
     ];
     let total = values.iter().sum_with::<broomstick::sum::Neumaier>();
+
     assert_eq!(total, Complex::new(1.0, 2.0));
 
     let view: VectorView<'_, Complex64> = values.as_slice().into();
+
     assert_eq!(view.len(), 3);
 }
 
@@ -239,5 +249,6 @@ fn root_serde_feature_enables_interval_serialization() {
     let x = Interval::from_bounds(1.0_f64, 2.5).unwrap();
     let json = serde_json::to_string(&x).unwrap();
     let decoded: Interval<f64> = serde_json::from_str(&json).unwrap();
+
     assert_eq!(decoded, x);
 }

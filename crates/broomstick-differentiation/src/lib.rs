@@ -5,9 +5,10 @@
 pub mod dual;
 pub mod jet;
 
-pub use broomstick_core::checked::perturb;
 use broomstick_core::{Float, Scaled};
 use broomstick_views::MatrixViewMut;
+
+pub use broomstick_core::checked::perturb;
 pub use dual::{Dual, derivative};
 pub use jet::{Jet, gradient, jacobian_forward};
 
@@ -90,6 +91,7 @@ fn three_point_scaled<F: Float>(
 
 fn checked<F: Float, E>(x: Scaled<F>) -> Result<F, Error<E>> {
     let value = x.rounded();
+
     if value.is_finite() && (value != F::ZERO || x.is_zero()) {
         Ok(value)
     } else {
@@ -117,6 +119,7 @@ pub fn try_forward<F: Float, E>(
     let hi = perturb(x, h).map_err(|_| Error::Step)?;
     let fx = f(x).map_err(Error::Evaluation)?;
     let fhi = f(hi).map_err(Error::Evaluation)?;
+
     checked(secant(fx, fhi, hi - x))
 }
 
@@ -140,9 +143,11 @@ pub fn try_central<F: Float, E>(
     if !h.is_finite() || h <= F::ZERO {
         return Err(Error::Step);
     }
+
     let hi = perturb(x, h).map_err(|_| Error::Step)?;
     let lo = perturb(x, -h).map_err(|_| Error::Step)?;
     let mid = f(x).map_err(Error::Evaluation)?;
+
     central_from_points(f, x, mid, lo, hi)
 }
 
@@ -172,8 +177,10 @@ pub fn try_central_with_value<F: Float, E>(
     if !h.is_finite() || h <= F::ZERO {
         return Err(Error::Step);
     }
+
     let hi = perturb(x, h).map_err(|_| Error::Step)?;
     let lo = perturb(x, -h).map_err(|_| Error::Step)?;
+
     central_from_points(f, x, fx, lo, hi)
 }
 
@@ -187,10 +194,12 @@ fn central_from_points<F: Float, E>(
     if !mid.is_finite() {
         return Err(Error::Range);
     }
+
     let flo = f(lo).map_err(Error::Evaluation)?;
     let fhi = f(hi).map_err(Error::Evaluation)?;
     let a = Scaled::from(x) - Scaled::from(lo);
     let b = Scaled::from(hi) - Scaled::from(x);
+
     checked(three_point_scaled(
         secant_scaled(flo, mid, a),
         secant_scaled(mid, fhi, b),
@@ -207,23 +216,30 @@ pub fn sampled<F: Float>(x: &[F], y: &[F]) -> Result<Vec<F>, Error> {
     if x.len() < 2 || x.len() != y.len() {
         return Err(Error::Shape);
     }
+
     let mut slopes = Vec::with_capacity(x.len());
     let mut previous = None;
+
     for (xx, yy) in x.windows(2).zip(y.windows(2)) {
         let h = xx[1] - xx[0];
+
         if !h.is_finite() || h <= F::ZERO {
             return Err(Error::Step);
         }
+
         let d = secant(yy[0], yy[1], h);
         let slope = match previous {
             Some((width, prior)) => three_point(prior, d, width, h),
             None => d,
         };
+
         slopes.push(checked(slope)?);
         previous = Some((h, d));
     }
+
     let (_, last) = previous.ok_or(Error::Shape)?;
     slopes.push(checked(last)?);
+
     Ok(slopes)
 }
 
@@ -237,6 +253,7 @@ fn prepare_direction<F: Float, E>(
     if x.len() != direction.len() {
         return Err(Error::Shape);
     }
+
     if !step.is_finite()
         || step <= F::ZERO
         || !direction.iter().all(|d| d.is_finite())
@@ -262,17 +279,22 @@ fn prepare_direction<F: Float, E>(
         if !x[i].is_finite() {
             return Err(Error::Range);
         }
+
         if direction[i] != F::ZERO {
             let offset = (Scaled::from(direction[i]) * Scaled::from(step)).rounded();
             plus[i] = perturb(x[i], offset).map_err(|_| Error::Step)?;
             minus[i] = perturb(x[i], -offset).map_err(|_| Error::Step)?;
+
             let d = Scaled::from(direction[i]);
             let dp = Scaled::from(plus[i]) - Scaled::from(x[i]);
             let dm = Scaled::from(x[i]) - Scaled::from(minus[i]);
+
             nonzero += 1;
+
             if nonzero == 1 {
                 single = (d, dm, dp);
             }
+
             norm_sq += d * d;
             dot_plus += dp * d;
             dot_minus += dm * d;
@@ -313,14 +335,17 @@ pub fn try_directional<F: Float, E, const N: usize, const M: usize>(
     let mut plus = x;
     let mut minus = x;
     let (t_minus, t_plus) = prepare_direction(&x, &direction, step, &mut plus, &mut minus)?;
+
     let mid = f(x).map_err(Error::Evaluation)?;
     let lo = f(minus).map_err(Error::Evaluation)?;
     let mut hi = f(plus).map_err(Error::Evaluation)?;
+
     for i in 0..M {
         let left = secant_scaled(lo[i], mid[i], t_minus);
         let right = secant_scaled(mid[i], hi[i], t_plus);
         hi[i] = checked(three_point_scaled(left, right, t_minus, t_plus))?;
     }
+
     Ok(hi)
 }
 
@@ -406,10 +431,12 @@ pub fn try_jacobian<F: Float, E, const N: usize, const M: usize>(
     steps: [F; N],
 ) -> Result<[[F; N]; M], Error<E>> {
     let mut bounds = [(F::ZERO, F::ZERO); N];
+
     for j in 0..N {
         if !steps[j].is_finite() || steps[j] <= F::ZERO {
             return Err(Error::Step);
         }
+
         let lo = perturb(x[j], -steps[j]).map_err(|_| Error::Step)?;
         let hi = perturb(x[j], steps[j]).map_err(|_| Error::Step)?;
         bounds[j] = (lo, hi);
@@ -417,15 +444,18 @@ pub fn try_jacobian<F: Float, E, const N: usize, const M: usize>(
 
     let center = f(x).map_err(Error::Evaluation)?;
     let mut rows = [[F::ZERO; N]; M];
+
     for j in 0..N {
         let mut lo = x;
         let mut hi = x;
         lo[j] = bounds[j].0;
         hi[j] = bounds[j].1;
+
         let a = Scaled::from(x[j]) - Scaled::from(lo[j]);
         let b = Scaled::from(hi[j]) - Scaled::from(x[j]);
         let left = f(lo).map_err(Error::Evaluation)?;
         let right = f(hi).map_err(Error::Evaluation)?;
+
         for i in 0..M {
             rows[i][j] = checked(three_point_scaled(
                 secant_scaled(left[i], center[i], a),
@@ -435,6 +465,7 @@ pub fn try_jacobian<F: Float, E, const N: usize, const M: usize>(
             ))?;
         }
     }
+
     Ok(rows)
 }
 
@@ -473,15 +504,18 @@ pub fn try_jacobian_into<F: Float, E>(
 ) -> Result<(), Error<E>> {
     let n = x.len();
     let m = out.nrows();
+
     if steps.len() != n || out.ncols() != n {
         return Err(Error::Shape);
     }
 
     let mut bounds = Vec::with_capacity(n);
+
     for j in 0..n {
         if !steps[j].is_finite() || steps[j] <= F::ZERO {
             return Err(Error::Step);
         }
+
         let lo = perturb(x[j], -steps[j]).map_err(|_| Error::Step)?;
         let hi = perturb(x[j], steps[j]).map_err(|_| Error::Step)?;
         bounds.push((lo, hi));
@@ -498,12 +532,15 @@ pub fn try_jacobian_into<F: Float, E>(
     for (j, &(lo_j, hi_j)) in bounds.iter().enumerate() {
         work[j] = lo_j;
         f(&work, &mut left).map_err(Error::Evaluation)?;
+
         work[j] = hi_j;
         f(&work, &mut right).map_err(Error::Evaluation)?;
+
         work[j] = x[j];
 
         let a = Scaled::from(x[j]) - Scaled::from(lo_j);
         let b = Scaled::from(hi_j) - Scaled::from(x[j]);
+
         for i in 0..m {
             entries[i * n + j] = checked(three_point_scaled(
                 secant_scaled(left[i], center[i], a),
@@ -538,7 +575,9 @@ mod tests {
         assert_eq!(forward(|x| x, 1., 1e-30), Err(Error::Step));
         assert_eq!(secant(-f64::MAX, f64::MAX, 2.).rounded(), f64::MAX);
         assert_eq!(central(|_| f64::NAN, 1., 0.1), Err(Error::Range));
+
         let f = |[x, y]: [f64; 2]| [x * y, x + y];
+
         assert_eq!(
             jacobian(f, [2., 3.], [0.125; 2]).unwrap(),
             [[3., 2.], [1., 1.]]
@@ -561,22 +600,32 @@ mod tests {
             directional(|[x]| [x], [1.0], [-2.0], 1.5e-16).unwrap(),
             [-2.0]
         );
+
         // Three-point weighting eliminates first-order bias on quadratics with
         // asymmetric representable displacements.
         assert_eq!(
-            directional(|[x]: [f64; 1]| [1e16 * (x - 1.0).powi(2)], [1.0], [1.0], 1.5e-16).unwrap(),
+            directional(
+                |[x]: [f64; 1]| [1e16 * (x - 1.0).powi(2)],
+                [1.0],
+                [1.0],
+                1.5e-16
+            )
+            .unwrap(),
             [0.0]
         );
+
         // Multi-component binade boundary.
         assert_eq!(
             directional(|[x, y]| [x - y, x + y], [1.0, 1.0], [1.0, -1.0], 1.5e-16).unwrap(),
             [2.0, 0.0]
         );
+
         // Large direction magnitudes must not overflow norm_sq.
         assert_eq!(
             directional(|[x, y]| [x - y], [0.0, 0.0], [1e200, -1e200], 1e-200).unwrap(),
             [2e200]
         );
+
         // Non-finite directions are rejected as Step errors even if x is non-finite.
         assert_eq!(
             directional(|[x]| [x], [f64::NAN], [f64::NAN], 0.1),
@@ -596,8 +645,9 @@ mod tests {
     fn generic_fallible_auto_step_and_slice_view_apis() {
         // Auto step sizes scale appropriately in f32 and f64.
         let hf64 = optimal_step_forward(10.0_f64, 1.0);
-        assert!((hf64 - 10.0 * f64::EPSILON.sqrt()).abs() <= 1e-20);
         let hc32 = optimal_step_central(0.0_f32, 0.0);
+
+        assert!((hf64 - 10.0 * f64::EPSILON.sqrt()).abs() <= 1e-20);
         assert_eq!(hc32, f32::EPSILON.cbrt());
         assert!(optimal_step_forward(f64::NAN, 1.0).is_nan());
 
@@ -614,6 +664,7 @@ mod tests {
             optimal_step_central(3.0_f32, 1.0),
         )
         .unwrap();
+
         assert_eq!(calls, 2);
         assert!((slope - 6.0).abs() < 1e-4);
 
@@ -629,6 +680,7 @@ mod tests {
 
         // Slice directional_into and MatrixViewMut jacobian_into work with runtime sizes.
         let mut dir_out = [0.0_f64; 2];
+
         directional_into(
             |v, out| {
                 out[0] = v[0] * v[1];
@@ -640,10 +692,12 @@ mod tests {
             &mut dir_out,
         )
         .unwrap();
+
         assert_eq!(dir_out, [1.0, 0.0]);
 
         let mut jac_buf = [0.0_f32; 6];
         let jac_view = MatrixViewMut::from_col_major(&mut jac_buf, 2, 3).unwrap();
+
         jacobian_into(
             |v, out| {
                 out[0] = v[0] * v[1] + v[2];
@@ -654,7 +708,9 @@ mod tests {
             jac_view,
         )
         .unwrap();
+
         let view = broomstick_views::MatrixView::from_col_major(&jac_buf, 2, 3).unwrap();
+
         assert_eq!(
             [
                 [view[(0, 0)], view[(0, 1)], view[(0, 2)]],
@@ -666,11 +722,13 @@ mod tests {
         // Failed try_jacobian_into leaves destination untouched.
         let mut untouched = [-99.0_f64; 4];
         let view_mut = MatrixViewMut::from_row_major(&mut untouched, 2, 2).unwrap();
+
         let err = try_jacobian_into(
             |v, out| {
                 if v[1] > 3.0 {
                     return Err("boom");
                 }
+
                 out[0] = v[0];
                 out[1] = v[1];
                 Ok(())
@@ -679,6 +737,7 @@ mod tests {
             &[0.125, 0.125],
             view_mut,
         );
+
         assert_eq!(err, Err(Error::Evaluation("boom")));
         assert_eq!(untouched, [-99.0; 4]);
     }

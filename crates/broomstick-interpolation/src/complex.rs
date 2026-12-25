@@ -58,12 +58,14 @@ impl ComplexCurve {
         kind: Interpolation,
     ) -> Result<Self, Error> {
         super::validate_knots(0, knots.len(), |i| knots[i])?;
+
         if values.len() != knots.len() {
             return Err(Error::SampleCount {
                 expected: knots.len(),
                 actual: values.len(),
             });
         }
+
         if let Some(index) = values
             .iter()
             .position(|z| !z.re.is_finite() || !z.im.is_finite())
@@ -78,6 +80,7 @@ impl ComplexCurve {
                 if knots[0] <= 0.0 {
                     return Err(Error::NonPositiveKnot);
                 }
+
                 knots.iter().map(|&k| k.ln()).collect()
             }
         };
@@ -91,8 +94,10 @@ impl ComplexCurve {
                 let mut mags = Vec::with_capacity(values.len());
                 let mut phases = Vec::with_capacity(values.len());
                 let mut prev_phase = 0.0_f64;
+
                 for (i, z) in values.iter().enumerate() {
                     mags.push(z.abs());
+
                     let raw = z.arg();
                     let unwrapped = if i == 0 {
                         raw
@@ -101,9 +106,11 @@ impl ComplexCurve {
                         delta -= (delta / core::f64::consts::TAU).round() * core::f64::consts::TAU;
                         prev_phase + delta
                     };
+
                     prev_phase = unwrapped;
                     phases.push(unwrapped);
                 }
+
                 (mags, phases)
             }
         };
@@ -169,9 +176,11 @@ impl ComplexCurve {
                 if !x.is_finite() {
                     return Err(Error::NonFinite);
                 }
+
                 if x <= 0.0 {
                     return Err(Error::Outside);
                 }
+
                 x.ln()
             }
         };
@@ -206,6 +215,7 @@ impl ComplexCurve {
         }
 
         let mut cursor = Cursor::default();
+
         for (&x, dst) in xs.iter().zip(out.iter_mut()) {
             *dst = self.sample_with_cursor(x, &mut cursor)?;
         }

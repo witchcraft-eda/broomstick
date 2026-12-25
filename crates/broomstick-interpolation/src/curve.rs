@@ -121,10 +121,12 @@ impl<D: Samples<1>> Curve<D> {
     #[must_use]
     pub fn crossings(&self, target: f64) -> Vec<f64> {
         let mut out = Vec::new();
+
         let _ = self.for_each_crossing(target, |x| {
             out.push(x);
             ControlFlow::Continue(())
         });
+
         out
     }
 
@@ -133,10 +135,12 @@ impl<D: Samples<1>> Curve<D> {
     #[must_use]
     pub fn first_crossing(&self, target: f64) -> Option<f64> {
         let mut found = None;
+
         let _ = self.for_each_crossing(target, |x| {
             found = Some(x);
             ControlFlow::Break(())
         });
+
         found
     }
 
@@ -156,6 +160,7 @@ impl<D: Samples<1>> Curve<D> {
             if last_emitted == Some(x) {
                 return ControlFlow::Continue(());
             }
+
             last_emitted = Some(x);
             emit(x)
         };
@@ -172,6 +177,7 @@ impl<D: Samples<1>> Curve<D> {
                     if a == target {
                         push_unique(x0)?;
                     }
+
                     if b == target {
                         push_unique(x1)?;
                     } else if a != target && ((a < target) != (b < target)) {
@@ -182,6 +188,7 @@ impl<D: Samples<1>> Curve<D> {
                             let s = (b - target) / (b - a);
                             (-s).mul_add(h, x1)
                         };
+
                         push_unique(x.clamp(x0, x1))?;
                     }
                 }
@@ -211,6 +218,7 @@ impl<D: Samples<1>> Curve<D> {
                         // Factor out t * (t - 1): remaining linear factor is c3*t + (c3 + c2) = 0.
                         if c3 != 0.0 {
                             let t = -(c3 + c2) / c3;
+
                             if t > 0.0 && t < 1.0 {
                                 let x = map_unit_to_segment(x0, x1, h, t);
                                 push_unique(x)?;
@@ -265,6 +273,7 @@ impl<D: Samples<1>> Curve<D> {
         }
 
         let mut cursor = Cursor::default();
+
         for (&x, dst) in xs.iter().zip(out.iter_mut()) {
             *dst = self.sample_with_cursor(x, &mut cursor)?;
         }
@@ -386,6 +395,7 @@ impl<D: Samples<1>> Curve<D> {
             Interpolation::MonotoneCubic => cell.cubic::<SLOPE, true>(a, b, m, k),
             _ => cell.cubic::<SLOPE, false>(a, b, m, k),
         };
+
         Ok((value, if SLOPE { convert(0., slope, 1.) } else { 0. }))
     }
 
@@ -410,6 +420,7 @@ fn map_unit_to_segment(x0: f64, x1: f64, h: f64, t: f64) -> f64 {
     } else {
         (-(1.0 - t)).mul_add(h, x1)
     };
+
     x.clamp(x0, x1)
 }
 

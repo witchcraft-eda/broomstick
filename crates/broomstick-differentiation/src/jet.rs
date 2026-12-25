@@ -94,12 +94,15 @@ impl<F: Zero + Copy, const N: usize> From<F> for Jet<F, N> {
 impl<F: Display, const N: usize> Display for Jet<F, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} + [", self.value)?;
+
         for (i, p) in self.partials.iter().enumerate() {
             if i > 0 {
                 f.write_str(", ")?;
             }
+
             write!(f, "{p}")?;
         }
+
         f.write_str("]")
     }
 }
@@ -108,9 +111,11 @@ impl<F: Display, const N: usize> Display for Jet<F, N> {
 impl<F: serde::Serialize, const N: usize> serde::Serialize for Jet<F, N> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
+
         let mut state = serializer.serialize_struct("Jet", 2)?;
         state.serialize_field("value", &self.value)?;
         state.serialize_field("partials", self.partials.as_slice())?;
+
         state.end()
     }
 }
@@ -126,9 +131,11 @@ impl<'de, F: serde::Deserialize<'de>, const N: usize> serde::Deserialize<'de> fo
 
         let helper = JetHelper::<F>::deserialize(deserializer)?;
         let len = helper.partials.len();
-        let partials: [F; N] = helper.partials.try_into().map_err(|_| {
-            serde::de::Error::invalid_length(len, &"an array of length N")
-        })?;
+        let partials: [F; N] = helper
+            .partials
+            .try_into()
+            .map_err(|_| serde::de::Error::invalid_length(len, &"an array of length N"))?;
+
         Ok(Self::new(helper.value, partials))
     }
 }
@@ -386,10 +393,7 @@ macro_rules! impl_left_scalar_ops {
 
             #[inline]
             fn sub(self, rhs: Jet<$f, N>) -> Jet<$f, N> {
-                Jet::new(
-                    self - rhs.value,
-                    core::array::from_fn(|i| -rhs.partials[i]),
-                )
+                Jet::new(self - rhs.value, core::array::from_fn(|i| -rhs.partials[i]))
             }
         }
 
@@ -723,14 +727,17 @@ impl<F: Float, const N: usize> Jet<F, N> {
         if exp == 0 {
             return Self::ONE;
         }
+
         if exp == 1 {
             return self;
         }
+
         let val = Elementary::powi(self.value, exp);
         let deriv = match exp.checked_sub(1) {
             Some(prev) => F::from_f64(f64::from(exp)) * Elementary::powi(self.value, prev),
             None => F::from_f64(f64::from(exp)) * (val / self.value),
         };
+
         self.chain(val, deriv)
     }
 
@@ -738,9 +745,11 @@ impl<F: Float, const N: usize> Jet<F, N> {
     #[inline]
     pub fn powf_real(self, exp: F) -> Self {
         let val = self.value.powf(exp);
+
         if exp == F::ZERO {
             return Self::constant(val);
         }
+
         let deriv = exp * self.value.powf(exp - F::ONE);
         self.chain(val, deriv)
     }
@@ -751,9 +760,11 @@ impl<F: Float, const N: usize> Jet<F, N> {
         if exp.partials.iter().all(|&p| p == F::ZERO) {
             return self.powf_real(exp.value);
         }
+
         let val = self.value.powf(exp.value);
         let base_deriv = exp.value * self.value.powf(exp.value - F::ONE);
         let exp_deriv = val * self.value.ln();
+
         Self::new(
             val,
             core::array::from_fn(|i| {
@@ -767,6 +778,7 @@ impl<F: Float, const N: usize> Jet<F, N> {
                 } else {
                     exp_deriv * exp.partials[i]
                 };
+
                 b + e
             }),
         )
@@ -789,6 +801,7 @@ impl<F: Float, const N: usize> Jet<F, N> {
             let sy = other.value / h;
             core::array::from_fn(|i| sx * self.partials[i] + sy * other.partials[i])
         };
+
         Self::new(h, partials)
     }
 }
@@ -951,6 +964,7 @@ pub fn jacobian_forward<F: Float, const N: usize, const M: usize>(
 ) -> ([F; M], [[F; N]; M]) {
     let seeds = core::array::from_fn(|i| Jet::variable(x[i], i));
     let out = f(seeds);
+
     (
         core::array::from_fn(|i| out[i].value),
         core::array::from_fn(|i| out[i].partials),
@@ -965,9 +979,7 @@ mod tests {
     fn gradient_and_jacobian_match_analytical_derivatives_in_f32_and_f64() {
         // f(x, y, z) = x^2 * sin(y) + exp(y * z) - ln(x + 2)
         let (val, grad) = gradient(
-            |[x, y, z]: [Jet<f64, 3>; 3]| {
-                x.powi(2) * y.sin() + (y * z).exp() - (x + 2.0).ln()
-            },
+            |[x, y, z]: [Jet<f64, 3>; 3]| x.powi(2) * y.sin() + (y * z).exp() - (x + 2.0).ln(),
             [1.5_f64, 0.7, -0.4],
         );
 
@@ -980,6 +992,7 @@ mod tests {
         ];
 
         assert!((val - expected_val).abs() <= 1e-14);
+
         for i in 0..3 {
             assert!((grad[i] - expected_grad[i]).abs() <= 1e-14);
         }
@@ -1003,6 +1016,7 @@ mod tests {
             [-4.0 / 25.0, 3.0 / 25.0],
             [108.0, 81.0 * 3.0_f64.ln()],
         ];
+
         for i in 0..3 {
             for j in 0..2 {
                 assert!(
@@ -1027,6 +1041,7 @@ mod tests {
         let exp_rval = (1.0 - rx).powi(2) + 100.0 * (ry - rx * rx).powi(2);
         let exp_dx = -2.0 * (1.0 - rx) - 400.0 * rx * (ry - rx * rx);
         let exp_dy = 200.0 * (ry - rx * rx);
+
         assert!((rval - exp_rval).abs() <= 1e-5);
         assert!((rgrad[0] - exp_dx).abs() <= 1e-4);
         assert!((rgrad[1] - exp_dy).abs() <= 1e-4);
@@ -1034,26 +1049,30 @@ mod tests {
 
     #[test]
     fn jet_elementary_assign_and_scalar_ops() {
+        fn generic_fn<T: Elementary>(x: T) -> T {
+            x.tanh() + x.exp_m1().ln_1p()
+        }
+
         let mut a = Jet::<f64, 2>::variable(2.0, 0);
         let b = Jet::<f64, 2>::variable(3.0, 1);
+
         a += 1.0;
         a *= 2.0; // 2*(x + 1) => val=6, partials=[2, 0]
         a -= b; // 2*(x + 1) - y => val=3, partials=[2, -1]
+
         assert_eq!(a.value(), 3.0);
         assert_eq!(*a.partials(), [2.0, -1.0]);
 
         let inv = 6.0 / a; // 6 / (2x + 2 - y) => val=2, partials=[-2*(2/3), -2*(-1/3)]
+
         assert!((inv.value() - 2.0).abs() <= 1e-15);
         assert!((inv.partials()[0] - (-4.0 / 3.0)).abs() <= 1e-15);
         assert!((inv.partials()[1] - (2.0 / 3.0)).abs() <= 1e-15);
 
-        // Generic Elementary compatibility
-        fn generic_fn<T: Elementary>(x: T) -> T {
-            x.tanh() + x.exp_m1().ln_1p()
-        }
+        // Generic Elementary compatibility: exp_m1(x).ln_1p() == x, so derivative is sech^2(0.5) + 1.
         let g = generic_fn(Jet::<f64, 1>::variable(0.5, 0));
-        // exp_m1(x).ln_1p() == x, so derivative is sech^2(0.5) + 1
         let expected_d = 1.0 / (0.5_f64.cosh().powi(2)) + 1.0;
+
         assert!((g.partials()[0] - expected_d).abs() <= 1e-14);
     }
 

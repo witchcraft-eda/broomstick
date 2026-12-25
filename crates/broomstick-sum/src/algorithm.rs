@@ -154,6 +154,7 @@ impl SumAlgorithm for Kahan {
             fast_sum_error(other.sum, state.sum, next)
         };
         let residual = (err - state.correction) - other.correction;
+
         state.sum = next;
         state.correction = S::zero();
 
@@ -280,6 +281,7 @@ impl<S: Float> BlockedCompensated<S> {
                 self.corrections[i] = S::zero();
             } else {
                 neumaier_add(&mut self.sums[i], &mut self.corrections[i], other.sums[i]);
+
                 if other.corrections[i] != S::zero() {
                     neumaier_add(
                         &mut self.sums[i],
@@ -360,6 +362,7 @@ impl<S: Float> Compensated<S> {
         }
 
         self.add(other.sum);
+
         if other.correction != S::zero() {
             self.add(other.correction);
         }

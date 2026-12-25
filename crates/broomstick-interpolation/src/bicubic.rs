@@ -116,7 +116,9 @@ impl<D: Samples<2>> BicubicGrid<D> {
         fxy: Vec<f64>,
     ) -> Result<Self, Error> {
         validate(&data)?;
+
         let expected = data.sample_count();
+
         for buf in [&fx, &fy, &fxy] {
             if buf.len() != expected {
                 return Err(Error::SampleCount {
@@ -124,10 +126,12 @@ impl<D: Samples<2>> BicubicGrid<D> {
                     actual: buf.len(),
                 });
             }
+
             if let Some(index) = buf.iter().position(|v| !v.is_finite()) {
                 return Err(Error::NonFiniteSample { index });
             }
         }
+
         Ok(Self { data, fx, fy, fxy })
     }
 
@@ -152,6 +156,7 @@ impl<D: Samples<2>> BicubicGrid<D> {
         };
 
         let mut fx = vec![0.0; total];
+
         for j in 0..ny {
             let col = compute_1d(
                 nx,
@@ -159,12 +164,14 @@ impl<D: Samples<2>> BicubicGrid<D> {
                 &|i| data.value(i * ny + j),
                 periodic_x,
             )?;
+
             for (i, &slope) in col.iter().enumerate() {
                 fx[i * ny + j] = slope;
             }
         }
 
         let mut fy = vec![0.0; total];
+
         for i in 0..nx {
             let row = compute_1d(
                 ny,
@@ -177,27 +184,20 @@ impl<D: Samples<2>> BicubicGrid<D> {
 
         // Symmetrized cross-derivatives: average d/dy(fx) and d/dx(fy).
         let mut fxy_y = vec![0.0; total];
+
         for i in 0..nx {
-            let row = compute_1d(
-                ny,
-                &|j| data.knot(1, j),
-                &|j| fx[i * ny + j],
-                periodic_y,
-            )?;
+            let row = compute_1d(ny, &|j| data.knot(1, j), &|j| fx[i * ny + j], periodic_y)?;
             fxy_y[i * ny..(i + 1) * ny].copy_from_slice(&row);
         }
 
         let mut fxy = vec![0.0; total];
+
         for j in 0..ny {
-            let col = compute_1d(
-                nx,
-                &|i| data.knot(0, i),
-                &|i| fy[i * ny + j],
-                periodic_x,
-            )?;
+            let col = compute_1d(nx, &|i| data.knot(0, i), &|i| fy[i * ny + j], periodic_x)?;
+
             for (i, &slope) in col.iter().enumerate() {
                 let idx = i * ny + j;
-                fxy[idx] = 0.5 * (fxy_y[idx] + slope);
+                fxy[idx] = fxy_y[idx].midpoint(slope);
             }
         }
 
@@ -212,8 +212,14 @@ impl<D: Samples<2>> BicubicGrid<D> {
     #[inline]
     pub fn domains(&self) -> [(f64, f64); 2] {
         [
-            (self.data.knot(0, 0), self.data.knot(0, self.data.count(0) - 1)),
-            (self.data.knot(1, 0), self.data.knot(1, self.data.count(1) - 1)),
+            (
+                self.data.knot(0, 0),
+                self.data.knot(0, self.data.count(0) - 1),
+            ),
+            (
+                self.data.knot(1, 0),
+                self.data.knot(1, self.data.count(1) - 1),
+            ),
         ]
     }
 
@@ -233,7 +239,11 @@ impl<D: Samples<2>> BicubicGrid<D> {
     ///
     /// Rejects nonfinite coordinates or results and out-of-range queries under `Boundary::Reject`.
     #[inline]
-    pub fn sample_with_cursor(&self, point: [f64; 2], cursor: &mut Cursor<2>) -> Result<f64, Error> {
+    pub fn sample_with_cursor(
+        &self,
+        point: [f64; 2],
+        cursor: &mut Cursor<2>,
+    ) -> Result<f64, Error> {
         let (val, _) = self.evaluate::<false>(point, cursor)?;
         finite(val)
     }
@@ -261,9 +271,11 @@ impl<D: Samples<2>> BicubicGrid<D> {
         cursor: &mut Cursor<2>,
     ) -> Result<(f64, [f64; 2]), Error> {
         let (val, grad) = self.evaluate::<true>(point, cursor)?;
+
         if !grad[0].is_finite() || !grad[1].is_finite() {
             return Err(Error::NonFinite);
         }
+
         Ok((finite(val)?, grad))
     }
 
@@ -283,6 +295,7 @@ impl<D: Samples<2>> BicubicGrid<D> {
         }
 
         let mut cursor = Cursor::default();
+
         for (&pt, dst) in points.iter().zip(out.iter_mut()) {
             *dst = self.sample_with_cursor(pt, &mut cursor)?;
         }
@@ -360,6 +373,7 @@ impl<D: Samples<2>> BicubicGrid<D> {
         match (ext_x, ext_y) {
             (Some(dx), None) => {
                 val = dx.mul_add(gx, val);
+
                 if GRAD {
                     let gxy = dot4(dhu, mdv) / (hx * hy);
                     gy = dx.mul_add(gxy, gy);
@@ -367,6 +381,7 @@ impl<D: Samples<2>> BicubicGrid<D> {
             }
             (None, Some(dy)) => {
                 val = dy.mul_add(gy, val);
+
                 if GRAD {
                     let gxy = dot4(dhu, mdv) / (hx * hy);
                     gx = dy.mul_add(gxy, gx);
@@ -382,6 +397,7 @@ impl<D: Samples<2>> BicubicGrid<D> {
         if cx.clamped {
             gx = 0.0;
         }
+
         if cy.clamped {
             gy = 0.0;
         }
@@ -394,12 +410,7 @@ impl<D: Samples<2>> BicubicGrid<D> {
 fn hermite_basis(t: f64, r: f64) -> [f64; 4] {
     let t2 = t * t;
     let r2 = r * r;
-    [
-        (1.0 + 2.0 * t) * r2,
-        t2 * (1.0 + 2.0 * r),
-        t * r2,
-        -t2 * r,
-    ]
+    [(1.0 + 2.0 * t) * r2, t2 * (1.0 + 2.0 * r), t * r2, -t2 * r]
 }
 
 #[inline]
@@ -410,12 +421,7 @@ fn hermite_basis_deriv(t: f64, r: f64) -> [f64; 4] {
 
 #[inline]
 fn mat_vec(m: &[[f64; 4]; 4], v: [f64; 4]) -> [f64; 4] {
-    [
-        dot4(m[0], v),
-        dot4(m[1], v),
-        dot4(m[2], v),
-        dot4(m[3], v),
-    ]
+    [dot4(m[0], v), dot4(m[1], v), dot4(m[2], v), dot4(m[3], v)]
 }
 
 #[inline]

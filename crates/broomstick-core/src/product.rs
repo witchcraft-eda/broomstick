@@ -54,6 +54,7 @@ impl<R: Float> ProductBounds<R> {
                         upper: R::ZERO,
                     };
                 }
+
                 min_scale = min_scale.min(component);
                 max_scale = max_scale.max(component);
             }
@@ -108,9 +109,10 @@ impl<R: Float> ProductBounds<R> {
         } else {
             let inside = |v: R| {
                 let magnitude = Magnitude::abs(v);
-                (v == R::ZERO) | ((magnitude >= self.lower) & (magnitude <= self.upper))
+                (v == R::ZERO) || (magnitude >= self.lower && magnitude <= self.upper)
             };
-            inside(value.real()) & inside(value.imag())
+
+            inside(value.real()) && inside(value.imag())
         }
     }
 }
@@ -279,6 +281,7 @@ mod tests {
             #[test]
             fn $name() {
                 let tiny = <$float>::from_bits(1);
+
                 for alpha in [
                     0.75,
                     -8.0,
@@ -291,10 +294,12 @@ mod tests {
                     let check = |x: $float| {
                         let expected = bounds.lower() <= bounds.upper()
                             && (x == 0.0 || (bounds.lower()..=bounds.upper()).contains(&x.abs()));
+
                         assert_eq!(bounds.contains(x), expected, "{alpha:?}, {x:?}");
                         assert_eq!(bounds.contains(TestComplex::new(0.0, x)), expected);
                         assert_eq!(bounds.contains(TestComplex::new(x, 0.0)), expected);
                     };
+
                     for x in [
                         0.0,
                         tiny,
@@ -306,6 +311,7 @@ mod tests {
                         check(x);
                         check(-x);
                     }
+
                     for limit in [bounds.lower(), bounds.upper()] {
                         for x in [limit.next_down(), limit, limit.next_up()] {
                             check(x);
@@ -323,6 +329,7 @@ mod tests {
     #[test]
     fn scaling_and_depth_change_the_safe_band() {
         let bounds = ProductBounds::for_dot(0.25_f64, 8);
+
         assert!(bounds.lower() <= bounds.upper());
         assert!(bounds.contains(0.0));
         assert!(bounds.contains(-0.0));
@@ -331,17 +338,21 @@ mod tests {
         assert!(!bounds.contains(TestComplex::new(1.0, f64::NAN)));
 
         let tiny = ProductBounds::for_dot(2.0_f64.powi(-76), 4);
+
         assert!(!tiny.contains(2.0_f64.powi(-500)));
 
         let complex_scale = ProductBounds::for_dot(TestComplex::new(2.0_f64.powi(-76), 16.0), 4);
+
         assert!(!complex_scale.contains(2.0_f64.powi(-500)));
         assert!(complex_scale.upper() < bounds.upper());
 
         let inf_bounds = ProductBounds::for_dot(f32::INFINITY, 1);
+
         assert!(inf_bounds.lower() > inf_bounds.upper());
         assert!(!inf_bounds.contains(0.0_f32));
 
         let subnormal_bounds = ProductBounds::for_dot(f32::from_bits(1), 1);
+
         assert!(subnormal_bounds.lower() > subnormal_bounds.upper());
         assert!(!subnormal_bounds.contains(1.0_f32));
         assert!(!subnormal_bounds.contains(0.0_f32));

@@ -8,6 +8,7 @@ fn segment(x0: f64, x1: f64, y0: f64, y1: f64, squared: bool) -> Result<Scaled<f
     if ![x0, x1, y0, y1].iter().all(|v| v.is_finite()) {
         return Err(Error::NonFinite);
     }
+
     if x0 < 0. || x1 <= x0 || y0 < 0. || y1 < 0. {
         return Err(Error::InvalidDomain);
     }
@@ -64,9 +65,11 @@ pub fn squared_power_law_segment(x0: f64, x1: f64, y0: f64, y1: f64) -> Result<f
 
 fn power_sum(x: &[f64], y: &[f64], squared: bool) -> Result<Scaled<f64>, Error> {
     LengthMismatch::check(x.len(), y.len())?;
+
     if x.len() == 1 && (!x[0].is_finite() || !y[0].is_finite()) {
         return Err(Error::NonFinite);
     }
+
     if x.len() == 1 && (x[0] < 0. || y[0] < 0.) {
         return Err(Error::InvalidDomain);
     }

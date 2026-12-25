@@ -73,6 +73,7 @@ impl<const N: usize, D: Samples<N>> Grid<N, D> {
         }
 
         let mut cursor = Cursor::default();
+
         for (&point, dst) in points.iter().zip(out.iter_mut()) {
             *dst = self.sample_with_cursor(point, &mut cursor)?;
         }

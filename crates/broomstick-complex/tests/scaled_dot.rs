@@ -68,6 +68,7 @@ fn complex_scaled_dot_with_norms_tracks_modulus_across_real_and_complex_entries(
 
     for (a, b, (expected_sa, expected_sb)) in cases {
         let (dot, sa, sb) = scaled_dot_with_norms(&a, &b).unwrap();
+
         assert_eq!((sa, sb), (expected_sa, expected_sb));
         assert!(dot.is_finite());
     }

@@ -58,6 +58,7 @@ pub(super) fn search<F: Float, E>(
             candidate
         } else {
             let mid = a.midpoint(b);
+
             if mid == lo || mid == hi {
                 adjacent
             } else {
@@ -80,6 +81,7 @@ pub(super) fn search<F: Float, E>(
         }
 
         let bracket = if y == F::ZERO { (x, x) } else { (a, b) };
+
         if let Some(report) = options.residual(x, y, bracket, iterations + 1) {
             return Ok(report);
         }

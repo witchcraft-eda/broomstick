@@ -153,6 +153,10 @@ impl DoubleDouble {
     /// Negative inputs yield NaN and signed zeros are preserved.
     #[inline]
     pub fn sqrt(self) -> Self {
+        // Keep `x * x` and its residual strictly inside the normal range.
+        const HIGH_LIMIT: f64 = 1.0e280;
+        const LOW_LIMIT: f64 = 1.0e-280;
+
         if self.hi.is_nan() || self.lo.is_nan() {
             return Self::from(f64::NAN);
         }
@@ -175,10 +179,6 @@ impl DoubleDouble {
         if !self.hi.is_finite() {
             return Self::from(self.hi);
         }
-
-        // Keep `x * x` and its residual strictly inside the normal range.
-        const HIGH_LIMIT: f64 = 1.0e280;
-        const LOW_LIMIT: f64 = 1.0e-280;
 
         let (scaled, unscale) = if self.hi > HIGH_LIMIT {
             (self.shifted(-200), 100)
@@ -393,7 +393,9 @@ fn pow10_scaled(mut exp: u32) -> Scaled<DoubleDouble> {
         if exp & 1 != 0 {
             result = result.wide_product(base);
         }
+
         exp >>= 1;
+
         if exp != 0 {
             base = base.wide_product(base);
         }
@@ -406,19 +408,20 @@ fn normalize_decimal(x: DoubleDouble) -> (DoubleDouble, i32) {
     let lead = if x.hi == 0.0 { x.lo } else { x.hi };
     let mut exp10 = Float::floor(Elementary::log10(lead)) as i32;
     let sx = Scaled::from_dd(x);
-    let mut y = if exp10 > 0 {
-        sx.wide_quotient(pow10_scaled(exp10 as u32)).to_dd()
-    } else if exp10 < 0 {
-        sx.wide_product(pow10_scaled((-exp10) as u32)).to_dd()
-    } else {
-        x
+
+    let mut y = match exp10.cmp(&0) {
+        Ordering::Greater => sx.wide_quotient(pow10_scaled(exp10 as u32)).to_dd(),
+        Ordering::Less => sx.wide_product(pow10_scaled((-exp10) as u32)).to_dd(),
+        Ordering::Equal => x,
     };
 
     let ten = DoubleDouble::from(10.0);
+
     while y >= ten {
         y /= ten;
         exp10 += 1;
     }
+
     while y < DoubleDouble::ONE {
         y *= ten;
         exp10 -= 1;
@@ -429,14 +432,17 @@ fn normalize_decimal(x: DoubleDouble) -> (DoubleDouble, i32) {
 
 fn extract_digits(mut y: DoubleDouble, count: usize) -> ([u8; MAX_DISPLAY_DIGITS], bool) {
     debug_assert!((1..=MAX_DISPLAY_DIGITS).contains(&count));
+
     let mut digits = [0_u8; MAX_DISPLAY_DIGITS];
     let ten = DoubleDouble::from(10.0);
 
     for slot in digits.iter_mut().take(count) {
         let mut d = Float::floor(y.hi);
+
         if d == y.hi && y.lo < 0.0 {
             d -= 1.0;
         }
+
         let digit = (d as i32).clamp(0, 9) as u8;
         *slot = digit;
         y = (y - DoubleDouble::from(f64::from(digit))) * ten;
@@ -451,10 +457,12 @@ fn extract_digits(mut y: DoubleDouble, count: usize) -> ([u8; MAX_DISPLAY_DIGITS
             *slot += 1;
             return (digits, false);
         }
+
         *slot = 0;
     }
 
     digits[0] = 1;
+
     (digits, true)
 }
 
@@ -505,6 +513,7 @@ impl fmt::Write for DecimalBuf {
 #[cfg(not(feature = "alloc"))]
 impl core::ops::Deref for DecimalBuf {
     type Target = str;
+
     fn deref(&self) -> &str {
         self.as_str()
     }
@@ -523,6 +532,7 @@ fn push_scientific(
         Some(0) => {}
         Some(p) => {
             buf.push('.');
+
             for i in 0..p {
                 let d = digits.get(i + 1).copied().unwrap_or(0);
                 buf.push((b'0' + d) as char);
@@ -531,6 +541,7 @@ fn push_scientific(
         None => {
             if digits.len() > 1 {
                 buf.push('.');
+
                 for &d in &digits[1..] {
                     buf.push((b'0' + d) as char);
                 }
@@ -544,6 +555,7 @@ fn push_scientific(
 fn push_fixed(buf: &mut DecimalBuf, digits: &[u8], exp10: i32, prec: Option<usize>) {
     if exp10 >= 0 {
         let int_len = (exp10 + 1) as usize;
+
         for i in 0..int_len {
             let d = digits.get(i).copied().unwrap_or(0);
             buf.push((b'0' + d) as char);
@@ -553,6 +565,7 @@ fn push_fixed(buf: &mut DecimalBuf, digits: &[u8], exp10: i32, prec: Option<usiz
             Some(0) => {}
             Some(p) => {
                 buf.push('.');
+
                 for i in 0..p {
                     let d = digits.get(int_len + i).copied().unwrap_or(0);
                     buf.push((b'0' + d) as char);
@@ -561,6 +574,7 @@ fn push_fixed(buf: &mut DecimalBuf, digits: &[u8], exp10: i32, prec: Option<usiz
             None => {
                 if digits.len() > int_len {
                     buf.push('.');
+
                     for &d in &digits[int_len..] {
                         buf.push((b'0' + d) as char);
                     }
@@ -575,6 +589,7 @@ fn push_fixed(buf: &mut DecimalBuf, digits: &[u8], exp10: i32, prec: Option<usiz
             Some(0) => {}
             Some(p) => {
                 buf.push('.');
+
                 for i in 0..p {
                     let d = if i < leading_zeros {
                         0
@@ -586,9 +601,11 @@ fn push_fixed(buf: &mut DecimalBuf, digits: &[u8], exp10: i32, prec: Option<usiz
             }
             None => {
                 buf.push('.');
+
                 for _ in 0..leading_zeros {
                     buf.push('0');
                 }
+
                 for &d in digits {
                     buf.push((b'0' + d) as char);
                 }
@@ -621,14 +638,17 @@ impl DoubleDouble {
 
         let (y, mut exp10) = normalize_decimal(self.abs());
         let prec = f.precision();
-        let count = prec
-            .map_or(MAX_DISPLAY_DIGITS, |p| p.saturating_add(1).min(MAX_DISPLAY_DIGITS));
+        let count = prec.map_or(MAX_DISPLAY_DIGITS, |p| {
+            p.saturating_add(1).min(MAX_DISPLAY_DIGITS)
+        });
         let (digits, carried) = extract_digits(y, count);
+
         if carried {
             exp10 += 1;
         }
 
         let mut len = count;
+
         if prec.is_none() {
             while len > 1 && digits[len - 1] == 0 {
                 len -= 1;
@@ -637,6 +657,7 @@ impl DoubleDouble {
 
         let mut buf = DecimalBuf::with_capacity(len + 16);
         push_scientific(&mut buf, &digits[..len], exp10, prec, marker);
+
         f.pad_integral(self.is_nonnegative(), "", &buf)
     }
 }
@@ -653,49 +674,63 @@ impl Display for DoubleDouble {
         if let Some(prec) = f.precision() {
             let needed = i64::from(exp10) + 1 + prec as i64;
 
-            if needed < 0 {
-                buf.push('0');
-                if prec > 0 {
-                    buf.push('.');
-                    for _ in 0..prec {
-                        buf.push('0');
-                    }
-                }
-            } else if needed == 0 {
-                if y >= DoubleDouble::from(5.0) {
-                    if prec == 0 {
-                        buf.push('1');
-                    } else {
-                        buf.push_str("0.");
-                        for _ in 1..prec {
-                            buf.push('0');
-                        }
-                        buf.push('1');
-                    }
-                } else {
+            match needed.cmp(&0) {
+                Ordering::Less => {
                     buf.push('0');
+
                     if prec > 0 {
                         buf.push('.');
+
                         for _ in 0..prec {
                             buf.push('0');
                         }
                     }
                 }
-            } else {
-                let count = (needed as usize).min(MAX_DISPLAY_DIGITS);
-                let (digits, carried) = extract_digits(y, count);
-                if carried {
-                    exp10 += 1;
+                Ordering::Equal => {
+                    if y >= DoubleDouble::from(5.0) {
+                        if prec == 0 {
+                            buf.push('1');
+                        } else {
+                            buf.push_str("0.");
+
+                            for _ in 1..prec {
+                                buf.push('0');
+                            }
+
+                            buf.push('1');
+                        }
+                    } else {
+                        buf.push('0');
+
+                        if prec > 0 {
+                            buf.push('.');
+
+                            for _ in 0..prec {
+                                buf.push('0');
+                            }
+                        }
+                    }
                 }
-                push_fixed(&mut buf, &digits[..count], exp10, Some(prec));
+                Ordering::Greater => {
+                    let count = (needed as usize).min(MAX_DISPLAY_DIGITS);
+                    let (digits, carried) = extract_digits(y, count);
+
+                    if carried {
+                        exp10 += 1;
+                    }
+
+                    push_fixed(&mut buf, &digits[..count], exp10, Some(prec));
+                }
             }
         } else {
             let (digits, carried) = extract_digits(y, MAX_DISPLAY_DIGITS);
+
             if carried {
                 exp10 += 1;
             }
 
             let mut len = MAX_DISPLAY_DIGITS;
+
             while len > 1 && digits[len - 1] == 0 {
                 len -= 1;
             }
@@ -794,6 +829,10 @@ mod tests {
     fn assign_ops_ordering_abs_and_real_field_traits() {
         use crate::{One, Real, Zero};
 
+        fn midpoint<R: Real>(a: R, b: R) -> R {
+            (a + b) / (R::ONE + R::ONE)
+        }
+
         let zero = D::ZERO;
         let one = D::ONE;
         let eps = f64::EPSILON / 4.0;
@@ -822,6 +861,7 @@ mod tests {
         assert!(D::from(-f64::NAN).abs().rounded().is_nan());
 
         let mut acc = one;
+
         acc += D::from(eps);
         assert_eq!(acc, slightly_more);
         acc -= D::from(eps);
@@ -832,9 +872,6 @@ mod tests {
         assert_eq!(acc, one);
 
         // DoubleDouble satisfies Real (and Field/Scalar).
-        fn midpoint<R: Real>(a: R, b: R) -> R {
-            (a + b) / (R::ONE + R::ONE)
-        }
         assert_eq!(midpoint(slightly_less, slightly_more), one);
     }
 
@@ -844,14 +881,17 @@ mod tests {
 
         let two = D::from(2.0);
         let root2 = two.sqrt();
+
         assert!((root2 * root2 - two).abs() <= D::from(1e-31));
 
         let perturbed = D::ONE + D::from(f64::EPSILON / 4.0);
         let r = perturbed.sqrt();
+
         assert!((r * r - perturbed).abs() <= D::from(1e-31));
 
         // Extreme exponents (MAX, MIN_POSITIVE, smallest subnormal, 3 * subnormal).
         let max_root = D::from(f64::MAX).sqrt();
+
         assert!(
             ((max_root.shifted(-100) * max_root.shifted(-100)) - D::from(f64::MAX).shifted(-200))
                 .abs()
@@ -859,12 +899,16 @@ mod tests {
         );
 
         let min_root = D::from(f64::MIN_POSITIVE).sqrt();
+
         assert_eq!(min_root, D::from(f64::MIN_POSITIVE.sqrt()));
 
         let tiny = f64::from_bits(1);
+
         assert_eq!(D::from(tiny).sqrt(), D::from(tiny.sqrt()));
+
         let three_tiny = D::from(3.0 * tiny);
         let three_tiny_root = three_tiny.sqrt();
+
         assert!(
             ((three_tiny_root.shifted(550) * three_tiny_root.shifted(550))
                 - three_tiny.shifted(1100))
@@ -874,7 +918,10 @@ mod tests {
 
         // Exceptional inputs and signed zeros.
         assert_eq!(D::ZERO.sqrt().rounded().to_bits(), 0);
-        assert_eq!(D::from(-0.0).sqrt().rounded().to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(
+            D::from(-0.0).sqrt().rounded().to_bits(),
+            (-0.0_f64).to_bits()
+        );
         assert_eq!(D::from(f64::INFINITY).sqrt(), D::from(f64::INFINITY));
         assert!(D::from(-1.0).sqrt().rounded().is_nan());
         assert!(D::from(f64::NAN).sqrt().rounded().is_nan());

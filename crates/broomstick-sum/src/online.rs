@@ -39,24 +39,31 @@ impl WideFloat {
     #[inline]
     fn normalize(mant: DoubleDouble, exp: i32) -> Self {
         let hi = mant.rounded();
+
         if !hi.is_finite() {
             return Self {
                 mant: DoubleDouble::from(hi),
                 exp: 0,
             };
         }
+
         if hi == 0.0 {
             let lo = mant.lo();
+
             if lo == 0.0 {
                 return Self::ZERO;
             }
+
             let (m, shift) = decompose(lo);
+
             return Self {
                 mant: DoubleDouble::from(m),
                 exp: exp.saturating_add(shift),
             };
         }
+
         let (_, shift) = decompose(hi);
+
         Self {
             mant: mant.shifted(-shift),
             exp: exp.saturating_add(shift),
@@ -71,10 +78,13 @@ impl WideFloat {
                 exp: 0,
             };
         }
+
         if x == 0.0 {
             return Self::ZERO;
         }
+
         let (m, exp) = decompose(x);
+
         Self {
             mant: DoubleDouble::from(m),
             exp,
@@ -86,9 +96,11 @@ impl WideFloat {
         if n == 0 {
             return Self::ZERO;
         }
+
         // Split into 32-bit halves so all 64 bits are represented exactly in DoubleDouble.
         let hi = ((n >> 32) as f64) * 4_294_967_296.0;
         let lo = (n & 0xffff_ffff) as f64;
+
         Self::normalize(DoubleDouble::from(hi) + DoubleDouble::from(lo), 0)
     }
 
@@ -100,14 +112,17 @@ impl WideFloat {
                 exp: 0,
             };
         }
+
         if self.is_zero() {
             return Self::ZERO;
         }
+
         let (mant, exp) = if self.exp & 1 == 0 {
             (self.mant, self.exp)
         } else {
             (self.mant.shifted(1), self.exp.saturating_sub(1))
         };
+
         Self::normalize(mant.sqrt(), exp >> 1)
     }
 
@@ -116,6 +131,7 @@ impl WideFloat {
         if !self.is_finite() || self.is_zero() {
             return F::from_f64(self.mant.rounded());
         }
+
         F::from_f64(scale_pow2(self.mant.rounded(), self.exp))
     }
 }
@@ -143,21 +159,26 @@ impl Add for WideFloat {
                 exp: 0,
             };
         }
+
         if self.is_zero() {
             return rhs;
         }
+
         if rhs.is_zero() {
             return self;
         }
+
         let (large, small) = if self.exp >= rhs.exp {
             (self, rhs)
         } else {
             (rhs, self)
         };
         let diff = large.exp.saturating_sub(small.exp);
+
         if diff > 120 {
             return large;
         }
+
         Self::normalize(large.mant + small.mant.shifted(-diff), large.exp)
     }
 }
@@ -182,9 +203,11 @@ impl Mul for WideFloat {
                 exp: 0,
             };
         }
+
         if self.is_zero() || rhs.is_zero() {
             return Self::ZERO;
         }
+
         Self::normalize(self.mant * rhs.mant, self.exp.saturating_add(rhs.exp))
     }
 }
@@ -200,9 +223,11 @@ impl Div for WideFloat {
                 exp: 0,
             };
         }
+
         if self.is_zero() {
             return Self::ZERO;
         }
+
         Self::normalize(self.mant / rhs.mant, self.exp.saturating_sub(rhs.exp))
     }
 }
@@ -272,12 +297,14 @@ impl<F: Float> OnlineStats<F> {
             };
             self.min = value;
             self.max = value;
+
             return;
         }
 
         self.count += 1;
         let delta = vx - self.mean;
         let n = WideFloat::from_u64(self.count);
+
         self.mean = self.mean + delta / n;
         let delta2 = vx - self.mean;
         self.m2 = self.m2 + delta * delta2;
@@ -289,6 +316,7 @@ impl<F: Float> OnlineStats<F> {
             if value < self.min {
                 self.min = value;
             }
+
             if value > self.max {
                 self.max = value;
             }
@@ -301,6 +329,7 @@ impl<F: Float> OnlineStats<F> {
         if other.count == 0 {
             return;
         }
+
         if self.count == 0 {
             *self = other;
             return;
@@ -323,6 +352,7 @@ impl<F: Float> OnlineStats<F> {
             if other.min < self.min {
                 self.min = other.min;
             }
+
             if other.max > self.max {
                 self.max = other.max;
             }
@@ -377,7 +407,11 @@ impl<F: Float> OnlineStats<F> {
     #[inline]
     #[must_use]
     pub fn population_std_dev(&self) -> Option<F> {
-        (self.count > 0).then(|| (self.m2 / WideFloat::from_u64(self.count)).sqrt().to_float())
+        (self.count > 0).then(|| {
+            (self.m2 / WideFloat::from_u64(self.count))
+                .sqrt()
+                .to_float()
+        })
     }
 
     /// Minimum sample observed, or `None` when empty. Propagates `NaN` if any
@@ -508,6 +542,7 @@ impl<F: Float> OnlineCovariance<F> {
             } else {
                 WideFloat::from_f64(f64::NAN)
             };
+
             return;
         }
 
@@ -533,6 +568,7 @@ impl<F: Float> OnlineCovariance<F> {
         if other.count == 0 {
             return;
         }
+
         if self.count == 0 {
             *self = other;
             return;
@@ -607,14 +643,18 @@ impl<F: Float> OnlineCovariance<F> {
         if self.count < 2 {
             return None;
         }
+
         if !self.c_xy.is_finite() || !self.m2_x.is_finite() || !self.m2_y.is_finite() {
             return Some(F::NAN);
         }
+
         if self.m2_x.is_zero() || self.m2_y.is_zero() {
             return None;
         }
+
         let denom = self.m2_x.sqrt() * self.m2_y.sqrt();
         let r: F = (self.c_xy / denom).to_float();
+
         Some(if r.is_nan() {
             r
         } else {
@@ -648,6 +688,7 @@ mod tests {
     #[test]
     fn empty_and_single_sample_behavior() {
         let empty = OnlineStats::<f64>::new();
+
         assert!(empty.is_empty());
         assert_eq!(empty.count(), 0);
         assert_eq!(empty.mean(), None);
@@ -660,6 +701,7 @@ mod tests {
         assert_eq!(empty.m2(), 0.0);
 
         let one: OnlineStats<f64> = [42.0].into_iter().collect();
+
         assert_eq!(one.count(), 1);
         assert_eq!(one.mean(), Some(42.0));
         assert_eq!(one.variance(), None);
@@ -677,6 +719,7 @@ mod tests {
         let stats: OnlineStats<f64> = [offset + 1.0, offset + 2.0, offset + 3.0]
             .into_iter()
             .collect();
+
         assert_eq!(stats.count(), 3);
         assert_eq!(stats.mean(), Some(offset + 2.0));
         assert_eq!(stats.m2(), 2.0);
@@ -691,6 +734,7 @@ mod tests {
         let stats2: OnlineStats<f64> = [huge_offset + 1.0, huge_offset + 2.0, huge_offset + 3.0]
             .into_iter()
             .collect();
+
         assert_eq!(stats2.variance(), Some(1.0));
         assert_eq!(stats2.std_dev(), Some(1.0));
 
@@ -699,6 +743,7 @@ mod tests {
         let big: OnlineStats<f64> = [1.0 * scale, 2.0 * scale, 3.0 * scale]
             .into_iter()
             .collect();
+
         assert_eq!(big.mean(), Some(2.0 * scale));
         assert!((big.std_dev().unwrap() - scale).abs() <= 2.0 * scale * f64::EPSILON);
         assert!(
@@ -709,11 +754,13 @@ mod tests {
         // Tiny scale: 1e-200 * [1, 2, 3] would underflow m2 to 0 in f64, yet std_dev is exact!
         let tiny = 1e-200_f64;
         let small: OnlineStats<f64> = [1.0 * tiny, 2.0 * tiny, 3.0 * tiny].into_iter().collect();
+
         assert_eq!(small.mean(), Some(2.0 * tiny));
         assert!((small.std_dev().unwrap() - tiny).abs() <= 2.0 * tiny * f64::EPSILON);
 
         // f32 support with large offset
         let stats32: OnlineStats<f32> = [1e6_f32 + 1.0, 1e6 + 2.0, 1e6 + 3.0].into_iter().collect();
+
         assert_eq!(stats32.variance(), Some(1.0_f32));
         assert_eq!(stats32.std_dev(), Some(1.0_f32));
     }
@@ -725,8 +772,8 @@ mod tests {
             .collect();
 
         let single: OnlineStats<f64> = data.iter().copied().collect();
-
         let mut merged = OnlineStats::<f64>::new();
+
         for chunk in data.chunks(37) {
             let part: OnlineStats<f64> = chunk.iter().copied().collect();
             merged.merge(part);
@@ -747,8 +794,10 @@ mod tests {
 
         // Merging with empty on either side is an identity.
         let mut from_empty = OnlineStats::<f64>::new();
+
         from_empty.merge(single);
         assert_eq!(from_empty.variance(), single.variance());
+
         from_empty.merge(OnlineStats::new());
         assert_eq!(from_empty.variance(), single.variance());
     }
@@ -757,6 +806,7 @@ mod tests {
     fn nan_propagates_through_stats() {
         let mut s = OnlineStats::<f64>::new();
         s.extend([1.0, f64::NAN, 3.0]);
+
         assert!(s.mean().unwrap().is_nan());
         assert!(s.variance().unwrap().is_nan());
         assert!(s.min().unwrap().is_nan());
@@ -769,12 +819,14 @@ mod tests {
         let xs = [1e200_f64, 2e200, 3e200, 4e200];
         let ys = [-2e200_f64, -4e200, -6e200, -8e200];
         let cov_big: OnlineCovariance<f64> = xs.into_iter().zip(ys).collect();
+
         assert_eq!(cov_big.correlation(), Some(-1.0));
 
         // Zero-variance constant variable yields None for correlation
         let flat: OnlineCovariance<f64> = [(1.0_f64, 5.0), (2.0, 5.0), (3.0, 5.0)]
             .into_iter()
             .collect();
+
         assert_eq!(flat.covariance(), Some(0.0));
         assert_eq!(flat.correlation(), None);
 
@@ -782,12 +834,16 @@ mod tests {
         let pairs: Vec<(f64, f64)> = (0..500)
             .map(|i| {
                 let t = i as f64;
-                (1e9 + t * 0.5, 2e9 + 1.25 * t + ((i % 7) as f64 - 3.0) * 10.0)
+                (
+                    1e9 + t * 0.5,
+                    2e9 + 1.25 * t + ((i % 7) as f64 - 3.0) * 10.0,
+                )
             })
             .collect();
 
         let single: OnlineCovariance<f64> = pairs.iter().copied().collect();
         let mut merged = OnlineCovariance::<f64>::new();
+
         for chunk in pairs.chunks(29) {
             let part: OnlineCovariance<f64> = chunk.iter().copied().collect();
             merged.merge(part);
@@ -824,12 +880,12 @@ mod tests {
         // c_xy = 5/3 + 0 + 4/3 = 3 -> sample cov = 3/2 = 1.5, pop cov = 1.0
         // m2_x = 2, m2_y = 25/9 + 1/9 + 16/9 = 42/9 = 14/3
         // corr = 3 / sqrt(28/3) = 3 * sqrt(3/28)
-        let small: OnlineCovariance<f64> = [(1.0, 2.0), (2.0, 4.0), (3.0, 5.0)]
-            .into_iter()
-            .collect();
+        let small: OnlineCovariance<f64> =
+            [(1.0, 2.0), (2.0, 4.0), (3.0, 5.0)].into_iter().collect();
+        let expected_r = 3.0 / (28.0_f64 / 3.0).sqrt();
+
         assert_eq!(small.covariance(), Some(1.5));
         assert_eq!(small.population_covariance(), Some(1.0));
-        let expected_r = 3.0 / (28.0_f64 / 3.0).sqrt();
         assert!((small.correlation().unwrap() - expected_r).abs() <= 2.0 * f64::EPSILON);
     }
 }

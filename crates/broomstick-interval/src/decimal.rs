@@ -24,6 +24,7 @@ impl<F: EnclosureScalar> Interval<F> {
         let (lo, hi) = self.bounds?;
         let places = places.min(1074);
         let scale = BigInt::from(10).pow(places as u32);
+
         let render = |value, up| {
             if !k::is_finite(value) {
                 return if up { "inf" } else { "-inf" }.to_owned();
@@ -61,17 +62,6 @@ mod tests {
 
     #[test]
     fn decimal_output_encloses_the_binary_endpoints_and_the_real_quotient() {
-        let quotient = Interval::point(1.0f64)
-            .unwrap()
-            .checked_div(Interval::point(15.0).unwrap())
-            .unwrap();
-
-        let (lo, hi) = quotient.decimal_bounds(17).unwrap();
-
-        assert_eq!(lo, "0.06666666666666666");
-        assert!(k::decimal(&lo).unwrap() * k::integer(15) <= k::integer(1));
-        assert!(k::decimal(&hi).unwrap() * k::integer(15) >= k::integer(1));
-
         fn check<F: EnclosureScalar>(x: Interval<F>) {
             let (a, b) = x.bounds().unwrap();
 
@@ -88,6 +78,17 @@ mod tests {
                 }
             }
         }
+
+        let quotient = Interval::point(1.0f64)
+            .unwrap()
+            .checked_div(Interval::point(15.0).unwrap())
+            .unwrap();
+
+        let (lo, hi) = quotient.decimal_bounds(17).unwrap();
+
+        assert_eq!(lo, "0.06666666666666666");
+        assert!(k::decimal(&lo).unwrap() * k::integer(15) <= k::integer(1));
+        assert!(k::decimal(&hi).unwrap() * k::integer(15) >= k::integer(1));
 
         check(quotient);
         check(-quotient);

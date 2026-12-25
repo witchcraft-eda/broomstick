@@ -83,11 +83,7 @@ pub enum Accuracy {
 }
 
 #[inline]
-fn add_compensated_product<R: Float>(
-    state: &mut <Neumaier as SumAlgorithm>::State<R>,
-    a: R,
-    b: R,
-) {
+fn add_compensated_product<R: Float>(state: &mut <Neumaier as SumAlgorithm>::State<R>, a: R, b: R) {
     let product = a * b;
     Neumaier::add(state, product);
 
@@ -220,11 +216,14 @@ mod tests {
 
         // Accuracy::Compensated retains FMA product residuals (Dot2) in both precisions.
         let e64 = f64::EPSILON;
+
         assert_eq!(
             dot(&[1.0 + e64, 1.0], &[1.0 - e64, -1.0]).unwrap(),
             -e64 * e64
         );
+
         let e32 = f32::EPSILON;
+
         assert_eq!(
             dot(&[1.0 + e32, 1.0], &[1.0 - e32, -1.0]).unwrap(),
             -e32 * e32

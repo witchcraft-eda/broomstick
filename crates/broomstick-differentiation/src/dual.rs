@@ -201,10 +201,8 @@ where
     D: Mul<W>,
     <D as Mul<W>>::Output: Add<<V as Mul<E>>::Output>,
 {
-    type Output = Dual<
-        <V as Mul<W>>::Output,
-        <<D as Mul<W>>::Output as Add<<V as Mul<E>>::Output>>::Output,
-    >;
+    type Output =
+        Dual<<V as Mul<W>>::Output, <<D as Mul<W>>::Output as Add<<V as Mul<E>>::Output>>::Output>;
 
     #[inline]
     #[allow(clippy::suspicious_arithmetic_impl)]
@@ -541,13 +539,19 @@ impl<F: Float> Dual<F, F> {
     /// Absolute value `|self|` with directional sign applied to the tangent.
     #[inline]
     pub fn abs(self) -> Self {
-        Self::new(Magnitude::abs(self.value), self.tangent * self.value.signum())
+        Self::new(
+            Magnitude::abs(self.value),
+            self.tangent * self.value.signum(),
+        )
     }
 
     /// Multiplicative reciprocal `1 / self`.
     #[inline]
     pub fn recip(self) -> Self {
-        Self::new(self.value.recip(), -(self.tangent / self.value) / self.value)
+        Self::new(
+            self.value.recip(),
+            -(self.tangent / self.value) / self.value,
+        )
     }
 
     /// Fused multiply-add `self * a + b` with exact first-order product rule.
@@ -635,7 +639,10 @@ impl<F: Float> Dual<F, F> {
     #[inline]
     pub fn sin_cos(self) -> (Self, Self) {
         let (s, c) = self.value.sin_cos();
-        (Self::new(s, c * self.tangent), Self::new(c, -s * self.tangent))
+        (
+            Self::new(s, c * self.tangent),
+            Self::new(c, -s * self.tangent),
+        )
     }
 
     /// Sine of an angle in radians.
@@ -687,6 +694,7 @@ impl<F: Float> Dual<F, F> {
         let xn = x.value / h;
         let yn = self.value / h;
         let tangent = (xn * self.tangent - yn * x.tangent) / h;
+
         Self::new(self.value.atan2(x.value), tangent)
     }
 
@@ -706,7 +714,10 @@ impl<F: Float> Dual<F, F> {
     #[inline]
     pub fn sinh_cosh(self) -> (Self, Self) {
         let (s, c) = self.value.sinh_cosh();
-        (Self::new(s, c * self.tangent), Self::new(c, s * self.tangent))
+        (
+            Self::new(s, c * self.tangent),
+            Self::new(c, s * self.tangent),
+        )
     }
 
     /// Hyperbolic tangent.
@@ -742,14 +753,17 @@ impl<F: Float> Dual<F, F> {
         if exp == 0 {
             return Self::ONE;
         }
+
         if exp == 1 {
             return self;
         }
+
         let val = Elementary::powi(self.value, exp);
         let deriv_factor = match exp.checked_sub(1) {
             Some(prev) => F::from_f64(f64::from(exp)) * Elementary::powi(self.value, prev),
             None => F::from_f64(f64::from(exp)) * (val / self.value),
         };
+
         Self::new(val, deriv_factor * self.tangent)
     }
 
@@ -762,6 +776,7 @@ impl<F: Float> Dual<F, F> {
         } else {
             exp * self.value.powf(exp - F::ONE) * self.tangent
         };
+
         Self::new(val, tangent)
     }
 
@@ -771,6 +786,7 @@ impl<F: Float> Dual<F, F> {
         if exp.tangent == F::ZERO {
             return self.powf_real(exp.value);
         }
+
         let val = self.value.powf(exp.value);
         let base_term = if self.tangent == F::ZERO {
             F::ZERO
@@ -778,6 +794,7 @@ impl<F: Float> Dual<F, F> {
             exp.value * self.value.powf(exp.value - F::ONE) * self.tangent
         };
         let exp_term = val * self.value.ln() * exp.tangent;
+
         Self::new(val, base_term + exp_term)
     }
 
@@ -790,6 +807,7 @@ impl<F: Float> Dual<F, F> {
         } else {
             (self.value / h) * self.tangent + (other.value / h) * other.tangent
         };
+
         Self::new(h, tangent)
     }
 }
@@ -946,65 +964,86 @@ mod tests {
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     struct Meters(f64);
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     struct Seconds(f64);
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     struct MetersPerSecond(f64);
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     struct MetersPerSecondSq(f64);
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     struct Hertz(f64);
 
     impl Add for Meters {
         type Output = Self;
+
         fn add(self, rhs: Self) -> Self {
             Self(self.0 + rhs.0)
         }
     }
+
     impl Add for MetersPerSecond {
         type Output = Self;
+
         fn add(self, rhs: Self) -> Self {
             Self(self.0 + rhs.0)
         }
     }
+
     impl Sub for MetersPerSecondSq {
         type Output = Self;
+
         fn sub(self, rhs: Self) -> Self {
             Self(self.0 - rhs.0)
         }
     }
+
     impl Mul<Seconds> for MetersPerSecond {
         type Output = Meters;
+
         fn mul(self, rhs: Seconds) -> Meters {
             Meters(self.0 * rhs.0)
         }
     }
+
     impl Mul<f64> for Meters {
         type Output = Meters;
+
         fn mul(self, rhs: f64) -> Meters {
             Meters(self.0 * rhs)
         }
     }
+
     impl Div<Seconds> for Meters {
         type Output = MetersPerSecond;
+
         fn div(self, rhs: Seconds) -> MetersPerSecond {
             MetersPerSecond(self.0 / rhs.0)
         }
     }
+
     impl Div<Seconds> for MetersPerSecond {
         type Output = MetersPerSecondSq;
+
         fn div(self, rhs: Seconds) -> MetersPerSecondSq {
             MetersPerSecondSq(self.0 / rhs.0)
         }
     }
+
     impl Div<Seconds> for f64 {
         type Output = Hertz;
+
         fn div(self, rhs: Seconds) -> Hertz {
             Hertz(self / rhs.0)
         }
     }
+
     impl Mul<Hertz> for MetersPerSecond {
         type Output = MetersPerSecondSq;
+
         fn mul(self, rhs: Hertz) -> MetersPerSecondSq {
             MetersPerSecondSq(self.0 * rhs.0)
         }
@@ -1017,20 +1056,27 @@ mod tests {
 
         // d/dt (distance / time) = (3*2 - 10*1) / 4 = -1 m/s^2
         let speed: Dual<MetersPerSecond, MetersPerSecondSq> = distance / time;
+
         assert_eq!(speed.value(), MetersPerSecond(5.0));
         assert_eq!(speed.tangent(), MetersPerSecondSq(-1.0));
 
         // d/dt (speed_const * time) via mixed Mul
         let v = Dual::new(MetersPerSecond(4.0), MetersPerSecond(0.0));
         let d_prod: Dual<Meters, Meters> = v * Dual::new(Seconds(3.0), Seconds(1.0));
+
         assert_eq!(d_prod.into_parts(), (Meters(12.0), Meters(4.0)));
 
         let mapped = distance.map(|m| m.0 * 2.0, |v| v.0 + 1.0);
+
         assert_eq!(mapped, Dual::new(20.0, 4.0));
     }
 
     #[test]
     fn elementary_derivatives_match_analytical_formulas_in_f32_and_f64() {
+        fn poly_trig<T: Elementary>(t: T) -> T {
+            (t * t + T::ONE).sin().exp()
+        }
+
         fn check<F: Float>(tol: F) {
             let near = |a: F, b: F, name: &str| {
                 assert!(
@@ -1065,13 +1111,10 @@ mod tests {
             near(x.log10().tangent(), F::ONE / (x0 * F::LN_10), "log10");
 
             let (s, c) = x.sin_cos();
+
             near(s.tangent(), x0.cos(), "sin");
             near(c.tangent(), -x0.sin(), "cos");
-            near(
-                x.tan().tangent(),
-                F::ONE / (x0.cos() * x0.cos()),
-                "tan",
-            );
+            near(x.tan().tangent(), F::ONE / (x0.cos() * x0.cos()), "tan");
             near(
                 x.asin().tangent(),
                 F::ONE / (F::ONE - x0 * x0).sqrt(),
@@ -1086,6 +1129,7 @@ mod tests {
 
             // atan2(y, x) where dy=2, dx=1: (x*2 - y*1) / (x^2 + y^2)
             let a2 = y.atan2(x);
+
             near(
                 a2.tangent(),
                 (x0 * F::from_f64(2.0) - y0) / (x0 * x0 + y0 * y0),
@@ -1094,17 +1138,15 @@ mod tests {
 
             near(x.sinh().tangent(), x0.cosh(), "sinh");
             near(x.cosh().tangent(), x0.sinh(), "cosh");
-            near(
-                x.tanh().tangent(),
-                F::ONE / (x0.cosh() * x0.cosh()),
-                "tanh",
-            );
+            near(x.tanh().tangent(), F::ONE / (x0.cosh() * x0.cosh()), "tanh");
             near(
                 x.asinh().tangent(),
                 F::ONE / (F::ONE + x0 * x0).sqrt(),
                 "asinh",
             );
+
             let z = Dual::variable(F::from_f64(2.5));
+
             near(
                 z.acosh().tangent(),
                 F::ONE / (F::from_f64(2.5) * F::from_f64(2.5) - F::ONE).sqrt(),
@@ -1123,13 +1165,17 @@ mod tests {
 
             // powf: d/dx (x^x) = x^x * (1 + ln(x))
             let xx = x.powf(x);
+
             near(xx.tangent(), x0.powf(x0) * (F::ONE + x0.ln()), "powf(x, x)");
+
             // Constant exponent at 0 must not produce NaN
             let z0 = Dual::variable(F::ZERO).powf(Dual::constant(F::from_f64(2.0)));
+
             assert_eq!(z0, Dual::new(F::ZERO, F::ZERO));
 
             // hypot(x, y): (x*dx + y*dy) / hypot(x, y)
             let hyp = x.hypot(y);
+
             near(
                 hyp.tangent(),
                 (x0 + y0 * F::from_f64(2.0)) / x0.hypot(y0),
@@ -1138,20 +1184,14 @@ mod tests {
 
             // mul_add: d/dt (x * y + x) = dx*y + x*dy + dx = y + 2x + 1
             let ma = x.mul_add(y, x);
-            near(
-                ma.tangent(),
-                y0 + F::from_f64(2.0) * x0 + F::ONE,
-                "mul_add",
-            );
+
+            near(ma.tangent(), y0 + F::from_f64(2.0) * x0 + F::ONE, "mul_add");
 
             // Chain rule through generic Elementary function
-            fn poly_trig<T: Elementary>(t: T) -> T {
-                (t * t + T::ONE).sin().exp()
-            }
             let r = poly_trig(x);
             let expected_val = (x0 * x0 + F::ONE).sin().exp();
-            let expected_der =
-                expected_val * (x0 * x0 + F::ONE).cos() * F::from_f64(2.0) * x0;
+            let expected_der = expected_val * (x0 * x0 + F::ONE).cos() * F::from_f64(2.0) * x0;
+
             near(r.value(), expected_val, "chain val");
             near(r.tangent(), expected_der, "chain deriv");
         }
@@ -1164,6 +1204,7 @@ mod tests {
     fn display_identities_and_scalar_ops() {
         let x = Dual::variable(3.0_f64);
         let y = 2.0 * x * x - 5.0 * x + 1.0;
+
         assert_eq!(y, Dual::new(4.0, 7.0));
         assert_eq!(format!("{}", Dual::new(1.5_f64, 2.5)), "1.5 + 2.5ε");
         assert!(Dual::<f64>::ZERO.is_zero());

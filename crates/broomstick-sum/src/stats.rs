@@ -133,30 +133,43 @@ mod tests {
     #[test]
     fn scaled_norm_preserves_nan_over_infinity_and_extended_range() {
         // NaN scale, 0/0, and Inf/Inf must beat an earlier or later infinity.
-        for bad in [(1.0_f64, f64::NAN), (0.0, 0.0), (f64::INFINITY, f64::INFINITY)] {
+        for bad in [
+            (1.0_f64, f64::NAN),
+            (0.0, 0.0),
+            (f64::INFINITY, f64::INFINITY),
+        ] {
             assert!(scaled_norm([(f64::INFINITY, 1.0), bad]).rounded().is_nan());
             assert!(scaled_norm([bad, (f64::INFINITY, 1.0)]).rounded().is_nan());
         }
 
         // Nonzero finite divided by zero is infinite (real imag = 0 must not produce 0/0).
         assert_eq!(scaled_norm([(3.0_f64, 0.0)]).rounded(), f64::INFINITY);
+
         // Finite divided by infinity contributes zero.
         assert_eq!(scaled_norm([(3.0_f64, f64::INFINITY)]).rounded(), 0.0);
+
         // Empty iterator returns positive zero.
-        assert_eq!(scaled_norm(std::iter::empty::<(f64, f64)>()).rounded().to_bits(), 0);
+        assert_eq!(
+            scaled_norm(std::iter::empty::<(f64, f64)>())
+                .rounded()
+                .to_bits(),
+            0
+        );
 
         // Extreme ratios stay finite in Scaled without premature rounding.
         let huge = scaled_norm([(f64::MAX, f64::from_bits(1)), (f64::MAX, f64::from_bits(1))]);
-        assert!(huge.is_finite());
         let expected = Scaled::new(f64::MAX)
             .quotient(Scaled::new(f64::from_bits(1)))
             .product(Scaled::new(2.0_f64.sqrt()));
+
+        assert!(huge.is_finite());
         assert!((huge.ratio(expected) - 1.0).abs() <= 2.0 * f64::EPSILON);
 
         // Long sum of identical terms avoids O(N*eps) sequential hypot drift.
         let n = 10_000_usize;
         let norm = scaled_norm(std::iter::repeat_n((1.0_f64, 3.0), n)).rounded();
         let exact = (n as f64).sqrt() / 3.0;
+
         assert!((norm - exact).abs() <= 2.0 * exact * f64::EPSILON);
     }
 }

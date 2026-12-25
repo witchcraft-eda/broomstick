@@ -66,6 +66,7 @@ impl AdaptiveOptions {
         {
             return Err(CallbackError::InvalidTolerance);
         }
+
         Ok(())
     }
 
@@ -104,9 +105,7 @@ pub enum CallbackError<E = Infallible> {
     Evaluation(#[source] E),
 }
 
-// ---------------------------------------------------------------------------
-// Adaptive Gauss–Kronrod G7-K15 (QUADPACK dqk15 nodes & weights)
-// ---------------------------------------------------------------------------
+// Adaptive Gauss–Kronrod G7-K15 (QUADPACK dqk15 nodes & weights).
 
 /// Positive half of the 15-point Kronrod abscissae on `[-1, 1]` (`XGK[7] = 0`).
 /// Odd indices `1, 3, 5, 7` are the 7-point Gauss–Legendre abscissae.
@@ -176,11 +175,13 @@ fn eval_gk15<E>(
 ) -> Result<Subinterval, CallbackError<E>> {
     let center = a.midpoint(b);
     let half_len = 0.5 * (b - a);
+
     if !center.is_finite() || !half_len.is_finite() {
         return Err(CallbackError::NonFinite);
     }
 
     let fc = f(center).map_err(CallbackError::Evaluation)?;
+
     if !fc.is_finite() {
         return Err(CallbackError::NonFinite);
     }
@@ -192,11 +193,14 @@ fn eval_gk15<E>(
         let abscissa = half_len * XGK[j];
         let f1 = f(center - abscissa).map_err(CallbackError::Evaluation)?;
         let f2 = f(center + abscissa).map_err(CallbackError::Evaluation)?;
+
         if !f1.is_finite() || !f2.is_finite() {
             return Err(CallbackError::NonFinite);
         }
+
         let fsum = f1 + f2;
         res_k += WGK[j] * fsum;
+
         if j % 2 == 1 {
             res_g += WG[j / 2] * fsum;
         }
@@ -248,6 +252,7 @@ pub fn try_gauss_kronrod<E>(
     mut f: impl FnMut(f64) -> Result<f64, E>,
 ) -> Result<AdaptiveReport, CallbackError<E>> {
     opts.validate()?;
+
     if !a.is_finite() || !b.is_finite() {
         return Err(CallbackError::NonFinite);
     }
@@ -284,6 +289,7 @@ pub fn try_gauss_kronrod<E>(
         };
 
         let mid = top.a.midpoint(top.b);
+
         if mid == top.a || mid == top.b {
             unsplit_val.add(Scaled::new(top.value));
             unsplit_err.add(Scaled::new(top.error));
@@ -297,6 +303,7 @@ pub fn try_gauss_kronrod<E>(
 
         running_val += (left.value + right.value) - top.value;
         running_err += (left.error + right.error) - top.error;
+
         if running_err < 0.0 {
             running_err = 0.0;
         }
@@ -308,10 +315,12 @@ pub fn try_gauss_kronrod<E>(
         if running_err <= opts.tolerance_for(running_val) || subdivisions.is_multiple_of(32) {
             let mut vsum = unsplit_val;
             let mut esum = unsplit_err;
+
             for item in &heap {
                 vsum.add(Scaled::new(item.value));
                 esum.add(Scaled::new(item.error));
             }
+
             running_val = vsum.total().rounded();
             running_err = esum.total().rounded().max(0.0);
             converged = running_err <= opts.tolerance_for(running_val);
@@ -320,6 +329,7 @@ pub fn try_gauss_kronrod<E>(
 
     let mut total_val = unsplit_val;
     let mut total_err = unsplit_err;
+
     for item in heap {
         total_val.add(Scaled::new(item.value));
         total_err.add(Scaled::new(item.error));
@@ -327,6 +337,7 @@ pub fn try_gauss_kronrod<E>(
 
     let value = sign * total_val.total().rounded();
     let error = total_err.total().rounded().max(0.0);
+
     if !value.is_finite() || !error.is_finite() {
         return Err(CallbackError::NonFinite);
     }
@@ -342,9 +353,7 @@ pub fn try_gauss_kronrod<E>(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Tanh-Sinh (Double-Exponential) Quadrature
-// ---------------------------------------------------------------------------
+// Tanh-Sinh (double-exponential) quadrature.
 
 /// Integrate `f` over `[a, b]` using tanh-sinh (double-exponential) quadrature.
 ///
@@ -380,6 +389,7 @@ pub fn try_tanh_sinh<E>(
     mut f: impl FnMut(f64) -> Result<f64, E>,
 ) -> Result<AdaptiveReport, CallbackError<E>> {
     opts.validate()?;
+
     if !a.is_finite() || !b.is_finite() {
         return Err(CallbackError::NonFinite);
     }
@@ -397,6 +407,7 @@ pub fn try_tanh_sinh<E>(
     let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
     let mid = lo.midpoint(hi);
     let half_len = 0.5 * (hi - lo);
+
     if !mid.is_finite() || !half_len.is_finite() {
         return Err(CallbackError::NonFinite);
     }
@@ -404,6 +415,7 @@ pub fn try_tanh_sinh<E>(
     let mut evaluations = 0usize;
     let f_mid = f(mid).map_err(CallbackError::Evaluation)?;
     evaluations += 1;
+
     if !f_mid.is_finite() {
         return Err(CallbackError::NonFinite);
     }
@@ -420,8 +432,8 @@ pub fn try_tanh_sinh<E>(
         let mut right_active = true;
         let mut left_small = 0u8;
         let mut right_small = 0u8;
-
         let mut k = 1usize;
+
         while left_active || right_active {
             let t = (k as f64) * h;
             let sh = t.sinh();
@@ -429,6 +441,7 @@ pub fn try_tanh_sinh<E>(
 
             // q = exp(-2*u) underflows to 0 once 2*u > 745 (t > 6.15).
             let q = (-2.0 * u).exp();
+
             if q == 0.0 {
                 break;
             }
@@ -436,6 +449,7 @@ pub fn try_tanh_sinh<E>(
             let one_plus_q = 1.0 + q;
             let delta = (2.0 * q) / one_plus_q;
             let weight = (core::f64::consts::TAU * t.cosh() * q) / (one_plus_q * one_plus_q);
+
             if weight == 0.0 || !weight.is_finite() {
                 break;
             }
@@ -444,23 +458,31 @@ pub fn try_tanh_sinh<E>(
 
             if left_active {
                 let x_left = lo + offset;
+
                 if x_left <= lo || x_left >= mid {
                     left_active = false;
                 } else {
                     let y = f(x_left).map_err(CallbackError::Evaluation)?;
                     evaluations += 1;
+
                     if !y.is_finite() {
                         return Err(CallbackError::NonFinite);
                     }
+
                     let term = weight * y;
+
                     if !term.is_finite() {
                         return Err(CallbackError::NonFinite);
                     }
+
                     acc.add(Scaled::new(term));
+
                     let at = term.abs();
                     mag_est = mag_est.max(at);
+
                     if at <= tail_abs.max(tail_rel * mag_est) {
                         left_small += 1;
+
                         if left_small >= 2 {
                             left_active = false;
                         }
@@ -472,23 +494,31 @@ pub fn try_tanh_sinh<E>(
 
             if right_active {
                 let x_right = hi - offset;
+
                 if x_right >= hi || x_right <= mid {
                     right_active = false;
                 } else {
                     let y = f(x_right).map_err(CallbackError::Evaluation)?;
                     evaluations += 1;
+
                     if !y.is_finite() {
                         return Err(CallbackError::NonFinite);
                     }
+
                     let term = weight * y;
+
                     if !term.is_finite() {
                         return Err(CallbackError::NonFinite);
                     }
+
                     acc.add(Scaled::new(term));
+
                     let at = term.abs();
                     mag_est = mag_est.max(at);
+
                     if at <= tail_abs.max(tail_rel * mag_est) {
                         right_small += 1;
+
                         if right_small >= 2 {
                             right_active = false;
                         }
@@ -502,9 +532,11 @@ pub fn try_tanh_sinh<E>(
         }
 
         let total = acc.total().rounded();
+
         if !total.is_finite() {
             return Err(CallbackError::NonFinite);
         }
+
         Ok(total)
     };
 
@@ -512,6 +544,7 @@ pub fn try_tanh_sinh<E>(
     let mut h = 1.0_f64;
     let t0 = sum_tails(h, 1)?;
     let mut prev = half_len * h * (core::f64::consts::FRAC_PI_2 * f_mid + t0);
+
     if !prev.is_finite() {
         return Err(CallbackError::NonFinite);
     }
@@ -525,6 +558,7 @@ pub fn try_tanh_sinh<E>(
         h *= 0.5;
         let odd_sum = sum_tails(h, 2)?;
         let next = 0.5 * prev + half_len * h * odd_sum;
+
         if !next.is_finite() {
             return Err(CallbackError::NonFinite);
         }
@@ -548,9 +582,7 @@ pub fn try_tanh_sinh<E>(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Non-uniform composite Simpson integration
-// ---------------------------------------------------------------------------
+// Non-uniform composite Simpson integration.
 
 /// Integrate sampled data `(x, y)` using non-uniform composite Simpson's rule.
 ///
@@ -581,6 +613,7 @@ pub fn simpson(x: &[f64], y: &[f64]) -> Result<f64, Error> {
     }
 
     let n = x.len();
+
     if n < 2 {
         return Ok(0.0);
     }
@@ -598,6 +631,7 @@ pub fn simpson(x: &[f64], y: &[f64]) -> Result<f64, Error> {
         let half = width.shifted(-1);
         sum.add_product(half, Scaled::new(y[0]));
         sum.add_product(half, Scaled::new(y[1]));
+
         return finite(sum.total().rounded());
     }
 
@@ -607,6 +641,7 @@ pub fn simpson(x: &[f64], y: &[f64]) -> Result<f64, Error> {
 
     // Pair consecutive intervals: [0, 1, 2], [2, 3, 4], ...
     let mut i = 0usize;
+
     while i + 2 < n {
         let h0 = Scaled::from(x[i + 1]) - Scaled::from(x[i]);
         let h1 = Scaled::from(x[i + 2]) - Scaled::from(x[i + 1]);
@@ -656,9 +691,11 @@ mod tests {
         for p in (0_i32..=22).step_by(2) {
             let exact = 2.0 / f64::from(p + 1);
             let mut k_sum = WGK[7] * 0.0_f64.powi(p);
+
             for j in 0..7 {
                 k_sum += 2.0 * WGK[j] * XGK[j].powi(p);
             }
+
             assert!(
                 (k_sum - exact).abs() <= 4.0 * f64::EPSILON,
                 "K15 moment deg={p}: {k_sum} vs {exact}"
@@ -666,9 +703,11 @@ mod tests {
 
             if p <= 12 {
                 let mut g_sum = WG[3] * 0.0_f64.powi(p);
+
                 for j in 0..3 {
                     g_sum += 2.0 * WG[j] * XGK[2 * j + 1].powi(p);
                 }
+
                 assert!(
                     (g_sum - exact).abs() <= 4.0 * f64::EPSILON,
                     "G7 moment deg={p}: {g_sum} vs {exact}"
@@ -685,6 +724,7 @@ mod tests {
 
         // Smooth integral: ∫_0^π sin(x) dx = 2 in 1 panel (15 evals).
         let r = gauss_kronrod(0.0, core::f64::consts::PI, opts, f64::sin).unwrap();
+
         assert!(r.converged);
         assert!((r.value - 2.0).abs() <= 1e-13);
         assert_eq!(r.evaluations, 15);
@@ -693,15 +733,18 @@ mod tests {
         // Sharp peak (Lorentzian): ∫_{-1}^{1} 1 / (1e-4 + x^2) dx = 200 * atan(100)
         let peak = gauss_kronrod(-1.0, 1.0, opts, |x| 1.0 / (1e-4 + x * x)).unwrap();
         let exact_peak = 200.0 * 100.0_f64.atan();
+
         assert!(peak.converged);
         assert!((peak.value - exact_peak).abs() <= 1e-10 * exact_peak);
         assert!(peak.subdivisions > 0);
 
         // Reversed bounds negate the integral; equal bounds evaluate zero times.
         let rev = gauss_kronrod(core::f64::consts::PI, 0.0, opts, f64::sin).unwrap();
+
         assert!((rev.value + 2.0).abs() <= 1e-13);
 
         let zero = gauss_kronrod(2.0, 2.0, opts, |_| panic!("must not evaluate")).unwrap();
+
         assert_eq!(zero.value, 0.0);
         assert_eq!(zero.evaluations, 0);
         assert!(zero.converged);
@@ -733,16 +776,19 @@ mod tests {
 
         // Algebraic endpoint singularity: ∫_0^1 x^(-1/2) dx = 2
         let r_sqrt = tanh_sinh(0.0, 1.0, opts, |x| 1.0 / x.sqrt()).unwrap();
+
         assert!(r_sqrt.converged, "sqrt report: {r_sqrt:?}");
         assert!((r_sqrt.value - 2.0).abs() <= 1e-12, "got {}", r_sqrt.value);
 
         // Logarithmic endpoint singularity: ∫_0^1 ln(x) dx = -1
         let r_ln = tanh_sinh(0.0, 1.0, opts, f64::ln).unwrap();
+
         assert!(r_ln.converged, "ln report: {r_ln:?}");
         assert!((r_ln.value - (-1.0)).abs() <= 1e-12, "got {}", r_ln.value);
 
         // Smooth integral with reversed limits: ∫_1^0 exp(x) dx = 1 - e
         let r_exp = tanh_sinh(1.0, 0.0, opts, f64::exp).unwrap();
+
         assert!(r_exp.converged);
         assert!((r_exp.value - (1.0 - core::f64::consts::E)).abs() <= 1e-12);
 
@@ -759,9 +805,9 @@ mod tests {
         let antideriv = |x: f64| (2.5 / 3.0) * x.powi(3) - 0.875 * x * x + 3.25 * x;
 
         let grids: [&[f64]; 4] = [
-            &[-1.0, 0.2, 2.5],                         // n = 3 (odd)
-            &[-1.0, -0.3, 0.8, 3.1],                   // n = 4 (even)
-            &[0.0, 0.1, 0.45, 1.2, 2.8],               // n = 5 (odd)
+            &[-1.0, 0.2, 2.5],                            // n = 3 (odd)
+            &[-1.0, -0.3, 0.8, 3.1],                      // n = 4 (even)
+            &[0.0, 0.1, 0.45, 1.2, 2.8],                  // n = 5 (odd)
             &[-2.0, -1.7, -0.5, 0.0, 0.3, 1.9, 4.2, 5.0], // n = 8 (even)
         ];
 
@@ -769,6 +815,7 @@ mod tests {
             let ys: Vec<f64> = xs.iter().map(|&x| quad(x)).collect();
             let exact = antideriv(*xs.last().unwrap()) - antideriv(xs[0]);
             let got = simpson(xs, &ys).unwrap();
+
             assert!(
                 (got - exact).abs() <= 1e-12 * (1.0 + exact.abs()),
                 "n={}: got {got}, expected {exact}",
@@ -784,9 +831,16 @@ mod tests {
         // Extreme grid scaling (h0 * h1 would overflow raw f64)
         let big_x = [0.0, 1e200, 3e200];
         let big_y = [2.0, 2.0, 2.0];
+
         assert!((simpson(&big_x, &big_y).unwrap() / 6e200 - 1.0).abs() <= 2.0 * f64::EPSILON);
 
-        assert_eq!(simpson(&[1.0, 1.0, 2.0], &[0.0; 3]), Err(Error::InvalidDomain));
-        assert_eq!(simpson(&[0.0, 1.0], &[f64::NAN, 1.0]), Err(Error::NonFinite));
+        assert_eq!(
+            simpson(&[1.0, 1.0, 2.0], &[0.0; 3]),
+            Err(Error::InvalidDomain)
+        );
+        assert_eq!(
+            simpson(&[0.0, 1.0], &[f64::NAN, 1.0]),
+            Err(Error::NonFinite)
+        );
     }
 }

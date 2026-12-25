@@ -25,23 +25,28 @@ fn solve_tridiagonal(a: &[f64], b: &[f64], c: &[f64], rhs: &[f64]) -> Result<Vec
     let mut d_prime = vec![0.0; n];
 
     let denom0 = b[0];
+
     if denom0 == 0.0 || !denom0.is_finite() {
         return Err(Error::NonFinite);
     }
+
     c_prime[0] = c[0] / denom0;
     d_prime[0] = rhs[0] / denom0;
 
     for i in 1..n {
         let denom = b[i] - a[i] * c_prime[i - 1];
+
         if denom == 0.0 || !denom.is_finite() {
             return Err(Error::NonFinite);
         }
+
         c_prime[i] = if i + 1 < n { c[i] / denom } else { 0.0 };
         d_prime[i] = (rhs[i] - a[i] * d_prime[i - 1]) / denom;
     }
 
     let mut x = vec![0.0; n];
     x[n - 1] = d_prime[n - 1];
+
     for i in (0..n - 1).rev() {
         x[i] = d_prime[i] - c_prime[i] * x[i + 1];
     }
@@ -57,14 +62,18 @@ fn solve_tridiagonal(a: &[f64], b: &[f64], c: &[f64], rhs: &[f64]) -> Result<Vec
 /// using Sherman–Morrison over a strictly diagonally dominant tridiagonal core.
 fn solve_periodic(h: &[f64], d: &[f64]) -> Result<Vec<f64>, Error> {
     let m = h.len(); // number of unique periodic knots = n - 1
+
     if m == 1 {
         return Ok(vec![0.0, 0.0]);
     }
+
     if m == 2 {
         let slope = (h[0] * d[1] + h[1] * d[0]) / (h[0] + h[1]);
+
         if !slope.is_finite() {
             return Err(Error::NonFinite);
         }
+
         return Ok(vec![slope, slope, slope]);
     }
 
@@ -75,6 +84,7 @@ fn solve_periodic(h: &[f64], d: &[f64]) -> Result<Vec<f64>, Error> {
 
     for i in 0..m {
         let prev = if i == 0 { m - 1 } else { i - 1 };
+
         a[i] = h[i];
         b[i] = 2.0 * (h[prev] + h[i]);
         c[i] = h[prev];
@@ -102,19 +112,25 @@ fn solve_periodic(h: &[f64], d: &[f64]) -> Result<Vec<f64>, Error> {
     let v_dot_y = y[0] + (alpha / gamma) * y[m - 1];
     let v_dot_z = z[0] + (alpha / gamma) * z[m - 1];
     let factor = v_dot_y / (1.0 + v_dot_z);
+
     if !factor.is_finite() {
         return Err(Error::NonFinite);
     }
 
     let mut slopes = Vec::with_capacity(m + 1);
+
     for i in 0..m {
         let s = y[i] - factor * z[i];
+
         if !s.is_finite() {
             return Err(Error::NonFinite);
         }
+
         slopes.push(s);
     }
+
     slopes.push(slopes[0]);
+
     Ok(slopes)
 }
 
@@ -134,12 +150,15 @@ pub(super) fn spline_slopes(
 
     let mut h = Vec::with_capacity(n - 1);
     let mut d = Vec::with_capacity(n - 1);
+
     for i in 0..n - 1 {
         let hi = x(i + 1) - x(i);
         let di = secant(y(i), y(i + 1), hi);
+
         if !hi.is_finite() || !di.is_finite() {
             return Err(Error::NonFinite);
         }
+
         h.push(hi);
         d.push(di);
     }
@@ -162,9 +181,11 @@ pub(super) fn spline_slopes(
         let m0 = 2.0 * d[0] - m1;
         let m2 = 2.0 * d[1] - m1;
         let slopes = vec![m0, m1, m2];
+
         if slopes.iter().any(|m| !m.is_finite()) {
             return Err(Error::NonFinite);
         }
+
         return Ok(slopes);
     }
 

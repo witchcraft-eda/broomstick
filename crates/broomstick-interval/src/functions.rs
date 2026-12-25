@@ -107,6 +107,7 @@ fn ln2() -> &'static (Rational, Rational) {
         }
 
         let denominator = BigInt::from(scale);
+
         (
             Rational::new(2 * lower, denominator.clone()),
             Rational::new(2 * upper, denominator),
@@ -154,6 +155,7 @@ fn taylor(range: &(Rational, Rational), cosine: bool) -> (Rational, Rational) {
                 x.clone()
             }
         };
+
         return (endpoint(&range.0, false), endpoint(&range.1, true));
     }
 
@@ -312,20 +314,19 @@ pub(super) fn tan<F: k::Binary>(
     let tan_at = |r: &(Rational, Rational), up: bool| -> Result<F, super::EnclosureError> {
         let (sl, su) = taylor(r, false);
         let (cl, cu) = taylor(r, true);
+
         if !cl.is_positive() {
             return Err(super::EnclosureError::OutsideDomain);
         }
+
         let val = if up {
-            if su.is_negative() {
-                su / cu
-            } else {
-                su / cl
-            }
+            if su.is_negative() { su / cu } else { su / cl }
         } else if sl.is_negative() {
             sl / cl
         } else {
             sl / cu
         };
+
         Ok(k::round(&val, up))
     };
 
@@ -342,6 +343,7 @@ fn exp_taylor(range: &(Rational, Rational)) -> (Rational, Rational) {
     for j in 1..=56i64 {
         let product = mul(&term, &r, &scale);
         let denom = BigInt::from(j);
+
         term = (product.0.div_floor(&denom), product.1.div_ceil(&denom));
         sum.0 += &term.0;
         sum.1 += &term.1;
@@ -357,6 +359,7 @@ fn exp_point<F: k::Binary>(x: F, up: bool) -> F {
     if k::is_zero(x) {
         return k::one();
     }
+
     if !k::is_finite(x) {
         return if k::negative(x) {
             k::zero()
@@ -391,6 +394,7 @@ fn exp_point<F: k::Binary>(x: F, up: bool) -> F {
         } else {
             &one + &rx
         };
+
         return k::round(&val, up);
     }
 
@@ -411,6 +415,7 @@ fn exp_point<F: k::Binary>(x: F, up: bool) -> F {
         .to_string()
         .parse::<i32>()
         .expect("reduced exp exponent fits i32");
+
     let scale_pow2 = |v: Rational| -> Rational {
         if k_i32 >= 0 {
             v * Rational::from_integer(BigInt::one() << k_i32 as usize)
@@ -420,6 +425,7 @@ fn exp_point<F: k::Binary>(x: F, up: bool) -> F {
     };
 
     let val = scale_pow2(if up { hi } else { lo });
+
     k::round(&val, up)
 }
 
@@ -431,6 +437,7 @@ fn ln_point<F: k::Binary>(x: F, up: bool) -> F {
     if !k::is_finite(x) {
         return k::infinity(false);
     }
+
     if k::cmp(x, k::one()).is_eq() {
         return k::zero();
     }
@@ -439,6 +446,7 @@ fn ln_point<F: k::Binary>(x: F, up: bool) -> F {
     let top = sig.ilog2() as usize;
     let mut e = pow + top as i32;
     let mut m = Rational::new(BigInt::from(sig), BigInt::one() << top);
+
     if &m * &m > k::integer(2) {
         m /= k::integer(2);
         e += 1;
@@ -451,6 +459,7 @@ fn ln_point<F: k::Binary>(x: F, up: bool) -> F {
         if e == 0 && t.abs() < Rational::new(BigInt::one(), BigInt::one() << 32usize) {
             let two_t = &t * k::integer(2);
             let t3 = &t * &t * &t;
+
             if t.is_negative() {
                 (&two_t + &t3, two_t)
             } else {
@@ -467,6 +476,7 @@ fn ln_point<F: k::Binary>(x: F, up: bool) -> F {
             for j in 1..=40i64 {
                 term = mul(&term, &t2, &scale);
                 let denom = BigInt::from(2 * j + 1);
+
                 sum.0 += term.0.div_floor(&denom);
                 sum.1 += term.1.div_ceil(&denom);
             }
@@ -480,9 +490,19 @@ fn ln_point<F: k::Binary>(x: F, up: bool) -> F {
     let (l2_lo, l2_hi) = ln2();
     let e_rat = k::integer(i64::from(e));
     let val = if up {
-        ln_m_hi + if e >= 0 { &e_rat * l2_hi } else { &e_rat * l2_lo }
+        ln_m_hi
+            + if e >= 0 {
+                &e_rat * l2_hi
+            } else {
+                &e_rat * l2_lo
+            }
     } else {
-        ln_m_lo + if e >= 0 { &e_rat * l2_lo } else { &e_rat * l2_hi }
+        ln_m_lo
+            + if e >= 0 {
+                &e_rat * l2_lo
+            } else {
+                &e_rat * l2_hi
+            }
     };
 
     k::round(&val, up)
@@ -509,6 +529,7 @@ fn atan_small(v: &Rational) -> (Rational, Rational) {
 
     if v.abs() < Rational::new(BigInt::one(), BigInt::one() << 32usize) {
         let v3 = v * v * v / k::integer(3);
+
         return if v.is_negative() {
             (v.clone(), v - v3)
         } else {
@@ -526,6 +547,7 @@ fn atan_small(v: &Rational) -> (Rational, Rational) {
     for j in 1..=49i64 {
         power = mul(&power, &v2, &scale);
         let denom = BigInt::from(2 * j + 1);
+
         if j % 2 == 1 {
             sum.0 += (-&power.1).div_floor(&denom);
             sum.1 += (-&power.0).div_ceil(&denom);
@@ -552,11 +574,13 @@ fn atan_unit(u: &Rational) -> (Rational, Rational) {
         let v = (u - &half) / (k::integer(1) + u * &half);
         let (c_lo, c_hi) = atan_half();
         let (t_lo, t_hi) = atan_small(&v);
+
         (c_lo + t_lo, c_hi + t_hi)
     } else {
         let v = (u - k::integer(1)) / (k::integer(1) + u);
         let (pl, pu) = pi();
         let (t_lo, t_hi) = atan_small(&v);
+
         (pl / k::integer(4) + t_lo, pu / k::integer(4) + t_hi)
     }
 }
@@ -565,6 +589,7 @@ fn atan_point<F: k::Binary>(x: F, up: bool) -> F {
     if k::is_zero(x) {
         return k::zero();
     }
+
     if k::negative(x) {
         return k::negate(atan_point(k::abs_bits(x), !up));
     }
@@ -587,6 +612,7 @@ fn atan_point<F: k::Binary>(x: F, up: bool) -> F {
         } else {
             half_pi_lo - rx.recip()
         };
+
         return k::round(&val, up);
     }
 
@@ -596,6 +622,7 @@ fn atan_point<F: k::Binary>(x: F, up: bool) -> F {
         } else {
             &rx - &rx * &rx * &rx / k::integer(3)
         };
+
         return k::round(&val, up);
     }
 
@@ -615,9 +642,10 @@ pub(super) fn atan<F: k::Binary>(bounds: Option<(F, F)>) -> Option<(F, F)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use num_bigint::BigInt;
     use num_traits::One;
+
+    use super::*;
 
     #[test]
     fn pi_and_taylor_error_constants_have_independent_bounds() {
@@ -651,12 +679,14 @@ mod tests {
 
         let (l2_lo, l2_hi) = ln2();
         let ln2_f64 = std::f64::consts::LN_2;
+
         assert!(k::rational(f64::from_bits(ln2_f64.to_bits() - 1)) < *l2_lo);
         assert!(*l2_hi < k::rational(f64::from_bits(ln2_f64.to_bits() + 1)));
         assert!(l2_hi - l2_lo < Rational::new(BigInt::one(), BigInt::one() << 240usize));
 
         let (ah_lo, ah_hi) = atan_half();
         let ah_f64 = 0.5_f64.atan();
+
         assert!(k::rational(f64::from_bits(ah_f64.to_bits() - 1)) < *ah_lo);
         assert!(*ah_hi < k::rational(f64::from_bits(ah_f64.to_bits() + 1)));
         assert!(ah_hi - ah_lo < Rational::new(BigInt::one(), BigInt::one() << 240usize));

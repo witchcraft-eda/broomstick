@@ -189,14 +189,17 @@ fn adaptive_and_scaled_dot_respect_length_headroom_and_nan_norms() {
     let s = 0.75 * f64::MAX.sqrt();
     let a = [s, s, s, s];
     let b = [s, s, -s, -s];
+
     assert_eq!(adaptive_dot(&a, &b).unwrap(), 0.0);
 
     let (dot, sa, sb) = scaled_dot_with_norms(&a, &b).unwrap();
+
     assert!(dot.is_zero());
     assert_eq!((sa, sb), (s, s));
 
     // NaN inputs propagate into both the dot product and the corresponding infinity norm.
     let (dot, sa, sb) = scaled_dot_with_norms(&[1.0_f64, f64::NAN], &[2.0, 3.0]).unwrap();
+
     assert!(dot.mantissa.is_nan());
     assert!(sa.is_nan());
     assert_eq!(sb, 3.0);
@@ -206,10 +209,30 @@ fn adaptive_and_scaled_dot_respect_length_headroom_and_nan_norms() {
 fn accumulators_support_extend_from_iterator_and_merge() {
     use broomstick_sum::ScaledSum;
 
+    // Every SumAlgorithm merges cleanly across cancellation and non-finite inputs.
+    fn check_compensated<A: SumAlgorithm>() {
+        let mut x = Accumulator::<f64, A>::from_iter([1e16, 1.0]);
+        let y = Accumulator::<f64, A>::from_iter([-1e16, 2.0]);
+
+        x.merge(y);
+        assert_eq!(x.total(), 3.0);
+
+        let mut inf = Accumulator::<f64, A>::from_iter([f64::INFINITY]);
+
+        inf.merge(Accumulator::<f64, A>::from_iter([1.0]));
+        assert_eq!(inf.total(), f64::INFINITY);
+
+        let mut nan = Accumulator::<f64, A>::from_iter([f64::INFINITY]);
+
+        nan.merge(Accumulator::<f64, A>::from_iter([f64::NEG_INFINITY]));
+        assert!(nan.total().is_nan());
+    }
+
     // FromIterator + Extend + merge under severe cancellation.
     let mut left: Accumulator<f64> = [1e16, 1.0].into_iter().collect();
     left.extend([0.5, 0.25]);
     let right: Accumulator<f64> = [-1e16, 0.25].into_iter().collect();
+
     left.merge(right);
     assert_eq!(left.total(), 2.0);
 
@@ -218,28 +241,14 @@ fn accumulators_support_extend_from_iterator_and_merge() {
     let mut a: Accumulator<&[f64; 2]> = rows.iter().collect();
     let more = [[-1e16_f64, 1e16], [3.0, 4.0]];
     let b: Accumulator<&[f64; 2]> = more.iter().collect();
+
     a.merge(b);
     assert_eq!(a.total(), [4.0, 6.0]);
 
     let mut ints: Accumulator<i64> = [10, 20].into_iter().collect();
+
     ints.merge([30, 40].into_iter().collect());
     assert_eq!(ints.total(), 100);
-
-    // Every SumAlgorithm merges cleanly across cancellation and non-finite inputs.
-    fn check_compensated<A: SumAlgorithm>() {
-        let mut x = Accumulator::<f64, A>::from_iter([1e16, 1.0]);
-        let y = Accumulator::<f64, A>::from_iter([-1e16, 2.0]);
-        x.merge(y);
-        assert_eq!(x.total(), 3.0);
-
-        let mut inf = Accumulator::<f64, A>::from_iter([f64::INFINITY]);
-        inf.merge(Accumulator::<f64, A>::from_iter([1.0]));
-        assert_eq!(inf.total(), f64::INFINITY);
-
-        let mut nan = Accumulator::<f64, A>::from_iter([f64::INFINITY]);
-        nan.merge(Accumulator::<f64, A>::from_iter([f64::NEG_INFINITY]));
-        assert!(nan.total().is_nan());
-    }
 
     check_compensated::<Neumaier>();
     check_compensated::<Kahan>();
@@ -247,12 +256,14 @@ fn accumulators_support_extend_from_iterator_and_merge() {
     check_compensated::<BlockedNeumaier>();
 
     let mut naive = Accumulator::<f64, Naive>::from_iter([1.0, 2.0]);
+
     naive.merge(Accumulator::<f64, Naive>::from_iter([3.0, 4.0]));
     assert_eq!(naive.total(), 10.0);
 
     // WideNeumaier preserves f32 sums exceeding f32::MAX across merges before rounding.
     let mut w1 = Accumulator::<f32, WideNeumaier>::from_iter([f32::MAX, 1.0]);
     let w2 = Accumulator::<f32, WideNeumaier>::from_iter([f32::MAX, -f32::MAX]);
+
     w1.merge(w2);
     assert_eq!(w1.total(), f32::MAX);
 
@@ -261,16 +272,20 @@ fn accumulators_support_extend_from_iterator_and_merge() {
     let mut s1 = ScaledSum::new();
     s1.add_product(Scaled::new(f64::MAX), Scaled::new(f64::MAX));
     s1.add(Scaled::new(tiny));
+
     let mut s2 = ScaledSum::new();
     s2.add_product(Scaled::new(-f64::MAX), Scaled::new(f64::MAX));
     s2.add(Scaled::new(tiny));
+
     s1.merge(s2);
     assert_eq!(s1.total().rounded(), 2.0 * tiny);
 
     let mut s_inf = ScaledSum::<f64>::new();
     s_inf.add(Scaled::new(f64::INFINITY));
+
     let mut s_neg = ScaledSum::<f64>::new();
     s_neg.add(Scaled::new(f64::NEG_INFINITY));
+
     s_inf.merge(s_neg);
     assert!(s_inf.total().rounded().is_nan());
 
@@ -278,9 +293,11 @@ fn accumulators_support_extend_from_iterator_and_merge() {
     let mut p1 = ProductAccumulator::<f64>::new();
     p1.add_product(f64::MAX, 2.0);
     p1.add_term(1.5);
+
     let mut p2 = ProductAccumulator::<f64>::new();
     p2.sub_product(f64::MAX, 2.0);
     p2.add_term(2.5);
+
     p1.merge(p2);
     assert_eq!(p1.total(), 4.0);
 }
@@ -290,8 +307,10 @@ fn accumulator_add_product_supports_f32_f64_and_all_algorithms() {
     fn check<F: Float + broomstick_sum::ProductAccumulable<Total = F>, A: SumAlgorithm>() {
         let e = F::EPSILON;
         let mut acc = Accumulator::<F, A>::default();
+
         acc.add_product(F::ONE + e, F::ONE - e);
         acc.add(-F::ONE);
+
         assert_eq!(acc.total(), -e * e);
     }
 
@@ -305,18 +324,24 @@ fn accumulator_add_product_supports_f32_f64_and_all_algorithms() {
     // Kahan retains the FMA residual when not masked by equal-magnitude cancellation.
     let e32 = f32::EPSILON;
     let mut k32 = Accumulator::with_algorithm(Kahan);
+
     k32.add(-1.0_f32);
     k32.add_product(1.0 + e32, 1.0 - e32);
+
     assert_eq!(k32.total(), -e32 * e32);
 
     let e64 = f64::EPSILON;
     let mut k64 = Accumulator::with_algorithm(Kahan);
+
     k64.add(-1.0_f64);
     k64.add_product(1.0 + e64, 1.0 - e64);
+
     assert_eq!(k64.total(), -e64 * e64);
 
     // Naive still accumulates product + residual without NaN on overflow.
     let mut naive = Accumulator::with_algorithm(Naive);
+
     naive.add_product(f64::MAX, 2.0);
+
     assert_eq!(naive.total(), f64::INFINITY);
 }

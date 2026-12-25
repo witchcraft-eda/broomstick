@@ -118,6 +118,7 @@ impl<F: Float> Options<F> {
             let half = F::from_f64(0.5);
             let half_width = (half * x - half * other.0).abs();
             let half_tol = self.x_rtol.mul_add(half * scale, half * self.x_tolerance);
+
             half_width <= half_tol
         };
 

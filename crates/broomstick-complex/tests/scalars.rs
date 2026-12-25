@@ -94,23 +94,6 @@ fn mixed_arithmetic_handles_both_operand_orders_and_references() {
 
 #[test]
 fn formatting_the_most_negative_imaginary_part_does_not_negate_it() {
-    let z = Complex::new(1, i32::MIN);
-
-    assert_eq!(format!("{z}"), "1 - 2147483648i");
-    assert_eq!(format!("{z:.2e}"), "1.00e0 - 2.15e9i");
-    assert_eq!(format!("{z:.2E}"), "1.00E0 - 2.15E9i");
-    assert_eq!(format!("{:+}", Complex::new(1.0, -2.0)), "+1 - 2i");
-    assert_eq!(format!("{:>12}", Complex::new(1.0, -2.0)), "      1 - 2i");
-    assert_eq!(format!("{:<12}", Complex::new(1.0, 2.0)), "1 + 2i      ");
-    assert_eq!(
-        format!("{:>+14.1}", Complex::new(1.0, -2.0)),
-        "   +1.0 - 2.0i"
-    );
-    assert_eq!(
-        format!("{:*^14.1}", Complex::new(1.0, -2.0)),
-        "**1.0 - 2.0i**"
-    );
-
     #[derive(Clone, Copy, PartialEq, PartialOrd)]
     struct AltInt(i32);
 
@@ -139,6 +122,23 @@ fn formatting_the_most_negative_imaginary_part_does_not_negate_it() {
             }
         }
     }
+
+    let z = Complex::new(1, i32::MIN);
+
+    assert_eq!(format!("{z}"), "1 - 2147483648i");
+    assert_eq!(format!("{z:.2e}"), "1.00e0 - 2.15e9i");
+    assert_eq!(format!("{z:.2E}"), "1.00E0 - 2.15E9i");
+    assert_eq!(format!("{:+}", Complex::new(1.0, -2.0)), "+1 - 2i");
+    assert_eq!(format!("{:>12}", Complex::new(1.0, -2.0)), "      1 - 2i");
+    assert_eq!(format!("{:<12}", Complex::new(1.0, 2.0)), "1 + 2i      ");
+    assert_eq!(
+        format!("{:>+14.1}", Complex::new(1.0, -2.0)),
+        "   +1.0 - 2.0i"
+    );
+    assert_eq!(
+        format!("{:*^14.1}", Complex::new(1.0, -2.0)),
+        "**1.0 - 2.0i**"
+    );
 
     let alt = Complex::new(AltInt(3), AltInt(-4));
 

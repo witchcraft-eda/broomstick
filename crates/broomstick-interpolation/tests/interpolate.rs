@@ -219,10 +219,13 @@ fn borrowed_slices_domains_and_batch_sampling() {
 
     let queries = [0., 0.5, 1.5, 3.0, 4.0];
     let mut out = [0.; 5];
+
     linear.sample_many(&queries, &mut out).unwrap();
+
     for (&q, &v) in queries.iter().zip(&out) {
         assert_eq!(v, linear.sample(q).unwrap());
     }
+
     assert_eq!(
         linear.sample_many(&queries, &mut out[..4]),
         Err(Error::SampleCount {
@@ -242,14 +245,18 @@ fn borrowed_slices_domains_and_batch_sampling() {
         &z,
     )
     .unwrap();
+
     assert_eq!(grid.domains(), [(1., 3.), (-2., 2.)]);
 
     let pts = [[1., -2.], [2., 0.], [3., 10.]];
     let mut gout = [0.; 3];
+
     grid.sample_many(&pts, &mut gout).unwrap();
+
     for (&p, &v) in pts.iter().zip(&gout) {
         assert_eq!(v, grid.sample(p).unwrap());
     }
+
     assert_eq!(
         grid.sample_many(&pts, &mut gout[..2]),
         Err(Error::SampleCount {

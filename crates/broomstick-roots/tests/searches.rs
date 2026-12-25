@@ -204,6 +204,7 @@ fn newton_reuses_endpoint_derivatives_and_converges_quadratically() {
         let report = Bracket::new(a, b)
             .newton(initial, |x| (x - root, 1.0))
             .unwrap();
+
         assert_eq!(report.iterations, 1);
         assert_eq!(report.reason, Stop::Residual);
         assert!((report.root - root).abs() <= f64::EPSILON);
@@ -216,12 +217,14 @@ fn newton_reuses_endpoint_derivatives_and_converges_quadratically() {
             (x - 1.9, 1.0)
         })
         .unwrap();
+
     assert!((cached.root - 1.9).abs() <= f64::EPSILON);
 
     // Simple root converges to adjacent floats without forced periodic bisections.
     let sqrt2 = Bracket::new(1.0_f64, 2.0)
         .newton(1.5, |x| (x * x - 2.0, 2.0 * x))
         .unwrap();
+
     assert_eq!(sqrt2.reason, Stop::Adjacent);
     assert!(
         sqrt2.iterations <= 7,
@@ -239,9 +242,11 @@ fn newton_reuses_endpoint_derivatives_and_converges_quadratically() {
             } else {
                 1.0 / (3.0 * y * y)
             };
+
             (y, d)
         })
         .unwrap();
+
     assert!(cbrt.root.abs() <= 1e-14);
 
     // High-multiplicity root triggers RTSAFE bisection rather than slow linear steps.
@@ -252,6 +257,7 @@ fn newton_reuses_endpoint_derivatives_and_converges_quadratically() {
             (t.powi(5), 5.0 * t.powi(4))
         })
         .unwrap();
+
     assert!((mult.root - 0.3).abs() <= 1e-12);
     assert!(
         mult.iterations <= 90,
@@ -263,6 +269,7 @@ fn newton_reuses_endpoint_derivatives_and_converges_quadratically() {
     let wide = Bracket::new(-f64::MAX, f64::MAX)
         .newton(1.0, |x| (x - 0.5, 1.0))
         .unwrap();
+
     assert_eq!(wide.root, 0.5);
     assert_eq!(wide.iterations, 2);
 }
@@ -282,8 +289,9 @@ fn relative_tolerance_report_bracket_auto_bracketing_and_toms748() {
                 u * u - 2.0
             })
             .unwrap();
-        assert_eq!(rep.reason, Stop::Width);
         let (lo, hi) = rep.bracket;
+
+        assert_eq!(rep.reason, Stop::Width);
         assert!(lo <= rep.root && rep.root <= hi);
         assert!((hi - lo) <= 1e-9 * lo.abs().max(hi.abs()));
         assert!((rep.root - target).abs() <= 1e-9 * target);
@@ -294,31 +302,47 @@ fn relative_tolerance_report_bracket_auto_bracketing_and_toms748() {
         .with_options(Options::default().with_x_rtol(-1e-6))
         .toms748(|_| panic!("invalid rtol"))
         .unwrap_err();
+
     assert_eq!(err, Error::InvalidTolerance);
 
     // TOMS 748 reaches adjacent floats across directions and signs, beating Brent on smooth roots.
     for reverse in [false, true] {
         let (a, b) = if reverse { (2.0_f64, 1.0) } else { (1.0, 2.0) };
         let rep = toms748(a, b, |x| x * x - 2.0).unwrap();
+
         assert_eq!(rep.reason, Stop::Adjacent);
         assert_eq!(rep.bracket.0.next_float(), rep.bracket.1);
         assert!(rep.bracket.0 <= rep.root && rep.root <= rep.bracket.1);
-        assert_eq!(rep.root, if reverse { rep.bracket.0 } else { rep.bracket.1 });
-        assert!(rep.iterations <= 10, "toms748 took {} evals", rep.iterations);
+        assert_eq!(
+            rep.root,
+            if reverse {
+                rep.bracket.0
+            } else {
+                rep.bracket.1
+            }
+        );
+        assert!(
+            rep.iterations <= 10,
+            "toms748 took {} evals",
+            rep.iterations
+        );
     }
 
     // Auto-bracketing outward finds roots on either side without redundant endpoint calls.
     let b_pos = bracket_outward(0.0_f64, 0.25, 40, |x| x - 12.5).unwrap();
     let r_pos = b_pos.toms748(|x| x - 12.5).unwrap();
+
     assert!((r_pos.root - 12.5).abs() <= 1e-14);
 
     let b_neg = bracket_outward(0.0_f64, 0.25, 40, |x| x + 9.25).unwrap();
     let r_neg = b_neg.brent(|x| x + 9.25).unwrap();
+
     assert!((r_neg.root + 9.25).abs() <= 1e-14);
 
     // Exact zero at x0 produces a 0-iteration bracket.
     let b_zero = bracket_outward(3.0_f64, 0.5, 10, |x| x - 3.0).unwrap();
     let r_zero = b_zero.brent(|x| x - 3.0).unwrap();
+
     assert_eq!(r_zero.root, 3.0);
     assert_eq!(r_zero.iterations, 0);
     assert_eq!(r_zero.bracket, (3.0, 3.0));
@@ -327,11 +351,14 @@ fn relative_tolerance_report_bracket_auto_bracketing_and_toms748() {
     let grid = [0.0_f64, 1.0, 2.0, 3.0, 4.0];
     let f = |x: f64| (x - 1.0) * (x - 2.5) * (x - 3.75);
     let found = scan_brackets(&grid, f).unwrap();
+
     assert_eq!(found.len(), 3);
+
     let roots: Vec<f64> = found
         .into_iter()
         .map(|b| b.toms748(f).unwrap().root)
         .collect();
+
     assert!((roots[0] - 1.0).abs() < 1e-14);
     assert!((roots[1] - 2.5).abs() < 1e-14);
     assert!((roots[2] - 3.75).abs() < 1e-14);

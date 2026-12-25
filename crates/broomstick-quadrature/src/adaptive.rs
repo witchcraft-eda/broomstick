@@ -1,11 +1,14 @@
 //! Adaptive callback quadrature (Gauss–Kronrod `G7-K15`, tanh-sinh) and
 //! non-uniform composite Simpson integration.
 
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
-use std::convert::Infallible;
+use alloc::collections::BinaryHeap;
+use core::cmp::Ordering;
+use core::convert::Infallible;
 
 use broomstick_core::Scaled;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Elementary as _, Magnitude as _};
 use broomstick_sum::{LengthMismatch, ScaledSum};
 
 use crate::{Error, finite};
@@ -682,6 +685,8 @@ pub fn simpson(x: &[f64], y: &[f64]) -> Result<f64, Error> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use super::*;
 
     #[test]

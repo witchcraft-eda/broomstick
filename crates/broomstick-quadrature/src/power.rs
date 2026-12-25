@@ -1,4 +1,7 @@
 use broomstick_core::Scaled;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Elementary as _, Magnitude as _};
 use broomstick_interpolation::log_ratio;
 use broomstick_sum::ScaledSum;
 

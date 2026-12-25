@@ -1,5 +1,10 @@
+use alloc::vec;
+use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::Arithmetic as _;
 use broomstick_core::poly::{cubic_roots, quadratic_roots};
 
 use super::cell::locate;

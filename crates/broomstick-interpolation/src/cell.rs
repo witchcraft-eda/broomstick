@@ -1,5 +1,9 @@
 //! Locate a segment and apply its boundary policy for curves and grids.
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Arithmetic as _, Magnitude as _};
+
 use super::cubic::evaluate_hermite;
 use super::{Boundary, Error, Samples, lerp, secant};
 
@@ -196,8 +200,8 @@ fn find_cell<const N: usize>(
                 x = if x == hi {
                     lo
                 } else {
-                    let phase = x.rem_euclid(span) - lo.rem_euclid(span);
-                    lo + phase.rem_euclid(span)
+                    let phase = rem_euclid_positive(x, span) - rem_euclid_positive(lo, span);
+                    lo + rem_euclid_positive(phase, span)
                 };
 
                 if !x.is_finite() {
@@ -232,4 +236,11 @@ fn find_cell<const N: usize>(
         extension,
         ..Cell::interior(left, at(left), at(left + 1), x)
     })
+}
+
+#[inline]
+fn rem_euclid_positive(x: f64, span: f64) -> f64 {
+    let r = x % span;
+
+    if r < 0.0 { r + span } else { r }
 }

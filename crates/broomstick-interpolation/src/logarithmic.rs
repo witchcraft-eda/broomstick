@@ -1,3 +1,8 @@
+use alloc::vec::Vec;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Elementary as _, Magnitude as _};
+
 use super::{Axis, Boundary, Cursor, Curve, Error, Interpolation, finite, lerp};
 
 /// Axis scaling mode for logarithmic curves.

@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use super::cell::{Cell, locate};
 use super::{Axis, Cursor, Data, Error, Samples, SliceAxis, SliceData, finite, secant, validate};
 
@@ -50,7 +52,7 @@ impl<const N: usize, D: Samples<N>> Grid<N, D> {
     /// Inclusive `(min, max)` knot range for each axis.
     #[inline]
     pub fn domains(&self) -> [(f64, f64); N] {
-        std::array::from_fn(|axis| {
+        core::array::from_fn(|axis| {
             (
                 self.data.knot(axis, 0),
                 self.data.knot(axis, self.data.count(axis) - 1),

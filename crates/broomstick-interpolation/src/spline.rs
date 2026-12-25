@@ -1,5 +1,8 @@
 //! $C^2$ cubic spline tangent computation via $O(n)$ tridiagonal solves.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::{Error, secant};
 
 /// Endpoint condition for a $C^2$ cubic spline.

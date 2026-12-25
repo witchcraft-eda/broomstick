@@ -1,5 +1,11 @@
 //! 2D bicubic Hermite surface interpolation with analytical gradients.
 
+use alloc::vec;
+use alloc::vec::Vec;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::Arithmetic as _;
+
 use super::cell::locate;
 use super::cubic::slopes as pchip_1d;
 use super::spline::{SplineBoundary, spline_slopes};

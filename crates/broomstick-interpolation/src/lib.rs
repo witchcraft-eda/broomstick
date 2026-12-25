@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
@@ -6,6 +7,16 @@
 //! one slope per knot during construction. Sampling uses no heap storage.
 //! For typed or externally owned tables, implement [`Samples`] and use
 //! [`Curve::from_data`] or [`Grid::from_data`].
+
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
+use alloc::vec::Vec;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::Arithmetic as _;
 
 mod bicubic;
 mod cell;

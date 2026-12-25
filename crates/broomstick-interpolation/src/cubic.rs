@@ -1,3 +1,9 @@
+use alloc::vec;
+use alloc::vec::Vec;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Arithmetic as _, Float as _, Magnitude as _};
+
 use super::{Error, lerp, secant};
 
 fn interior(a: f64, b: f64, h: f64, k: f64) -> f64 {

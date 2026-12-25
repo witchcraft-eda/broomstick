@@ -1,9 +1,17 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 mod adaptive;
 mod power;
+
+use alloc::vec::Vec;
 
 use broomstick_core::Scaled;
 use broomstick_interpolation::{Curve, Samples};
@@ -152,6 +160,8 @@ pub fn integrate_curve(curve: &Curve<impl Samples<1>>) -> Result<f64, Error> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
     use broomstick_interpolation::{Axis, Boundary, Interpolation};
 
@@ -183,7 +193,7 @@ mod tests {
     #[test]
     fn streaming_mismatches_return_the_observed_count() {
         // Simulate an external iterator that incorrectly promises two values.
-        struct Samples(std::ops::Range<usize>);
+        struct Samples(core::ops::Range<usize>);
 
         impl Iterator for Samples {
             type Item = f64;

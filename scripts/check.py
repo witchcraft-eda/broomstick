@@ -137,6 +137,10 @@ def main():
         ("broomstick-views", ["--features", "alloc"]),
         ("broomstick-differentiation", ["--features", "alloc,serde"]),
         ("broomstick-interval", []),
+        ("broomstick-interval", ["--features", "serde"]),
+        ("broomstick-interpolation", []),
+        ("broomstick-interpolation", ["--features", "complex,serde"]),
+        ("broomstick-quadrature", []),
     ]
     for crate, extra in no_std_full_checks:
         cargo(

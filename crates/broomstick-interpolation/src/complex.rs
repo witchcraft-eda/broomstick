@@ -1,6 +1,11 @@
 //! Complex-valued curve interpolation (Cartesian and unwrapped Polar modes).
 
+use alloc::vec::Vec;
+
 use broomstick_complex::{Complex64, Magnitude};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use broomstick_core::{Elementary as _, Float as _};
 
 use super::{Axis, Boundary, Cursor, Curve, Error, Interpolation, LogScale, finite};
 

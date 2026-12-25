@@ -149,6 +149,7 @@ impl<const N: usize> Default for Cursor<N> {
 
 /// A rectilinear axis. Construction of a curve or grid validates its knots.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Axis {
     /// Finite coordinates in strictly increasing order.
     pub knots: Vec<f64>,
@@ -230,10 +231,70 @@ impl<const N: usize> Samples<N> for SliceData<'_, N> {
     }
 }
 
+#[cfg(feature = "serde")]
+mod axes_serde {
+    use core::fmt;
+
+    use serde::de::{IgnoredAny, SeqAccess, Visitor};
+    use serde::ser::SerializeSeq;
+    use serde::{Deserializer, Serializer};
+
+    use super::Axis;
+
+    pub(super) fn serialize<S: Serializer, const N: usize>(
+        axes: &[Axis; N],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(N))?;
+
+        for axis in axes {
+            seq.serialize_element(axis)?;
+        }
+
+        seq.end()
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>, const N: usize>(
+        deserializer: D,
+    ) -> Result<[Axis; N], D::Error> {
+        struct AxesVisitor<const N: usize>;
+
+        impl<'de, const N: usize> Visitor<'de> for AxesVisitor<N> {
+            type Value = [Axis; N];
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(formatter, "an array of {N} axes")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items: [Option<Axis>; N] = core::array::from_fn(|_| None);
+
+                for (index, slot) in items.iter_mut().enumerate() {
+                    let Some(value) = seq.next_element()? else {
+                        return Err(serde::de::Error::invalid_length(index, &self));
+                    };
+
+                    *slot = Some(value);
+                }
+
+                if seq.next_element::<IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::invalid_length(N + 1, &self));
+                }
+
+                Ok(items.map(|slot| slot.expect("every slot populated above")))
+            }
+        }
+
+        deserializer.deserialize_seq(AxesVisitor::<N>)
+    }
+}
+
 /// Owned samples for a curve or grid.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Data<const N: usize> {
     /// One knot sequence per coordinate.
+    #[cfg_attr(feature = "serde", serde(with = "axes_serde"))]
     pub axes: [Axis; N],
     /// Sample values, with the last axis varying fastest.
     pub values: Vec<f64>,

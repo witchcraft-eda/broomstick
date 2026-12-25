@@ -19,10 +19,47 @@ pub enum LogScale {
 /// either a linear ordinate (Bode plots) or a logarithmic ordinate (power-law
 /// spectral densities).
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct LogCurve {
     inner: Curve,
     y_scale: LogScale,
     x_domain: (f64, f64),
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for LogCurve {
+    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "LogCurve")]
+        struct LogCurveWire {
+            inner: Curve,
+            y_scale: LogScale,
+            x_domain: (f64, f64),
+        }
+
+        let wire = LogCurveWire::deserialize(deserializer)?;
+
+        if !wire.x_domain.0.is_finite() || !wire.x_domain.1.is_finite() {
+            return Err(serde::de::Error::custom(Error::NonFinite));
+        }
+
+        if wire.x_domain.0 <= 0.0 {
+            return Err(serde::de::Error::custom(Error::NonPositiveKnot));
+        }
+
+        if wire.x_domain.1 <= wire.x_domain.0 {
+            return Err(serde::de::Error::custom(Error::NonIncreasing {
+                axis: 0,
+                index: 1,
+            }));
+        }
+
+        Ok(Self {
+            inner: wire.inner,
+            y_scale: wire.y_scale,
+            x_domain: wire.x_domain,
+        })
+    }
 }
 
 impl LogCurve {

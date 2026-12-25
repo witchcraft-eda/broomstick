@@ -454,3 +454,402 @@ fn bicubic_grid_reproduces_all_bicubic_polynomials_and_analytical_gradients() {
         assert_eq!(v, pchip_grid.sample(p).unwrap());
     }
 }
+
+#[test]
+fn sample_many_error_handling_for_curve_grid_and_bicubic_grid() {
+    use broomstick_interpolation::Grid;
+
+    // Curve::sample_many
+    let curve = Curve::from_slices(
+        &[0.0, 1.0, 2.0],
+        &[1.0, 3.0, 2.0],
+        Boundary::Reject,
+        Interpolation::MonotoneCubic,
+    )
+    .unwrap();
+
+    let mut empty = [];
+    assert_eq!(curve.sample_many(&[], &mut empty), Ok(()));
+
+    let mut out = [0.0; 2];
+    assert_eq!(
+        curve.sample_many(&[0.5, 1.0, 1.5], &mut out),
+        Err(Error::SampleCount {
+            expected: 3,
+            actual: 2,
+        })
+    );
+    assert_eq!(
+        curve.sample_many(&[0.5, -0.1], &mut out),
+        Err(Error::Outside)
+    );
+    assert_eq!(
+        curve.sample_many(&[0.5, f64::NAN], &mut out),
+        Err(Error::NonFinite)
+    );
+    assert_eq!(
+        curve.sample_many(&[f64::INFINITY, 0.5], &mut out),
+        Err(Error::NonFinite)
+    );
+
+    // Grid::sample_many
+    let ax = Axis::new(vec![0.0, 1.0], Boundary::Reject);
+    let grid = Grid::new([ax.clone(), ax], vec![0.0, 1.0, 2.0, 3.0]).unwrap();
+
+    assert_eq!(grid.sample_many(&[], &mut empty), Ok(()));
+    assert_eq!(
+        grid.sample_many(&[[0.5, 0.5]], &mut out),
+        Err(Error::SampleCount {
+            expected: 1,
+            actual: 2,
+        })
+    );
+    assert_eq!(
+        grid.sample_many(&[[0.5, 0.5], [1.5, 0.5]], &mut out),
+        Err(Error::Outside)
+    );
+    assert_eq!(
+        grid.sample_many(&[[0.5, f64::NAN], [0.5, 0.5]], &mut out),
+        Err(Error::NonFinite)
+    );
+
+    // BicubicGrid::sample_many
+    let bx = Axis::new(vec![0.0, 1.0, 2.0], Boundary::Reject);
+    let bicubic = BicubicGrid::new([bx.clone(), bx], vec![0.0; 9]).unwrap();
+
+    assert_eq!(bicubic.sample_many(&[], &mut empty), Ok(()));
+    assert_eq!(
+        bicubic.sample_many(&[[0.5, 0.5], [1.0, 1.0], [1.5, 1.5]], &mut out),
+        Err(Error::SampleCount {
+            expected: 3,
+            actual: 2,
+        })
+    );
+    assert_eq!(
+        bicubic.sample_many(&[[0.5, 0.5], [0.5, 2.5]], &mut out),
+        Err(Error::Outside)
+    );
+    assert_eq!(
+        bicubic.sample_many(&[[0.5, 0.5], [f64::NEG_INFINITY, 0.5]], &mut out),
+        Err(Error::NonFinite)
+    );
+}
+
+#[test]
+fn curve_crossings_are_complete_accurate_ordered_and_deduplicated() {
+    let knots = [-2.0, -1.2, -0.3, 0.5, 1.4, 2.3, 3.1, 4.0];
+    let values = [-1.5, 1.2, -0.4, 0.0, 1.8, -0.9, 0.6, -1.1];
+
+    let modes = [
+        Interpolation::Linear,
+        Interpolation::MonotoneCubic,
+        Interpolation::CubicSpline(SplineBoundary::Natural),
+        Interpolation::CubicSpline(SplineBoundary::NotAKnot),
+        Interpolation::CubicSpline(SplineBoundary::Clamped(2.0, -3.0)),
+    ];
+
+    for kind in modes {
+        let curve = Curve::from_slices(&knots, &values, Boundary::Reject, kind).unwrap();
+        let (lo, hi) = curve.domain();
+
+        for target in [-0.9, -0.4, 0.0, 0.35, 1.15] {
+            let roots = curve.crossings(target);
+
+            assert_eq!(curve.first_crossing(target), roots.first().copied());
+
+            // Every reported root is inside domain, strictly increasing (no duplicates),
+            // and has near-zero residual.
+            for (idx, &r) in roots.iter().enumerate() {
+                assert!(
+                    r >= lo && r <= hi,
+                    "{kind:?} target={target}: root {r} outside [{lo}, {hi}]"
+                );
+
+                if idx > 0 {
+                    assert!(
+                        r > roots[idx - 1],
+                        "{kind:?} target={target}: duplicate or unsorted roots {roots:?}"
+                    );
+                }
+
+                let val = curve.sample(r).unwrap();
+
+                assert!(
+                    (val - target).abs() <= 1e-11 * (1.0 + target.abs()),
+                    "{kind:?} target={target}: residual at {r} is {}",
+                    val - target
+                );
+            }
+
+            // Dense scan: every sign change between adjacent sample points must have
+            // a reported crossing inside that subinterval.
+            let steps = 2000usize;
+            let mut prev_x = lo;
+            let mut prev_y = curve.sample(lo).unwrap() - target;
+
+            for step in 1..=steps {
+                let x = lo + (hi - lo) * (step as f64 / steps as f64);
+                let y = curve.sample(x).unwrap() - target;
+
+                if (prev_y < 0.0 && y > 0.0) || (prev_y > 0.0 && y < 0.0) {
+                    let covered = roots.iter().any(|&r| r >= prev_x - 1e-12 && r <= x + 1e-12);
+
+                    assert!(
+                        covered,
+                        "{kind:?} target={target}: missed sign change on [{prev_x}, {x}] (roots={roots:?})"
+                    );
+                }
+
+                prev_x = x;
+                prev_y = y;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn interpolation_types_serde_roundtrip_and_reject_corrupted_data() {
+    use broomstick_interpolation::{Data, Grid};
+
+    // 1. Axis round-trip
+    for boundary in [
+        Boundary::Reject,
+        Boundary::Clamp,
+        Boundary::Linear,
+        Boundary::Periodic,
+    ] {
+        let axis = Axis::new(vec![0.0, 1.5, 4.0], boundary);
+        let json = serde_json::to_string(&axis).unwrap();
+        let decoded: Axis = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(decoded.knots, axis.knots);
+        assert_eq!(decoded.boundary, axis.boundary);
+    }
+
+    // 2. Data<N> round-trip (N = 1, 2, 3) and wrong array length rejection
+    let data3 = Data {
+        axes: [
+            Axis::new(vec![0.0, 1.0], Boundary::Reject),
+            Axis::new(vec![-1.0, 2.0], Boundary::Clamp),
+            Axis::new(vec![10.0, 20.0], Boundary::Linear),
+        ],
+        values: (0..8).map(f64::from).collect(),
+    };
+    let d3_json = serde_json::to_string(&data3).unwrap();
+    let d3_dec: Data<3> = serde_json::from_str(&d3_json).unwrap();
+
+    assert_eq!(d3_dec.values, data3.values);
+
+    for i in 0..3 {
+        assert_eq!(d3_dec.axes[i].knots, data3.axes[i].knots);
+        assert_eq!(d3_dec.axes[i].boundary, data3.axes[i].boundary);
+    }
+
+    // Data<2> must reject a 3-axis payload and a 1-axis payload.
+    assert!(serde_json::from_str::<Data<2>>(&d3_json).is_err());
+
+    let d1_json = serde_json::to_string(&Data {
+        axes: [Axis::new(vec![0.0, 1.0], Boundary::Reject)],
+        values: vec![1.0, 2.0],
+    })
+    .unwrap();
+    assert!(serde_json::from_str::<Data<2>>(&d1_json).is_err());
+
+    // 3. Curve round-trips across all interpolation modes
+    let knots = vec![0.0, 0.5, 1.5, 3.0, 4.0];
+    let vals = vec![0.0, 0.8, 0.2, 1.4, 0.0];
+
+    for (boundary, kind) in [
+        (Boundary::Reject, Interpolation::Linear),
+        (Boundary::Clamp, Interpolation::MonotoneCubic),
+        (
+            Boundary::Linear,
+            Interpolation::CubicSpline(SplineBoundary::Natural),
+        ),
+        (
+            Boundary::Reject,
+            Interpolation::CubicSpline(SplineBoundary::NotAKnot),
+        ),
+        (
+            Boundary::Reject,
+            Interpolation::CubicSpline(SplineBoundary::Clamped(0.5, -0.5)),
+        ),
+        (
+            Boundary::Periodic,
+            Interpolation::CubicSpline(SplineBoundary::Natural),
+        ),
+    ] {
+        let curve = Curve::new(Axis::new(knots.clone(), boundary), vals.clone(), kind).unwrap();
+        let json = serde_json::to_string(&curve).unwrap();
+        let decoded: Curve = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(decoded.domain(), curve.domain());
+        assert_eq!(decoded.interpolation(), curve.interpolation());
+
+        for step in 0..=20 {
+            let x = 4.0 * (f64::from(step) / 20.0);
+            let (dy, dslope) = decoded.sample_with_slope(x).unwrap();
+            let (ey, eslope) = curve.sample_with_slope(x).unwrap();
+
+            assert!((dy - ey).abs() <= 1e-14 * (1.0 + ey.abs()));
+            assert!((dslope - eslope).abs() <= 1e-14 * (1.0 + eslope.abs()));
+        }
+
+        let d_cross = decoded.crossings(0.5);
+        let e_cross = curve.crossings(0.5);
+
+        assert_eq!(d_cross.len(), e_cross.len());
+
+        for (&dr, &er) in d_cross.iter().zip(&e_cross) {
+            assert!((dr - er).abs() <= 1e-14 * (1.0 + er.abs()));
+        }
+    }
+
+    // Corrupted Curve JSON (tangent length mismatch, linear with tangents, non-increasing knots)
+    let bad_curve_tangents = r#"{"data":{"axes":[{"knots":[0.0,1.0,2.0],"boundary":"Reject"}],"values":[0.0,1.0,2.0]},"kind":"MonotoneCubic","tangents":[1.0]}"#;
+    let bad_curve_linear = r#"{"data":{"axes":[{"knots":[0.0,1.0],"boundary":"Reject"}],"values":[0.0,1.0]},"kind":"Linear","tangents":[1.0]}"#;
+    let bad_curve_knots = r#"{"data":{"axes":[{"knots":[1.0,0.0],"boundary":"Reject"}],"values":[0.0,1.0]},"kind":"Linear","tangents":[]}"#;
+
+    for raw in [bad_curve_tangents, bad_curve_linear, bad_curve_knots] {
+        assert!(
+            serde_json::from_str::<Curve>(raw).is_err(),
+            "accepted {raw}"
+        );
+    }
+
+    // 4. Grid<N> round-trip (2D & 3D) and corrupted Grid rejection
+    let grid3 = Grid::from_data(data3).unwrap();
+    let g3_json = serde_json::to_string(&grid3).unwrap();
+    let g3_dec: Grid<3> = serde_json::from_str(&g3_json).unwrap();
+
+    assert_eq!(g3_dec.domains(), grid3.domains());
+    assert_eq!(
+        g3_dec.sample_with_gradient([0.4, 0.5, 13.0]),
+        grid3.sample_with_gradient([0.4, 0.5, 13.0])
+    );
+
+    let bad_grid = r#"{"data":{"axes":[{"knots":[0.0,1.0],"boundary":"Reject"},{"knots":[0.0,1.0],"boundary":"Reject"}],"values":[1.0,2.0]}}"#;
+    assert!(serde_json::from_str::<Grid<2>>(bad_grid).is_err());
+
+    // 5. BicubicGrid round-trip (PCHIP and spline) and corrupted rejection
+    let xs = vec![-1.0, 0.0, 1.5, 3.0];
+    let ys = vec![0.0, 1.0, 2.5, 4.0];
+    let mut z = Vec::with_capacity(16);
+
+    for &x in &xs {
+        for &y in &ys {
+            z.push(x * x * y - 0.5 * x + y * y);
+        }
+    }
+
+    let bicubic = BicubicGrid::with_spline(
+        [
+            Axis::new(xs, Boundary::Reject),
+            Axis::new(ys, Boundary::Clamp),
+        ],
+        z,
+        SplineBoundary::NotAKnot,
+    )
+    .unwrap();
+    let bc_json = serde_json::to_string(&bicubic).unwrap();
+    let bc_dec: BicubicGrid = serde_json::from_str(&bc_json).unwrap();
+
+    assert_eq!(bc_dec.domains(), bicubic.domains());
+
+    for pt in [[-0.5, 0.25], [0.75, 1.8], [2.2, 3.5]] {
+        let (dv, dg) = bc_dec.sample_with_gradient(pt).unwrap();
+        let (ev, eg) = bicubic.sample_with_gradient(pt).unwrap();
+
+        assert!((dv - ev).abs() <= 1e-14 * (1.0 + ev.abs()));
+        assert!((dg[0] - eg[0]).abs() <= 1e-14 * (1.0 + eg[0].abs()));
+        assert!((dg[1] - eg[1]).abs() <= 1e-14 * (1.0 + eg[1].abs()));
+    }
+
+    let bad_bicubic = r#"{"data":{"axes":[{"knots":[0.0,1.0],"boundary":"Reject"},{"knots":[0.0,1.0],"boundary":"Reject"}],"values":[0.0,1.0,2.0,3.0]},"fx":[0.0],"fy":[0.0,0.0,0.0,0.0],"fxy":[0.0,0.0,0.0,0.0]}"#;
+    assert!(serde_json::from_str::<BicubicGrid>(bad_bicubic).is_err());
+
+    // 6. LogCurve round-trips (Linear and Log ordinates) and corrupted rejection
+    for scale in [LogScale::Linear, LogScale::Log] {
+        let log_curve = LogCurve::new(
+            Axis::new(vec![10.0, 100.0, 1000.0], Boundary::Reject),
+            vec![2.0, 4.0, 8.0],
+            scale,
+            Interpolation::MonotoneCubic,
+        )
+        .unwrap();
+        let lc_json = serde_json::to_string(&log_curve).unwrap();
+        let lc_dec: LogCurve = serde_json::from_str(&lc_json).unwrap();
+
+        assert_eq!(lc_dec.domain(), log_curve.domain());
+        assert_eq!(lc_dec.y_scale(), log_curve.y_scale());
+        for q in [35.0, 450.0] {
+            let dv = lc_dec.sample(q).unwrap();
+            let ev = log_curve.sample(q).unwrap();
+
+            assert!((dv - ev).abs() <= 1e-13 * (1.0 + ev.abs()));
+        }
+
+        let d_cross = lc_dec.crossings(5.0);
+        let e_cross = log_curve.crossings(5.0);
+
+        assert_eq!(d_cross.len(), e_cross.len());
+
+        for (&dr, &er) in d_cross.iter().zip(&e_cross) {
+            assert!((dr - er).abs() <= 1e-12 * (1.0 + er.abs()));
+        }
+    }
+
+    let bad_log_domain = r#"{"inner":{"data":{"axes":[{"knots":[0.0,1.0],"boundary":"Reject"}],"values":[1.0,2.0]},"kind":"Linear","tangents":[]},"y_scale":"Linear","x_domain":[-1.0,2.0]}"#;
+    assert!(serde_json::from_str::<LogCurve>(bad_log_domain).is_err());
+}
+
+#[cfg(all(feature = "complex", feature = "serde"))]
+#[test]
+fn complex_curve_serde_roundtrip_and_reject_corrupted_data() {
+    use broomstick_complex::Complex64;
+    use broomstick_interpolation::{ComplexCurve, ComplexInterpolation};
+
+    let freqs = vec![1.0, 10.0, 100.0, 1000.0];
+    let samples = [
+        Complex64::new(1.0, 0.2),
+        Complex64::new(0.5, 0.8),
+        Complex64::new(-0.4, 0.6),
+        Complex64::new(-0.7, -0.3),
+    ];
+
+    for (x_scale, repr) in [
+        (LogScale::Linear, ComplexInterpolation::Cartesian),
+        (LogScale::Log, ComplexInterpolation::Cartesian),
+        (LogScale::Linear, ComplexInterpolation::Polar),
+        (LogScale::Log, ComplexInterpolation::Polar),
+    ] {
+        let curve = ComplexCurve::new(
+            Axis::new(freqs.clone(), Boundary::Reject),
+            &samples,
+            x_scale,
+            repr,
+            Interpolation::MonotoneCubic,
+        )
+        .unwrap();
+        let json = serde_json::to_string(&curve).unwrap();
+        let decoded: ComplexCurve = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(decoded.domain(), curve.domain());
+        assert_eq!(decoded.x_scale(), curve.x_scale());
+        assert_eq!(decoded.representation(), curve.representation());
+        assert_eq!(decoded.interpolation(), curve.interpolation());
+
+        for q in [1.0, 3.5, 42.0, 316.0, 1000.0] {
+            let dz = decoded.sample(q).unwrap();
+            let ez = curve.sample(q).unwrap();
+
+            assert!((dz.re - ez.re).abs() <= 1e-14 * (1.0 + ez.re.abs()));
+            assert!((dz.im - ez.im).abs() <= 1e-14 * (1.0 + ez.im.abs()));
+        }
+    }
+
+    // Corrupted ComplexCurve (mismatched knot lengths between first and second)
+    let bad_complex = r#"{"first":{"data":{"axes":[{"knots":[1.0,2.0],"boundary":"Reject"}],"values":[0.0,1.0]},"kind":"Linear","tangents":[]},"second":{"data":{"axes":[{"knots":[1.0,2.0,3.0],"boundary":"Reject"}],"values":[0.0,1.0,2.0]},"kind":"Linear","tangents":[]},"x_scale":"Linear","repr":"Cartesian","x_domain":[1.0,2.0]}"#;
+    assert!(serde_json::from_str::<ComplexCurve>(bad_complex).is_err());
+}

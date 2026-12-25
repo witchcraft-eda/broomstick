@@ -6,12 +6,12 @@ Compensated quadrature for sampled data (`trapezoid`, `cumulative_trapezoid`,
 (`gauss_kronrod`, `tanh_sinh`). Supports `#![no_std]` with `alloc`.
 
 ```rust
-use broomstick_quadrature::{AdaptiveOptions, gauss_kronrod, trapezoid};
+use broomstick_quadrature::{gauss_kronrod, trapezoid};
 
 let seconds = [0., 1., 3.];
 let watts = [0., 2., 2.];
 assert_eq!(trapezoid(&seconds, &watts), Ok(5.));
 
-let area = gauss_kronrod(0.0, 1.0, AdaptiveOptions::default(), |x| x * x).unwrap();
+let area = gauss_kronrod(0.0, 1.0, |x| x * x).unwrap();
 assert!((area.value - 1.0 / 3.0).abs() < 1e-12);
 ```

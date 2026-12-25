@@ -291,6 +291,60 @@ impl MatrixLayout {
     }
 }
 
+#[cfg(feature = "serde")]
+impl serde::Serialize for MatrixLayout {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let (rows, cols) = self.shape();
+        let (row_stride, col_stride) = self.strides();
+        let mut state = serializer.serialize_struct("MatrixLayout", 6)?;
+
+        state.serialize_field("rows", &rows)?;
+        state.serialize_field("cols", &cols)?;
+        state.serialize_field("row_stride", &row_stride)?;
+        state.serialize_field("col_stride", &col_stride)?;
+        state.serialize_field("offset", &self.offset)?;
+        state.serialize_field("buffer_len", &self.buffer_len)?;
+
+        state.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for MatrixLayout {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "MatrixLayout")]
+        struct MatrixLayoutWire {
+            rows: usize,
+            cols: usize,
+            row_stride: usize,
+            col_stride: usize,
+            offset: usize,
+            buffer_len: usize,
+        }
+
+        let wire = MatrixLayoutWire::deserialize(deserializer)?;
+
+        let rs = isize::try_from(wire.row_stride)
+            .map_err(|_| serde::de::Error::custom(ShapeError::from(LayoutError::StrideOverflow)))?;
+        let cs = isize::try_from(wire.col_stride)
+            .map_err(|_| serde::de::Error::custom(ShapeError::from(LayoutError::StrideOverflow)))?;
+        let raw =
+            Layout::strided(wire.rows, wire.cols, rs, cs).map_err(serde::de::Error::custom)?;
+
+        raw.validate_with_origin(wire.offset, wire.buffer_len, true)
+            .map_err(serde::de::Error::custom)?;
+
+        Ok(Self {
+            raw,
+            offset: wire.offset,
+            buffer_len: wire.buffer_len,
+        })
+    }
+}
+
 /// Checked, allocation-independent matrix storage. The buffer may be a
 /// `Vec<T>`, a boxed slice, a borrowed slice, or a shared boxed slice.
 /// Physical storage includes padding and any prefix before the first entry.
@@ -604,5 +658,38 @@ impl<T> MatrixStorage<T, Arc<Box<[T]>>> {
         self.layout
             .view_mut(Arc::make_mut(&mut self.data).as_mut())
             .expect("validated matrix storage")
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "serde"))]
+impl<T, B: serde::Serialize> serde::Serialize for MatrixStorage<T, B> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let mut state = serializer.serialize_struct("MatrixStorage", 2)?;
+        state.serialize_field("layout", &self.layout)?;
+        state.serialize_field("data", &self.data)?;
+
+        state.end()
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "serde"))]
+impl<'de, T, B> serde::Deserialize<'de> for MatrixStorage<T, B>
+where
+    B: serde::Deserialize<'de> + Deref,
+    B::Target: AsRef<[T]>,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "MatrixStorage")]
+        struct MatrixStorageWire<B> {
+            layout: MatrixLayout,
+            data: B,
+        }
+
+        let wire = MatrixStorageWire::<B>::deserialize(deserializer)?;
+
+        Self::new(wire.layout, wire.data).map_err(serde::de::Error::custom)
     }
 }

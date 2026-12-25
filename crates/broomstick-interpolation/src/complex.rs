@@ -23,12 +23,63 @@ pub enum ComplexInterpolation {
 /// 1D curve interpolating complex-valued (`Complex64`) samples on either a
 /// linear or logarithmic independent axis.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ComplexCurve {
     first: Curve,
     second: Curve,
     x_scale: LogScale,
     repr: ComplexInterpolation,
     x_domain: (f64, f64),
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ComplexCurve {
+    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "ComplexCurve")]
+        struct ComplexCurveWire {
+            first: Curve,
+            second: Curve,
+            x_scale: LogScale,
+            repr: ComplexInterpolation,
+            x_domain: (f64, f64),
+        }
+
+        let wire = ComplexCurveWire::deserialize(deserializer)?;
+
+        if !wire.x_domain.0.is_finite() || !wire.x_domain.1.is_finite() {
+            return Err(serde::de::Error::custom(Error::NonFinite));
+        }
+
+        if wire.x_scale == LogScale::Log && wire.x_domain.0 <= 0.0 {
+            return Err(serde::de::Error::custom(Error::NonPositiveKnot));
+        }
+
+        if wire.x_domain.1 <= wire.x_domain.0 {
+            return Err(serde::de::Error::custom(Error::NonIncreasing {
+                axis: 0,
+                index: 1,
+            }));
+        }
+
+        let first_len = wire.first.data().axes[0].knots.len();
+        let second_len = wire.second.data().axes[0].knots.len();
+
+        if first_len != second_len {
+            return Err(serde::de::Error::custom(Error::SampleCount {
+                expected: first_len,
+                actual: second_len,
+            }));
+        }
+
+        Ok(Self {
+            first: wire.first,
+            second: wire.second,
+            x_scale: wire.x_scale,
+            repr: wire.repr,
+            x_domain: wire.x_domain,
+        })
+    }
 }
 
 impl ComplexCurve {

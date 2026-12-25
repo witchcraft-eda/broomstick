@@ -24,7 +24,7 @@ pub use bracket::{Bracket, bisect, brent, newton, toms748};
 pub use decision::{Decision, bisect_by, try_bisect_by};
 pub use minimize::{
     MinimizeError, MinimizeOptions, MinimizeReport, MinimizeStop, minimize_brent,
-    try_minimize_brent,
+    minimize_brent_with, try_minimize_brent, try_minimize_brent_with,
 };
 pub use search::{bracket_outward, try_bracket_outward};
 #[cfg(feature = "alloc")]
@@ -58,7 +58,7 @@ pub use search::{scan_brackets, try_scan_brackets};
 ///     Ok(())
 /// }
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options<F> {
     /// Maximum absolute width of a converged bracket.
     pub x_tolerance: F,
@@ -95,7 +95,7 @@ pub enum Stop {
 }
 
 /// A root estimate, its enclosing bracket, and the final function value.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Report<F> {
     /// Accepted coordinate.
     pub root: F,
@@ -173,11 +173,25 @@ impl<F: Float> Options<F> {
         self
     }
 
+    /// Alias for [`Self::with_x_tolerance`].
+    #[inline]
+    #[must_use]
+    pub fn with_abs_tol(self, tolerance: F) -> Self {
+        self.with_x_tolerance(tolerance)
+    }
+
     /// Stop once the bracket width is at most `x_tolerance + x_rtol * max(|a|, |b|)`.
     #[must_use]
     pub fn with_x_rtol(mut self, tolerance: F) -> Self {
         self.x_rtol = tolerance;
         self
+    }
+
+    /// Alias for [`Self::with_x_rtol`].
+    #[inline]
+    #[must_use]
+    pub fn with_rel_tol(self, tolerance: F) -> Self {
+        self.with_x_rtol(tolerance)
     }
 
     /// Stop once the absolute residual is at most `tolerance`.

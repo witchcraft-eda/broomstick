@@ -17,11 +17,34 @@ use super::{Axis, Boundary, Cursor, Data, Error, Samples, SliceAxis, SliceData, 
 /// `fxy` computed during construction, then evaluates values and analytical
 /// gradients `(∂f/∂x, ∂f/∂y)` with zero heap allocation using [`Cursor<2>`].
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct BicubicGrid<D = Data<2>> {
     data: D,
     fx: Vec<f64>,
     fy: Vec<f64>,
     fxy: Vec<f64>,
+}
+
+#[cfg(feature = "serde")]
+impl<'de, D> serde::Deserialize<'de> for BicubicGrid<D>
+where
+    D: Samples<2> + serde::Deserialize<'de>,
+{
+    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "BicubicGrid")]
+        struct BicubicGridWire<D> {
+            data: D,
+            fx: Vec<f64>,
+            fy: Vec<f64>,
+            fxy: Vec<f64>,
+        }
+
+        let wire = BicubicGridWire::<D>::deserialize(deserializer)?;
+
+        Self::from_derivatives(wire.data, wire.fx, wire.fy, wire.fxy)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 impl BicubicGrid {

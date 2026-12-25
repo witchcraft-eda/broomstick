@@ -17,10 +17,13 @@ all-features = true
 default = ["std"]
 std = ["broomstick-core/std", "broomstick-complex?/std", "thiserror/std"]
 complex = ["dep:broomstick-complex"]
-serde = ["dep:serde"]
+serde = ["dep:serde", "broomstick-complex?/serde"]
 
 [dependencies]
 broomstick-complex = { workspace = true, default-features = false, optional = true }
 broomstick-core = { workspace = true, default-features = false }
-serde = { workspace = true, default-features = false, features = ["derive"], optional = true }
+serde = { workspace = true, default-features = false, features = ["alloc", "derive"], optional = true }
 thiserror = { workspace = true, default-features = false }
+
+[dev-dependencies]
+serde_json = { workspace = true }

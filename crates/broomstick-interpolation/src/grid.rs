@@ -5,8 +5,27 @@ use super::{Axis, Cursor, Data, Error, Samples, SliceAxis, SliceData, finite, se
 
 /// Multilinear interpolation on a rectilinear grid with analytic partials.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Grid<const N: usize, D = Data<N>> {
     data: D,
+}
+
+#[cfg(feature = "serde")]
+impl<'de, const N: usize, D> serde::Deserialize<'de> for Grid<N, D>
+where
+    D: Samples<N> + serde::Deserialize<'de>,
+{
+    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "Grid")]
+        struct GridWire<D> {
+            data: D,
+        }
+
+        let wire = GridWire::<D>::deserialize(deserializer)?;
+
+        Self::from_data(wire.data).map_err(serde::de::Error::custom)
+    }
 }
 
 impl<const N: usize> Grid<N> {

@@ -85,7 +85,7 @@ pub fn newton<F: Float>(
 ///     Ok(())
 /// }
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[must_use]
 pub struct Bracket<F> {
     start: F,

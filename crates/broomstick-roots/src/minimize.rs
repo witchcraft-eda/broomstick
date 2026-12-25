@@ -38,6 +38,13 @@ impl<F: Float> MinimizeOptions<F> {
         self
     }
 
+    /// Alias for [`Self::with_x_atol`].
+    #[inline]
+    #[must_use]
+    pub fn with_abs_tol(self, tolerance: F) -> Self {
+        self.with_x_atol(tolerance)
+    }
+
     /// Set the relative coordinate tolerance.
     #[inline]
     #[must_use]
@@ -46,12 +53,49 @@ impl<F: Float> MinimizeOptions<F> {
         self
     }
 
+    /// Alias for [`Self::with_x_rtol`].
+    #[inline]
+    #[must_use]
+    pub fn with_rel_tol(self, tolerance: F) -> Self {
+        self.with_x_rtol(tolerance)
+    }
+
     /// Set the maximum number of refinement iterations.
     #[inline]
     #[must_use]
     pub fn with_max_iterations(mut self, max_iterations: usize) -> Self {
         self.max_iterations = max_iterations;
         self
+    }
+
+    /// Minimize `f` on `[a, b]` using Brent's method with these options.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid tolerances, reversed or nonfinite bounds, nonfinite objective
+    /// values, and exhausted iteration budgets.
+    pub fn minimize_brent(
+        self,
+        a: F,
+        b: F,
+        f: impl FnMut(F) -> F,
+    ) -> Result<MinimizeReport<F>, MinimizeError> {
+        minimize_brent_with(a, b, self, f)
+    }
+
+    /// Minimize a fallible callback `f` on `[a, b]` using Brent's method with these options.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`MinimizeError::Evaluation`] in addition to bound, tolerance,
+    /// nonfinite, and convergence errors.
+    pub fn try_minimize_brent<E>(
+        self,
+        a: F,
+        b: F,
+        f: impl FnMut(F) -> Result<F, E>,
+    ) -> Result<MinimizeReport<F>, MinimizeError<E>> {
+        try_minimize_brent_with(a, b, self, f)
     }
 }
 
@@ -111,7 +155,44 @@ pub enum MinimizeError<E = Infallible> {
 }
 
 /// Minimize a scalar function `f` on the closed interval `[a, b]` using Brent's
-/// combined parabolic interpolation and golden-section search.
+/// combined parabolic interpolation and golden-section search with
+/// [`MinimizeOptions::default`].
+///
+/// The algorithm never evaluates `f` at the boundary endpoints `a` or `b` when
+/// `a < b` (supporting open-endpoint singularities such as `x * ln(x)` on
+/// `[0, 1]`), and still converges to within `2 * (x_rtol * |x| + x_atol)` of a
+/// boundary minimum.
+///
+/// # Errors
+///
+/// Rejects reversed or nonfinite bounds, nonfinite objective values, and
+/// exhausted iteration budgets.
+pub fn minimize_brent<F: Float>(
+    a: F,
+    b: F,
+    f: impl FnMut(F) -> F,
+) -> Result<MinimizeReport<F>, MinimizeError> {
+    minimize_brent_with(a, b, MinimizeOptions::default(), f)
+}
+
+/// Minimize a fallible scalar function `f` on `[a, b]` using Brent's method
+/// with [`MinimizeOptions::default`].
+///
+/// # Errors
+///
+/// Propagates [`MinimizeError::Evaluation`] in addition to bound, nonfinite,
+/// and convergence errors.
+pub fn try_minimize_brent<F: Float, E>(
+    a: F,
+    b: F,
+    f: impl FnMut(F) -> Result<F, E>,
+) -> Result<MinimizeReport<F>, MinimizeError<E>> {
+    try_minimize_brent_with(a, b, MinimizeOptions::default(), f)
+}
+
+/// Minimize a scalar function `f` on the closed interval `[a, b]` using Brent's
+/// combined parabolic interpolation and golden-section search with explicit
+/// [`MinimizeOptions`].
 ///
 /// The algorithm never evaluates `f` at the boundary endpoints `a` or `b` when
 /// `a < b` (supporting open-endpoint singularities such as `x * ln(x)` on
@@ -122,22 +203,23 @@ pub enum MinimizeError<E = Infallible> {
 ///
 /// Rejects invalid tolerances, reversed or nonfinite bounds, nonfinite objective
 /// values, and exhausted iteration budgets.
-pub fn minimize_brent<F: Float>(
+pub fn minimize_brent_with<F: Float>(
     a: F,
     b: F,
     options: MinimizeOptions<F>,
     mut f: impl FnMut(F) -> F,
 ) -> Result<MinimizeReport<F>, MinimizeError> {
-    try_minimize_brent(a, b, options, |x| Ok(f(x)))
+    try_minimize_brent_with(a, b, options, |x| Ok(f(x)))
 }
 
-/// Minimize a fallible scalar function `f` on `[a, b]` using Brent's method.
+/// Minimize a fallible scalar function `f` on `[a, b]` using Brent's method
+/// with explicit [`MinimizeOptions`].
 ///
 /// # Errors
 ///
 /// Propagates [`MinimizeError::Evaluation`] in addition to bound, tolerance,
 /// nonfinite, and convergence errors.
-pub fn try_minimize_brent<F: Float, E>(
+pub fn try_minimize_brent_with<F: Float, E>(
     a: F,
     b: F,
     options: MinimizeOptions<F>,
@@ -379,8 +461,7 @@ mod tests {
     #[test]
     fn brent_minimizes_unimodal_asymmetric_flat_and_boundary_functions_in_f64_and_f32() {
         // 1. Smooth symmetric quadratic in f64.
-        let opts64 = MinimizeOptions::<f64>::default();
-        let r = minimize_brent(-5.0_f64, 10.0, opts64, |x| (x - 2.3).powi(2) + 1.5).unwrap();
+        let r = minimize_brent(-5.0_f64, 10.0, |x| (x - 2.3).powi(2) + 1.5).unwrap();
 
         assert_eq!(r.reason, MinimizeStop::Tolerance);
         assert!((r.x - 2.3).abs() <= 1e-7);
@@ -388,15 +469,34 @@ mod tests {
         assert!(r.bracket.0 <= r.x && r.x <= r.bracket.1);
         assert!(r.evaluations < 20);
 
+        // Top-level default, _with, try_, and builder methods all agree identically.
+        assert_eq!(
+            r,
+            MinimizeOptions::default()
+                .minimize_brent(-5.0_f64, 10.0, |x| (x - 2.3).powi(2) + 1.5)
+                .unwrap()
+        );
+        assert_eq!(
+            r,
+            minimize_brent_with(-5.0_f64, 10.0, MinimizeOptions::default(), |x| (x - 2.3)
+                .powi(2)
+                + 1.5)
+            .unwrap()
+        );
+        assert_eq!(
+            r,
+            try_minimize_brent(-5.0_f64, 10.0, |x| Ok::<_, ()>((x - 2.3).powi(2) + 1.5)).unwrap()
+        );
+
         // 2. Asymmetric function: exp(x) - 2*x has minimum at ln(2).
-        let r_asym = minimize_brent(-2.0_f64, 5.0, opts64, |x| x.exp() - 2.0 * x).unwrap();
+        let r_asym = minimize_brent(-2.0_f64, 5.0, |x| x.exp() - 2.0 * x).unwrap();
         let target = core::f64::consts::LN_2;
 
         assert!((r_asym.x - target).abs() <= 1e-7);
         assert!((r_asym.value - (2.0 - 2.0 * target)).abs() <= 1e-14);
 
         // 3. Open-endpoint singularity: x * ln(x) on [0, 1] has minimum at 1/e, never evaluates x=0.
-        let r_xlnx = minimize_brent(0.0_f64, 1.0, opts64, |x| {
+        let r_xlnx = minimize_brent(0.0_f64, 1.0, |x| {
             assert!(x > 0.0 && x < 1.0);
             x * x.ln()
         })
@@ -407,39 +507,34 @@ mod tests {
         assert!((r_xlnx.value - (-inv_e)).abs() <= 1e-14);
 
         // 4. Flat constant function converges cleanly without NaN.
-        let r_flat = minimize_brent(-3.0_f64, 4.0, opts64, |_| 7.0).unwrap();
+        let r_flat = minimize_brent(-3.0_f64, 4.0, |_| 7.0).unwrap();
 
         assert_eq!(r_flat.value, 7.0);
         assert!(r_flat.bracket.0 <= r_flat.x && r_flat.x <= r_flat.bracket.1);
 
         // 5. Boundary minima (monotone increasing and decreasing).
-        let r_lo = minimize_brent(0.0_f64, 1.0, opts64, |x| x).unwrap();
+        let r_lo = minimize_brent(0.0_f64, 1.0, |x| x).unwrap();
 
         assert!(r_lo.x <= 1e-7);
         assert_eq!(r_lo.bracket.0, 0.0);
 
-        let r_hi = minimize_brent(0.0_f64, 1.0, opts64, |x| -x).unwrap();
+        let r_hi = minimize_brent(0.0_f64, 1.0, |x| -x).unwrap();
 
         assert!((1.0 - r_hi.x) <= 1e-7);
         assert_eq!(r_hi.bracket.1, 1.0);
 
         // 6. f32 precision check.
-        let opts32 = MinimizeOptions::<f32>::default();
-        let r32 = minimize_brent(0.0_f32, 4.0, opts32, |x| (x - 1.75).powi(2) - 2.0).unwrap();
+        let r32 = minimize_brent(0.0_f32, 4.0, |x| (x - 1.75).powi(2) - 2.0).unwrap();
 
         assert!((r32.x - 1.75).abs() <= 1e-3);
         assert!((r32.value - (-2.0)).abs() <= 1e-6);
 
         // 7. Relative tolerance works across extreme scales (x ~ 1e12).
-        let r_big = minimize_brent(
-            0.0_f64,
-            2e12,
-            MinimizeOptions::default()
-                .with_x_atol(0.0)
-                .with_x_rtol(1e-8),
-            |x| ((x - 1e12) / 1e12).powi(2),
-        )
-        .unwrap();
+        let r_big = MinimizeOptions::default()
+            .with_abs_tol(0.0)
+            .with_rel_tol(1e-8)
+            .minimize_brent(0.0_f64, 2e12, |x| ((x - 1e12) / 1e12).powi(2))
+            .unwrap();
 
         assert!((r_big.x - 1e12).abs() / 1e12 <= 1e-7);
     }
@@ -449,7 +544,7 @@ mod tests {
         let opts = MinimizeOptions::<f64>::default();
 
         // Singleton interval [a, a].
-        let single = minimize_brent(2.5_f64, 2.5, opts, |x| x * x).unwrap();
+        let single = minimize_brent(2.5_f64, 2.5, |x| x * x).unwrap();
 
         assert_eq!(single.x, 2.5);
         assert_eq!(single.value, 6.25);
@@ -458,32 +553,36 @@ mod tests {
 
         // Reversed bounds, nonfinite bounds, invalid tolerances, nonfinite value.
         assert_eq!(
-            minimize_brent(3.0_f64, 1.0, opts, |x| x),
+            minimize_brent(3.0_f64, 1.0, |x| x),
             Err(MinimizeError::InvalidBounds)
         );
         assert_eq!(
-            minimize_brent(f64::NAN, 1.0, opts, |x| x),
+            minimize_brent(f64::NAN, 1.0, |x| x),
             Err(MinimizeError::NonFinite)
         );
         assert_eq!(
-            minimize_brent(0.0_f64, 1.0, opts.with_x_atol(-1.0), |x| x),
+            minimize_brent_with(0.0_f64, 1.0, opts.with_x_atol(-1.0), |x| x),
             Err(MinimizeError::InvalidTolerance)
         );
         assert_eq!(
-            minimize_brent(0.0_f64, 1.0, opts, |_| f64::NAN),
+            minimize_brent(0.0_f64, 1.0, |_| f64::NAN),
             Err(MinimizeError::NonFinite)
         );
 
         // Fallible callback propagation.
         assert_eq!(
-            try_minimize_brent(0.0_f64, 1.0, opts, |_| Err::<f64, _>("eval-err")),
+            try_minimize_brent(0.0_f64, 1.0, |_| Err::<f64, _>("eval-err")),
+            Err(MinimizeError::Evaluation("eval-err"))
+        );
+        assert_eq!(
+            opts.try_minimize_brent(0.0_f64, 1.0, |_| Err::<f64, _>("eval-err")),
             Err(MinimizeError::Evaluation("eval-err"))
         );
 
         // Exhausted iteration budget.
         assert!(matches!(
-            minimize_brent(0.0_f64, 10.0, opts.with_max_iterations(1), |x| (x - 3.0)
-                .powi(2)),
+            opts.with_max_iterations(1)
+                .minimize_brent(0.0_f64, 10.0, |x| (x - 3.0).powi(2)),
             Err(MinimizeError::NoConvergence { iterations: 1, .. })
         ));
     }

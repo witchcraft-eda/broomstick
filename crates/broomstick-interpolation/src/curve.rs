@@ -17,10 +17,67 @@ use super::{
 
 /// Linear, shape-preserving piecewise cubic, or $C^2$ cubic spline interpolation.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Curve<D = Data<1>> {
     data: D,
     kind: Interpolation,
     tangents: Vec<f64>,
+}
+
+#[cfg(feature = "serde")]
+impl<'de, D> serde::Deserialize<'de> for Curve<D>
+where
+    D: Samples<1> + serde::Deserialize<'de>,
+{
+    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "Curve")]
+        struct CurveWire<D> {
+            data: D,
+            kind: Interpolation,
+            tangents: Vec<f64>,
+        }
+
+        let wire = CurveWire::<D>::deserialize(deserializer)?;
+        validate(&wire.data).map_err(serde::de::Error::custom)?;
+
+        match wire.kind {
+            Interpolation::Linear => {
+                if !wire.tangents.is_empty() {
+                    return Err(serde::de::Error::custom(
+                        "linear curve must not contain tangents",
+                    ));
+                }
+            }
+            Interpolation::MonotoneCubic | Interpolation::CubicSpline(_) => {
+                if let Interpolation::CubicSpline(super::SplineBoundary::Clamped(left, right)) =
+                    wire.kind
+                    && (!left.is_finite() || !right.is_finite())
+                {
+                    return Err(serde::de::Error::custom(Error::NonFinite));
+                }
+
+                let expected = wire.data.count(0);
+
+                if wire.tangents.len() != expected {
+                    return Err(serde::de::Error::custom(Error::SampleCount {
+                        expected,
+                        actual: wire.tangents.len(),
+                    }));
+                }
+
+                if let Some(index) = wire.tangents.iter().position(|v| !v.is_finite()) {
+                    return Err(serde::de::Error::custom(Error::NonFiniteSample { index }));
+                }
+            }
+        }
+
+        Ok(Self {
+            data: wire.data,
+            kind: wire.kind,
+            tangents: wire.tangents,
+        })
+    }
 }
 
 impl Curve {

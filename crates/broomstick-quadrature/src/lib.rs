@@ -9,7 +9,10 @@ extern crate alloc;
 extern crate std;
 
 mod adaptive;
+mod gauss_kronrod;
 mod power;
+mod simpson;
+mod tanh_sinh;
 
 use alloc::vec::Vec;
 
@@ -17,12 +20,14 @@ use broomstick_core::Scaled;
 use broomstick_interpolation::{Curve, Samples};
 use broomstick_sum::ScaledSum;
 
-pub use adaptive::{
-    AdaptiveOptions, AdaptiveReport, CallbackError, gauss_kronrod, simpson, tanh_sinh,
-    try_gauss_kronrod, try_tanh_sinh,
-};
+pub use adaptive::{AdaptiveOptions, AdaptiveReport, CallbackError};
 pub use broomstick_sum::LengthMismatch;
+pub use gauss_kronrod::{
+    gauss_kronrod, gauss_kronrod_with, try_gauss_kronrod, try_gauss_kronrod_with,
+};
 pub use power::{integrated_rms, power_law, power_law_segment, squared_power_law_segment};
+pub use simpson::simpson;
+pub use tanh_sinh::{tanh_sinh, tanh_sinh_with, try_tanh_sinh, try_tanh_sinh_with};
 
 /// A sample or computed area could not be integrated.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]

@@ -116,6 +116,23 @@ impl<F: Float> ScaledSum<F> {
         large.plus(sum.negative()).plus(small)
     }
 
+    /// Combine another extended-range compensated sum into this one.
+    pub fn merge(&mut self, other: Self) {
+        if !self.sum.is_finite() || !other.sum.is_finite() {
+            self.sum = self.sum.plus(other.sum);
+            self.correction = Scaled::new(F::ZERO);
+            self.tail = Scaled::new(F::ZERO);
+            return;
+        }
+
+        self.add(other.sum);
+        self.add_correction(other.correction);
+
+        if !other.tail.is_zero() {
+            self.add_correction(other.tail);
+        }
+    }
+
     /// Combine the running sum and both corrections in extended range.
     pub fn total(self) -> Scaled<F> {
         self.sum.plus(self.correction).plus(self.tail)

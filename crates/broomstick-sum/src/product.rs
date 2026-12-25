@@ -17,6 +17,9 @@ pub trait ProductElement: Arithmetic {
     /// Accumulate the individual real products in `a * b * c`.
     fn add_triple(state: &mut Self::State, a: Self, b: Self, c: Self);
 
+    /// Combine another accumulator state into `state`.
+    fn merge(state: &mut Self::State, other: Self::State);
+
     /// Finish both components before rounding them.
     fn parts(state: Self::State) -> (Scaled<Self::Real>, Scaled<Self::Real>);
 
@@ -43,6 +46,10 @@ impl<R: Float> ProductElement for R {
 
     fn add_triple(state: &mut Self::State, a: Self, b: Self, c: Self) {
         state.add_chain(&[a, b, c]);
+    }
+
+    fn merge(state: &mut Self::State, other: Self::State) {
+        state.merge(other);
     }
 
     fn parts(state: Self::State) -> (Scaled<R>, Scaled<R>) {
@@ -109,6 +116,12 @@ impl<T: ProductElement> ProductAccumulator<T> {
     #[inline]
     pub fn sub_product(&mut self, a: T, b: T) {
         self.add_product(-a, b);
+    }
+
+    /// Combine another product accumulator into this one without premature rounding.
+    #[inline]
+    pub fn merge(&mut self, other: Self) {
+        T::merge(&mut self.state, other.state);
     }
 
     /// Return the magnitude of the accumulated value in extended range.

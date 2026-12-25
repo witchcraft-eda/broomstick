@@ -40,6 +40,9 @@ pub trait SumAlgorithm {
     /// Add a coordinate in the input precision.
     fn add<S: Float>(state: &mut Self::State<S>, value: S);
 
+    /// Combine another accumulator state into `state` without premature rounding.
+    fn merge<S: Float>(state: &mut Self::State<S>, other: Self::State<S>);
+
     /// Round the result to the input precision.
     fn total<S: Float>(state: Self::State<S>) -> S;
 }
@@ -65,6 +68,10 @@ impl SumAlgorithm for Neumaier {
         state.add(value);
     }
 
+    fn merge<S: Float>(state: &mut Self::State<S>, other: Self::State<S>) {
+        state.merge(other);
+    }
+
     fn total<S: Float>(state: Self::State<S>) -> S {
         state.total()
     }
@@ -83,6 +90,10 @@ impl SumAlgorithm for Naive {
 
     fn add<S: Float>(state: &mut S, value: S) {
         *state += value;
+    }
+
+    fn merge<S: Float>(state: &mut S, other: S) {
+        *state += other;
     }
 
     fn total<S: Float>(state: S) -> S {
@@ -122,6 +133,35 @@ impl SumAlgorithm for Kahan {
         state.sum = next;
     }
 
+    fn merge<S: Float>(state: &mut Self::State<S>, other: Self::State<S>) {
+        if !state.sum.is_finite() || !other.sum.is_finite() {
+            state.sum += other.sum;
+            state.correction = S::zero();
+            return;
+        }
+
+        let next = state.sum + other.sum;
+
+        if !next.is_finite() {
+            state.sum = next;
+            state.correction = S::zero();
+            return;
+        }
+
+        let err = if state.sum.abs() >= other.sum.abs() {
+            fast_sum_error(state.sum, other.sum, next)
+        } else {
+            fast_sum_error(other.sum, state.sum, next)
+        };
+        let residual = (err - state.correction) - other.correction;
+        state.sum = next;
+        state.correction = S::zero();
+
+        if residual != S::zero() {
+            Self::add(state, residual);
+        }
+    }
+
     fn total<S: Float>(state: Self::State<S>) -> S {
         state.sum
     }
@@ -142,6 +182,10 @@ impl SumAlgorithm for WideNeumaier {
 
     fn add<S: Float>(state: &mut Self::State<S>, value: S) {
         state.add(value.to_f64());
+    }
+
+    fn merge<S: Float>(state: &mut Self::State<S>, other: Self::State<S>) {
+        state.merge(other);
     }
 
     fn total<S: Float>(state: Self::State<S>) -> S {
@@ -167,6 +211,10 @@ impl SumAlgorithm for BlockedNeumaier {
 
     fn add<S: Float>(state: &mut Self::State<S>, value: S) {
         state.add(value);
+    }
+
+    fn merge<S: Float>(state: &mut Self::State<S>, other: Self::State<S>) {
+        state.merge(other);
     }
 
     fn total<S: Float>(state: Self::State<S>) -> S {
@@ -222,6 +270,27 @@ impl<S: Float> BlockedCompensated<S> {
         let lane = self.lane;
         neumaier_add(&mut self.sums[lane], &mut self.corrections[lane], value);
         self.lane = (lane + 1) & 3;
+    }
+
+    /// Combine another four-lane state into this one without premature rounding.
+    pub fn merge(&mut self, other: Self) {
+        for i in 0..4 {
+            if !self.sums[i].is_finite() || !other.sums[i].is_finite() {
+                self.sums[i] += other.sums[i];
+                self.corrections[i] = S::zero();
+            } else {
+                neumaier_add(&mut self.sums[i], &mut self.corrections[i], other.sums[i]);
+                if other.corrections[i] != S::zero() {
+                    neumaier_add(
+                        &mut self.sums[i],
+                        &mut self.corrections[i],
+                        other.corrections[i],
+                    );
+                }
+            }
+        }
+
+        self.lane = (self.lane + other.lane) & 3;
     }
 
     pub fn total(self) -> S {
@@ -281,6 +350,19 @@ impl<S: Float> Compensated<S> {
 
     fn add(&mut self, value: S) {
         neumaier_add(&mut self.sum, &mut self.correction, value);
+    }
+
+    fn merge(&mut self, other: Self) {
+        if !self.sum.is_finite() || !other.sum.is_finite() {
+            self.sum += other.sum;
+            self.correction = S::zero();
+            return;
+        }
+
+        self.add(other.sum);
+        if other.correction != S::zero() {
+            self.add(other.correction);
+        }
     }
 
     fn total(self) -> S {

@@ -29,7 +29,7 @@ mod reduction;
 mod scaled;
 mod stats;
 
-pub use accumulable::Accumulable;
+pub use accumulable::{Accumulable, ProductAccumulable};
 pub use accumulator::Accumulator;
 pub use algorithm::{BlockedNeumaier, Kahan, Naive, Neumaier, SumAlgorithm, WideNeumaier};
 pub use dot::{DotWithNorms, ScaledDot, adaptive_dot, scaled_dot_with_norms};

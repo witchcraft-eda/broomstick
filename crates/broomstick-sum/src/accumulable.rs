@@ -16,8 +16,18 @@ pub trait Accumulable {
     /// Append one input, retaining any correction in the state.
     fn accumulate<A: SumAlgorithm>(&self, state: &mut Self::State<A>);
 
+    /// Combine another reduction state into `state`.
+    fn merge<A: SumAlgorithm>(state: &mut Self::State<A>, other: Self::State<A>);
+
     /// Combine the components and round to the result type.
     fn finish<A: SumAlgorithm>(state: Self::State<A>) -> Self::Total;
+}
+
+/// An [`Accumulable`] type whose pairwise products can be accumulated together
+/// with their FMA rounding residuals in any [`SumAlgorithm`].
+pub trait ProductAccumulable: Accumulable {
+    /// Accumulate `a * b` and its rounding residual(s) into `state`.
+    fn accumulate_product<A: SumAlgorithm>(state: &mut Self::State<A>, a: Self, b: Self);
 }
 
 impl<Q: Accumulable> Accumulable for &Q {
@@ -31,6 +41,10 @@ impl<Q: Accumulable> Accumulable for &Q {
 
     fn accumulate<A: SumAlgorithm>(&self, state: &mut Self::State<A>) {
         Q::accumulate::<A>(self, state);
+    }
+
+    fn merge<A: SumAlgorithm>(state: &mut Self::State<A>, other: Self::State<A>) {
+        Q::merge::<A>(state, other);
     }
 
     fn finish<A: SumAlgorithm>(state: Self::State<A>) -> Self::Total {
@@ -53,6 +67,12 @@ impl<Q: Accumulable, const N: usize> Accumulable for [Q; N] {
         }
     }
 
+    fn merge<A: SumAlgorithm>(state: &mut Self::State<A>, other: Self::State<A>) {
+        for (dst, src) in state.iter_mut().zip(other) {
+            Q::merge::<A>(dst, src);
+        }
+    }
+
     fn finish<A: SumAlgorithm>(state: Self::State<A>) -> Self::Total {
         state.map(Q::finish::<A>)
     }
@@ -72,8 +92,28 @@ macro_rules! real_accumulation {
                 A::add::<Self>(state, *self);
             }
 
+            fn merge<A: SumAlgorithm>(state: &mut Self::State<A>, other: Self::State<A>) {
+                A::merge::<Self>(state, other);
+            }
+
             fn finish<A: SumAlgorithm>(state: Self::State<A>) -> Self {
                 A::total::<Self>(state)
+            }
+        }
+
+        impl ProductAccumulable for $ty {
+            #[inline]
+            fn accumulate_product<A: SumAlgorithm>(
+                state: &mut Self::State<A>,
+                a: Self,
+                b: Self,
+            ) {
+                let product = a * b;
+                A::add::<Self>(state, product);
+
+                if product.is_finite() && product != 0.0 {
+                    A::add::<Self>(state, a.mul_add(b, -product));
+                }
             }
         }
     };
@@ -97,6 +137,10 @@ macro_rules! integer_accumulation {
 
                 fn accumulate<A: SumAlgorithm>(&self, state: &mut Self) {
                     *state += *self;
+                }
+
+                fn merge<A: SumAlgorithm>(state: &mut Self, other: Self) {
+                    *state += other;
                 }
 
                 fn finish<A: SumAlgorithm>(state: Self) -> Self {

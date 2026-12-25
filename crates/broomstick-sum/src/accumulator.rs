@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use super::{Accumulable, Neumaier, SumAlgorithm};
+use super::{Accumulable, Neumaier, ProductAccumulable, SumAlgorithm};
 
 /// Streaming typed accumulation, using [`Neumaier`] by default.
 pub struct Accumulator<Q: Accumulable, A: SumAlgorithm = Neumaier> {
@@ -56,22 +56,26 @@ impl<Q: Accumulable, A: SumAlgorithm> Accumulator<Q, A> {
         value.accumulate::<A>(&mut self.state);
     }
 
+    /// Combine another accumulator into this one without premature rounding.
+    ///
+    /// Preserves running compensations so parallel reductions can combine
+    /// thread-local accumulators before rounding to the final total.
+    pub fn merge(&mut self, other: Self) {
+        Q::merge::<A>(&mut self.state, other.state);
+    }
+
     /// Finish the reduction, rounding once per component.
     pub fn total(self) -> Q::Total {
         Q::finish::<A>(self.state)
     }
 }
 
-impl Accumulator<f64> {
-    /// Add a product and its FMA residual in f64. Use [`crate::ProductAccumulator`]
+impl<Q: ProductAccumulable, A: SumAlgorithm> Accumulator<Q, A> {
+    /// Add `a * b` and its FMA rounding residual(s). Use [`crate::ProductAccumulator`]
     /// if intermediate products can overflow or underflow.
-    pub fn add_product(&mut self, a: f64, b: f64) {
-        let product = a * b;
-        self.add(product);
-
-        if product.is_finite() {
-            self.add(a.mul_add(b, -product));
-        }
+    #[inline]
+    pub fn add_product(&mut self, a: Q, b: Q) {
+        Q::accumulate_product::<A>(&mut self.state, a, b);
     }
 }
 
@@ -81,5 +85,21 @@ impl<Q: Accumulable, A: SumAlgorithm> Default for Accumulator<Q, A> {
             state: Q::start::<A>(),
             marker: PhantomData,
         }
+    }
+}
+
+impl<Q: Accumulable, A: SumAlgorithm> Extend<Q> for Accumulator<Q, A> {
+    fn extend<T: IntoIterator<Item = Q>>(&mut self, iter: T) {
+        for value in iter {
+            self.add(value);
+        }
+    }
+}
+
+impl<Q: Accumulable, A: SumAlgorithm> FromIterator<Q> for Accumulator<Q, A> {
+    fn from_iter<T: IntoIterator<Item = Q>>(iter: T) -> Self {
+        let mut accumulator = Self::default();
+        accumulator.extend(iter);
+        accumulator
     }
 }

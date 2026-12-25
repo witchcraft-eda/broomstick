@@ -1,7 +1,7 @@
 //! Keep independent working state for the real and imaginary parts.
 
 use broomstick_core::{Float, Scaled};
-use broomstick_sum::{Accumulable, ProductElement, ScaledSum, SumAlgorithm};
+use broomstick_sum::{Accumulable, ProductAccumulable, ProductElement, ScaledSum, SumAlgorithm};
 
 use crate::Complex;
 
@@ -18,11 +18,34 @@ impl<Q: Accumulable<Total = Q>> Accumulable for Complex<Q> {
         self.im.accumulate::<A>(&mut state.1);
     }
 
+    fn merge<A: SumAlgorithm>(state: &mut Self::State<A>, other: Self::State<A>) {
+        Q::merge::<A>(&mut state.0, other.0);
+        Q::merge::<A>(&mut state.1, other.1);
+    }
+
     fn finish<A: SumAlgorithm>(state: Self::State<A>) -> Self {
         let re = Q::finish::<A>(state.0);
         let im = Q::finish::<A>(state.1);
 
         Self::from_cartesian(re, im)
+    }
+}
+
+impl<T: Float + ProductAccumulable<Total = T>> ProductAccumulable for Complex<T> {
+    #[inline]
+    fn accumulate_product<A: SumAlgorithm>(state: &mut Self::State<A>, a: Self, b: Self) {
+        if a.re.is_finite() && a.im.is_finite() && b.re.is_finite() && b.im.is_finite() {
+            T::accumulate_product::<A>(&mut state.0, a.re, b.re);
+
+            if a.im != T::ZERO || b.im != T::ZERO {
+                T::accumulate_product::<A>(&mut state.0, -a.im, b.im);
+                T::accumulate_product::<A>(&mut state.1, a.re, b.im);
+                T::accumulate_product::<A>(&mut state.1, a.im, b.re);
+            }
+        } else {
+            let product = a * b;
+            product.accumulate::<A>(state);
+        }
     }
 }
 
@@ -62,6 +85,12 @@ impl<T: Float> ProductElement for Complex<T> {
         im.add_chain(&[-a.im, b.im, c.im]);
         im.add_chain(&[a.re, b.im, c.re]);
         im.add_chain(&[a.im, b.re, c.re]);
+    }
+
+    #[inline]
+    fn merge(state: &mut Self::State, other: Self::State) {
+        state.0.merge(other.0);
+        state.1.merge(other.1);
     }
 
     #[inline]

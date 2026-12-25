@@ -27,9 +27,7 @@ pub fn secant<F: Float>(a: F, b: F, width: F) -> Scaled<F> {
 }
 
 fn secant_scaled<F: Float>(a: F, b: F, width: Scaled<F>) -> Scaled<F> {
-    Scaled::new(b)
-        .plus(Scaled::new(a).negative())
-        .quotient(width)
+    (Scaled::from(b) - Scaled::from(a)) / width
 }
 
 /// Combine two neighboring secants on an uneven grid. The left slope
@@ -40,7 +38,7 @@ pub fn three_point<F: Float>(
     h_left: F,
     h_right: F,
 ) -> Scaled<F> {
-    three_point_scaled(left, right, Scaled::new(h_left), Scaled::new(h_right))
+    three_point_scaled(left, right, Scaled::from(h_left), Scaled::from(h_right))
 }
 
 fn three_point_scaled<F: Float>(
@@ -49,9 +47,7 @@ fn three_point_scaled<F: Float>(
     h_left: Scaled<F>,
     h_right: Scaled<F>,
 ) -> Scaled<F> {
-    left.product(h_right)
-        .plus(right.product(h_left))
-        .quotient(h_left.plus(h_right))
+    (left * h_right + right * h_left) / (h_left + h_right)
 }
 
 fn checked(x: Scaled<f64>) -> Result<f64, Error> {
@@ -149,25 +145,25 @@ pub fn directional<const N: usize, const M: usize>(
             return Err(Error::Range);
         }
         if direction[i] != 0. {
-            let offset = Scaled::new(direction[i]).product(Scaled::new(step)).rounded();
+            let offset = (Scaled::from(direction[i]) * Scaled::from(step)).rounded();
             plus[i] = perturb(x[i], offset).map_err(|_| Error::Step)?;
             minus[i] = perturb(x[i], -offset).map_err(|_| Error::Step)?;
-            let d = Scaled::new(direction[i]);
-            let dp = Scaled::new(plus[i]).plus(Scaled::new(x[i]).negative());
-            let dm = Scaled::new(x[i]).plus(Scaled::new(minus[i]).negative());
+            let d = Scaled::from(direction[i]);
+            let dp = Scaled::from(plus[i]) - Scaled::from(x[i]);
+            let dm = Scaled::from(x[i]) - Scaled::from(minus[i]);
             nonzero += 1;
             if nonzero == 1 {
                 single = (d, dm, dp);
             }
-            norm_sq = norm_sq.plus(d.product(d));
-            dot_plus = dot_plus.plus(dp.product(d));
-            dot_minus = dot_minus.plus(dm.product(d));
+            norm_sq += d * d;
+            dot_plus += dp * d;
+            dot_minus += dm * d;
         }
     }
     let (t_minus, t_plus) = if nonzero == 1 {
-        (single.1.quotient(single.0), single.2.quotient(single.0))
+        (single.1 / single.0, single.2 / single.0)
     } else {
-        (dot_minus.quotient(norm_sq), dot_plus.quotient(norm_sq))
+        (dot_minus / norm_sq, dot_plus / norm_sq)
     };
     let mid = f(x);
     let lo = f(minus);

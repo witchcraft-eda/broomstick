@@ -2,8 +2,12 @@
 //!
 //! Each [`Scaled`] value retains the precision of its backing float.
 
+use core::cmp::Ordering;
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+
 use super::compensated::DoubleDouble;
-use super::field::{Arithmetic, Float, Magnitude};
+use super::field::{Arithmetic, Field, Float, Magnitude};
+use super::identity::{One, Zero};
 
 /// Split a value into a binary fraction and exponent.
 #[must_use]
@@ -174,10 +178,10 @@ impl Scaled<DoubleDouble> {
     }
 }
 
-#[doc(hidden)]
-impl core::ops::Neg for Scaled<DoubleDouble> {
+impl<F: Neg<Output = F>> Neg for Scaled<F> {
     type Output = Self;
 
+    #[inline]
     fn neg(self) -> Self {
         Self {
             fraction: -self.fraction,
@@ -185,6 +189,164 @@ impl core::ops::Neg for Scaled<DoubleDouble> {
         }
     }
 }
+
+impl<F: Float> From<F> for Scaled<F> {
+    #[inline]
+    fn from(value: F) -> Self {
+        Self::new(value)
+    }
+}
+
+impl<F: Float> Default for Scaled<F> {
+    #[inline]
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+impl<F: Float> Add for Scaled<F> {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        self.plus(rhs)
+    }
+}
+
+impl<F: Float> Sub for Scaled<F> {
+    type Output = Self;
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        self.plus(rhs.negative())
+    }
+}
+
+impl<F: Float> Mul for Scaled<F> {
+    type Output = Self;
+
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        self.product(rhs)
+    }
+}
+
+impl<F: Float> Div for Scaled<F> {
+    type Output = Self;
+
+    #[inline]
+    fn div(self, rhs: Self) -> Self {
+        self.quotient(rhs)
+    }
+}
+
+impl<F: Float> AddAssign for Scaled<F> {
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
+
+impl<F: Float> SubAssign for Scaled<F> {
+    #[inline]
+    fn sub_assign(&mut self, rhs: Self) {
+        *self = *self - rhs;
+    }
+}
+
+impl<F: Float> MulAssign for Scaled<F> {
+    #[inline]
+    fn mul_assign(&mut self, rhs: Self) {
+        *self = *self * rhs;
+    }
+}
+
+impl<F: Float> DivAssign for Scaled<F> {
+    #[inline]
+    fn div_assign(&mut self, rhs: Self) {
+        *self = *self / rhs;
+    }
+}
+
+impl<F: Float> PartialEq for Scaled<F> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.partial_cmp(other) == Some(Ordering::Equal)
+    }
+}
+
+impl<F: Float> PartialOrd for Scaled<F> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        let a = self.fraction;
+        let b = other.fraction;
+
+        if a.is_nan() || b.is_nan() {
+            return None;
+        }
+
+        // Order: -Inf (-2) < negative finite (-1) < ±0 (0) < positive finite (1) < +Inf (2).
+        let class = |x: F| -> i8 {
+            if x == F::ZERO {
+                0
+            } else if x.is_infinite() {
+                if x > F::ZERO { 2 } else { -2 }
+            } else if x > F::ZERO {
+                1
+            } else {
+                -1
+            }
+        };
+
+        let ca = class(a);
+        let cb = class(b);
+
+        if ca != cb {
+            return Some(ca.cmp(&cb));
+        }
+
+        match ca {
+            -2 | 0 | 2 => Some(Ordering::Equal),
+            1 => Some(
+                self.exponent
+                    .cmp(&other.exponent)
+                    .then_with(|| a.partial_cmp(&b).unwrap_or(Ordering::Equal)),
+            ),
+            -1 => Some(
+                other
+                    .exponent
+                    .cmp(&self.exponent)
+                    .then_with(|| a.partial_cmp(&b).unwrap_or(Ordering::Equal)),
+            ),
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl<F: Float> Zero for Scaled<F> {
+    const ZERO: Self = Self {
+        fraction: F::ZERO,
+        exponent: 0,
+    };
+
+    #[inline]
+    fn is_zero(&self) -> bool {
+        self.fraction == F::ZERO
+    }
+}
+
+impl<F: Float> One for Scaled<F> {
+    const ONE: Self = Self {
+        fraction: F::ONE,
+        exponent: 0,
+    };
+
+    #[inline]
+    fn is_one(&self) -> bool {
+        self.fraction == F::ONE && self.exponent == 0
+    }
+}
+
+impl<F: Float> Field for Scaled<F> {}
 
 impl<F: Float> Scaled<F> {
     /// Decompose a float, preserving signed zero and non-finite values.
@@ -491,6 +653,72 @@ mod tests {
             assert!(exp_product(T::NEG_INFINITY, T::INFINITY, T::exp).is_nan());
             assert!(exp_product(T::INFINITY, T::ZERO, T::exp).is_nan());
             assert_eq!(exp_product(huge_x, T::ZERO, T::exp), T::ZERO);
+        }
+
+        check::<f32>();
+        check::<f64>();
+    }
+
+    #[test]
+    fn operators_and_ordering_work_across_extended_exponents() {
+        use crate::{One, Real, Zero};
+
+        fn check<F: Float>() {
+            let zero = Scaled::<F>::ZERO;
+            let neg_zero = Scaled::from(-F::ZERO);
+            let one = Scaled::<F>::ONE;
+            let two = Scaled::from(F::from_f64(2.0));
+            let three = Scaled::from(F::from_f64(3.0));
+            let max = Scaled::from(F::MAX);
+            let huge = max * max;
+            let tiny = Scaled::from(F::MIN_POSITIVE) * Scaled::from(F::MIN_POSITIVE);
+            let inf = Scaled::from(F::INFINITY);
+            let neg_inf = Scaled::from(F::NEG_INFINITY);
+            let nan = Scaled::from(F::NAN);
+
+            assert!(Zero::is_zero(&zero));
+            assert!(Zero::is_zero(&neg_zero));
+            assert!(Zero::is_zero(&Scaled::<F>::default()));
+            assert!(One::is_one(&one));
+            assert_eq!(zero, neg_zero);
+            assert_eq!(huge - huge, zero);
+            assert_eq!((three + one) / two, two);
+            assert_eq!((two - three) * three, -three);
+            assert_eq!(huge / max, max);
+            assert_eq!(inf, inf.shifted(10));
+
+            let mut acc = one;
+            acc += two;
+            assert_eq!(acc, three);
+            acc -= one;
+            assert_eq!(acc, two);
+            acc *= three;
+            assert_eq!(acc, Scaled::from(F::from_f64(6.0)));
+            acc /= two;
+            assert_eq!(acc, three);
+
+            // Ordering covers -Inf < -huge < -max < -tiny < 0 < tiny < max < huge < +Inf.
+            let ordered = [neg_inf, -huge, -max, -one, -tiny, zero, tiny, one, max, huge, inf];
+            for (i, &left) in ordered.iter().enumerate() {
+                assert!(left.partial_cmp(&nan).is_none());
+                assert!(nan.partial_cmp(&left).is_none());
+                assert_ne!(left, nan);
+
+                for (j, &right) in ordered.iter().enumerate() {
+                    assert_eq!(left.partial_cmp(&right), Some(i.cmp(&j)));
+                    assert_eq!(left == right, i == j);
+                    assert_eq!(left < right, i < j);
+                }
+            }
+            assert_ne!(nan, nan);
+
+            // Scaled<F> satisfies Real (and Field/Scalar).
+            fn harmonic_mean<R: Real>(a: R, b: R) -> R {
+                let two = R::ONE + R::ONE;
+                (two * a * b) / (a + b)
+            }
+            assert_eq!(harmonic_mean(max, max), max);
+            assert_eq!(harmonic_mean(huge, huge), huge);
         }
 
         check::<f32>();

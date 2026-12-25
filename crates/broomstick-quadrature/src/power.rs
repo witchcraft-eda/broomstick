@@ -13,22 +13,19 @@ fn segment(x0: f64, x1: f64, y0: f64, y1: f64, squared: bool) -> Result<Scaled<f
     }
 
     let ordinate = |y| {
-        let v = Scaled::new(y);
+        let v = Scaled::from(y);
 
-        if squared { v.product(v) } else { v }
+        if squared { v * v } else { v }
     };
 
     // A flat spectrum has an exact rectangular area. The logarithmic
     // formula can round its effective width just past an overflow boundary.
     if y0 == y1 {
-        return Ok(ordinate(y0).product(Scaled::new(x1 - x0)));
+        return Ok(ordinate(y0) * Scaled::from(x1 - x0));
     }
 
     if x0 == 0. || y0 == 0. || y1 == 0. {
-        return Ok(ordinate(y0)
-            .plus(ordinate(y1))
-            .shifted(-1)
-            .product(Scaled::new(x1 - x0)));
+        return Ok((ordinate(y0) + ordinate(y1)).shifted(-1) * Scaled::from(x1 - x0));
     }
 
     // Integral = log(x1/x0) times the logarithmic mean of x*y at
@@ -42,10 +39,7 @@ fn segment(x0: f64, x1: f64, y0: f64, y1: f64, squared: bool) -> Result<Scaled<f
         -(-change.abs()).exp_m1() / change.abs()
     };
 
-    Ok(ordinate(y)
-        .product(Scaled::new(x))
-        .product(Scaled::new(width))
-        .product(Scaled::new(ratio)))
+    Ok(ordinate(y) * Scaled::from(x) * Scaled::from(width) * Scaled::from(ratio))
 }
 
 /// Integral of a power law between two samples. At a zero endpoint use a

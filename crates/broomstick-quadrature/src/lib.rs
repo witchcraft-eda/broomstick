@@ -108,7 +108,7 @@ fn accumulate(
         }
 
         if i > 0 {
-            let width = Scaled::new(coordinate).plus(Scaled::new(-x[i - 1]));
+            let width = Scaled::from(coordinate) - Scaled::from(x[i - 1]);
             add_trapezoid(&mut sum, width, previous, v);
         }
 
@@ -137,8 +137,8 @@ pub fn integrate_curve(curve: &Curve<impl Samples<1>>) -> Result<f64, Error> {
 
         if let Some([m, k]) = segment.slopes {
             // Integral of the two Hermite tangent bases is ±h²/12.
-            let delta = Scaled::new(m).plus(Scaled::new(-k));
-            sum.add_product(width.product(width), delta.quotient(Scaled::new(12.)));
+            let delta = Scaled::from(m) - Scaled::from(k);
+            sum.add_product(width * width, delta / Scaled::from(12.));
         }
     }
 

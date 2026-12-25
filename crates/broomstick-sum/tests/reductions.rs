@@ -1,7 +1,7 @@
 use broomstick_core::{Float, Scaled};
 use broomstick_sum::{
-    Accumulator, BlockedNeumaier, Kahan, Naive, Neumaier, ProductAccumulator, SumAlgorithm, SumExt,
-    WideNeumaier, scaled_mean, sum_products,
+    Accumulator, BlockedNeumaier, ExactSum, Kahan, LengthMismatch, Naive, Neumaier,
+    ProductAccumulator, SumAlgorithm, SumExt, WideNeumaier, dot2, scaled_mean, sum_products,
 };
 
 #[test]
@@ -50,6 +50,7 @@ fn reducing_an_iterator_matches_streaming() {
     check::<Kahan>();
     check::<Neumaier>();
     check::<WideNeumaier>();
+    check::<ExactSum>();
     check::<BlockedNeumaier>();
 
     assert_eq!(
@@ -253,6 +254,7 @@ fn accumulators_support_extend_from_iterator_and_merge() {
     check_compensated::<Neumaier>();
     check_compensated::<Kahan>();
     check_compensated::<WideNeumaier>();
+    check_compensated::<ExactSum>();
     check_compensated::<BlockedNeumaier>();
 
     let mut naive = Accumulator::<f64, Naive>::from_iter([1.0, 2.0]);
@@ -318,6 +320,8 @@ fn accumulator_add_product_supports_f32_f64_and_all_algorithms() {
     check::<f64, Neumaier>();
     check::<f32, WideNeumaier>();
     check::<f64, WideNeumaier>();
+    check::<f32, ExactSum>();
+    check::<f64, ExactSum>();
     check::<f32, BlockedNeumaier>();
     check::<f64, BlockedNeumaier>();
 
@@ -344,4 +348,98 @@ fn accumulator_add_product_supports_f32_f64_and_all_algorithms() {
     naive.add_product(f64::MAX, 2.0);
 
     assert_eq!(naive.total(), f64::INFINITY);
+}
+
+#[test]
+fn exact_sum_and_dot2_recover_accuracy_under_catastrophic_cancellation() {
+    // Condition number κ ≈ 2e16 where single-word summation loses precision.
+    let mut terms = Vec::with_capacity(2005);
+
+    terms.push(1.0e16_f64);
+
+    for _ in 0..1000 {
+        terms.push(1.0 / 3.0);
+        terms.push(-1.0 / 3.0);
+    }
+
+    terms.push(1.0e-1);
+    terms.push(-1.0e16_f64);
+    terms.push(0.25);
+
+    let exact = ExactSum::sum(terms.iter().copied());
+
+    assert!((exact - 0.35).abs() <= 4.0 * f64::EPSILON);
+
+    // ExactSum::merge preserves both low words across full high-word cancellation.
+    let mut left = Accumulator::<f64, ExactSum>::from_iter([1.0e16, 1.0]);
+    let right = Accumulator::<f64, ExactSum>::from_iter([-1.0e16, 1.0e-15]);
+
+    left.merge(right);
+    assert_eq!(left.total(), 1.0 + 1.0e-15);
+
+    // Ogita-Rump-Oishi Dot2 recovers exact inner products at κ ≈ 2^54 where
+    // ordinary floating-point dot products cancel completely to zero.
+    let delta = 2.0_f64.powi(-27);
+    let a = [1.0 + delta, -1.0];
+    let b = [1.0 - delta, 1.0];
+    let exact_dot = -(delta * delta);
+    let naive_dot: f64 = a.iter().zip(&b).map(|(&u, &v)| u * v).sum();
+    let d2 = dot2(&a, &b).unwrap();
+
+    assert_eq!(naive_dot, 0.0);
+    assert_eq!(d2, exact_dot);
+
+    // Larger ill-conditioned dot product (κ ≈ 10^16 across 202 entries).
+    let mut x = Vec::with_capacity(202);
+    let mut y = Vec::with_capacity(202);
+
+    x.push(1.0e8_f64);
+    y.push(1.0e8_f64);
+
+    for k in 1..=100 {
+        let v = 1.0 + f64::from(k) * 1.0e-7;
+
+        x.push(v);
+        y.push(1.0 / v);
+        x.push(-v);
+        y.push(1.0 / v);
+    }
+
+    x.push(-1.0e8_f64);
+    y.push(1.0e8_f64);
+    x.push(0.5);
+    y.push(3.0);
+
+    let d2_big = dot2(&x, &y).unwrap();
+
+    assert!((d2_big - 1.5).abs() <= 1.0e-13, "d2_big = {d2_big}");
+
+    // f32 Dot2 (~48-bit effective precision) on κ ≈ 2^26.
+    let delta32 = 2.0_f32.powi(-13);
+    let a32 = [1.0 + delta32, -1.0_f32];
+    let b32 = [1.0 - delta32, 1.0_f32];
+    let naive_dot32: f32 = a32.iter().zip(&b32).map(|(&u, &v)| u * v).sum();
+    let d2_32 = dot2(&a32, &b32).unwrap();
+
+    assert_eq!(naive_dot32, 0.0_f32);
+    assert_eq!(d2_32, -(delta32 * delta32));
+
+    // Empty, mismatch, and non-finite edge cases.
+    assert_eq!(dot2::<f64>(&[], &[]).unwrap().to_bits(), 0);
+    assert_eq!(
+        dot2(&[1.0_f64], &[1.0, 2.0]),
+        Err(LengthMismatch {
+            expected: 1,
+            actual: 2
+        })
+    );
+    assert!(
+        dot2(&[f64::INFINITY, 1.0], &[1.0, f64::NEG_INFINITY])
+            .unwrap()
+            .is_nan()
+    );
+    assert_eq!(
+        dot2(&[f64::INFINITY, 1.0], &[1.0, 2.0]).unwrap(),
+        f64::INFINITY
+    );
 }

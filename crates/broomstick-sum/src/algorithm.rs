@@ -1,7 +1,7 @@
 //! Scalar summation policies for streaming reductions.
 
-use broomstick_core::Float;
 use broomstick_core::compensated::fast_sum_error;
+use broomstick_core::{DoubleDouble, Float, Zero};
 
 /// A scalar summation policy shared by typed streaming and iterator reductions.
 /// Each component uses its own state in traversal order.
@@ -191,6 +191,47 @@ impl SumAlgorithm for WideNeumaier {
 
     fn total<S: Float>(state: Self::State<S>) -> S {
         S::from_f64(state.total())
+    }
+}
+
+/// Double-double (`~106`-bit) compensated summation policy.
+///
+/// Accumulates terms in [`DoubleDouble`] working precision using accurate
+/// two-word error-free transformations and rounds once back to the input
+/// precision on output. Recovers full `f64` accuracy on ill-conditioned sums
+/// with condition numbers up to `κ ≈ 10^16` without heap allocation.
+#[derive(Clone, Copy, Debug)]
+pub struct ExactSum;
+
+impl SumAlgorithm for ExactSum {
+    type State<S: Float> = DoubleDouble;
+
+    fn start<S: Float>() -> Self::State<S> {
+        DoubleDouble::ZERO
+    }
+
+    fn add<S: Float>(state: &mut Self::State<S>, value: S) {
+        let v = value.to_f64();
+
+        if !state.rounded().is_finite() || !v.is_finite() {
+            *state = DoubleDouble::from(state.rounded() + v);
+            return;
+        }
+
+        *state += DoubleDouble::from(v);
+    }
+
+    fn merge<S: Float>(state: &mut Self::State<S>, other: Self::State<S>) {
+        if !state.rounded().is_finite() || !other.rounded().is_finite() {
+            *state = DoubleDouble::from(state.rounded() + other.rounded());
+            return;
+        }
+
+        *state += other;
+    }
+
+    fn total<S: Float>(state: Self::State<S>) -> S {
+        S::from_f64(state.rounded())
     }
 }
 

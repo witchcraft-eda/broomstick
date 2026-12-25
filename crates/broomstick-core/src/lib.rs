@@ -28,8 +28,9 @@ pub(crate) mod no_std_math;
 pub mod poly;
 pub mod product;
 pub mod scaled;
+pub mod special;
 
-pub use compensated::DoubleDouble;
+pub use compensated::{DoubleDouble, DoubleSingle};
 pub use field::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, Real, Scalar};
 pub use identity::{One, Zero};
 pub use product::ProductBounds;

@@ -1,59 +1,58 @@
-//! Rounding corrections shared by the floating-point kernels.
-//!
-//! These operations extend precision within the exponent range of `f64`.
-//! The transforms recover the exact residual when it and the result fit.
+//! Double-double (`f64` pair, ~106-bit) compensated arithmetic and elementary functions.
 
 use core::cmp::Ordering;
 use core::fmt::{self, Display, LowerExp, UpperExp, Write as _};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
+use super::{fast_two_sum, two_prod, two_sum};
+use crate::scaled::{decompose, scale_pow2};
 use crate::{Arithmetic, Elementary, Field, Float, One, Scaled, Zero};
 
-/// Return the rounded sum and its error in either operand order.
-#[inline]
-#[must_use]
-pub fn two_sum<F: Float>(a: F, b: F) -> (F, F) {
-    let sum = a + b;
-    let v = sum - a;
+/// Three-word decomposition of `ln(2)` (~159 bits) for range reduction.
+const LN2_HI: f64 = core::f64::consts::LN_2;
+const LN2_MID: f64 = 2.319_046_813_846_299_6e-17;
+const LN2_LO: f64 = 5.707_708_438_416_212e-34;
 
-    (sum, (a - (sum - v)) + (b - v))
-}
+/// Three-word decomposition of `π/2` (~159 bits) for range reduction.
+const PIO2_HI: f64 = core::f64::consts::FRAC_PI_2;
+const PIO2_MID: f64 = 6.123_233_995_736_766e-17;
+const PIO2_LO: f64 = -1.497_384_904_859_169_8e-33;
 
-/// Shorter form of `two_sum` when `|a| >= |b|`.
-#[inline]
-#[must_use]
-pub fn fast_two_sum<F: Float>(a: F, b: F) -> (F, F) {
-    let sum = a + b;
-    (sum, fast_sum_error(a, b, sum))
-}
+/// Exact 106-bit `π/2`.
+pub(crate) const DD_FRAC_PI_2: DoubleDouble = DoubleDouble::new(PIO2_HI, PIO2_MID);
 
-/// Recover the error of an existing sum with `|large| >= |small|`.
-#[inline]
-#[must_use]
-pub fn fast_sum_error<F: Float>(large: F, small: F, sum: F) -> F {
-    (large - sum) + small
-}
+/// Exact 106-bit `π`.
+pub(crate) const DD_PI: DoubleDouble =
+    DoubleDouble::new(core::f64::consts::PI, 1.224_646_799_147_353_2e-16);
 
-/// Return the rounded product and the residual from a fused multiply-add.
-#[inline]
-#[must_use]
-pub fn two_prod<F: Float>(a: F, b: F) -> (F, F) {
-    let product = a * b;
-    let error = if product == F::ZERO {
-        product
-    } else {
-        a.mul_add(b, -product)
-    };
+/// Exact 106-bit `ln(2)`.
+pub(crate) const DD_LN_2: DoubleDouble = DoubleDouble::new(LN2_HI, LN2_MID);
 
-    (product, error)
-}
+/// Exact 106-bit `1/n` for `n = 1..=14` used in Taylor recurrences.
+const INV_INT: [DoubleDouble; 15] = [
+    DoubleDouble::ZERO,
+    DoubleDouble::ONE,
+    DoubleDouble::new(0.5, 0.0),
+    DoubleDouble::new(0.333_333_333_333_333_3, 1.850_371_707_708_594e-17),
+    DoubleDouble::new(0.25, 0.0),
+    DoubleDouble::new(0.2, -1.110_223_024_625_156_6e-17),
+    DoubleDouble::new(0.166_666_666_666_666_66, 9.251_858_538_542_97e-18),
+    DoubleDouble::new(0.142_857_142_857_142_85, 7.930_164_461_608_26e-18),
+    DoubleDouble::new(0.125, 0.0),
+    DoubleDouble::new(0.111_111_111_111_111_1, 6.167_905_692_361_980_4e-18),
+    DoubleDouble::new(0.1, -5.551_115_123_125_783e-18),
+    DoubleDouble::new(0.090_909_090_909_090_91, -2.523_234_146_875_356e-18),
+    DoubleDouble::new(0.083_333_333_333_333_33, 4.625_929_269_271_485e-18),
+    DoubleDouble::new(0.076_923_076_923_076_93, -4.270_088_556_250_602e-18),
+    DoubleDouble::new(0.071_428_571_428_571_42, 3.965_082_230_804_13e-18),
+];
 
-/// A leading value and its signed rounding correction. Each operation
-/// folds the correction back into the leading value and retains the rest.
+/// A leading `f64` value and its signed rounding correction (~106-bit precision).
 ///
-/// The leading word follows binary64 for overflow, division by zero and
-/// nonfinite operands. A nonfinite result has a zero correction. In
-/// particular, nonzero divided by signed zero produces a signed infinity,
+/// Each operation folds the correction back into the leading word and retains
+/// the residual. The leading word follows binary64 for overflow, division by
+/// zero, and non-finite operands; a non-finite result has a zero correction.
+/// In particular, nonzero divided by signed zero produces a signed infinity,
 /// while indeterminate operations such as zero divided by zero produce NaN.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -137,10 +136,7 @@ impl DoubleDouble {
 
     /// Scale both words by the indicated power of two.
     pub const fn shifted(self, by: i32) -> Self {
-        Self::new(
-            crate::scaled::scale_pow2(self.hi, by),
-            crate::scaled::scale_pow2(self.lo, by),
-        )
+        Self::new(scale_pow2(self.hi, by), scale_pow2(self.lo, by))
     }
 
     /// Return the absolute value, preserving both words.
@@ -164,6 +160,79 @@ impl DoubleDouble {
         } else {
             self
         }
+    }
+
+    /// Raise this value to an integer power via binary exponentiation.
+    ///
+    /// A zero exponent returns one. Negative exponents invert the operand or
+    /// positive power while avoiding premature underflow.
+    pub fn powi(self, exponent: i32) -> Self {
+        if exponent == 0 {
+            return Self::ONE;
+        }
+
+        if !self.hi.is_finite() {
+            return Self::from(Elementary::powi(self.hi, exponent));
+        }
+
+        if self.is_zero() {
+            return Self::from(Elementary::powi(self.hi, exponent));
+        }
+
+        let abs_exp = exponent.unsigned_abs();
+
+        if exponent < 0 {
+            if self.hi.abs() < 1.0 {
+                return pow_u32(Self::ONE / self, abs_exp);
+            }
+
+            let pos = pow_u32(self, abs_exp);
+
+            if pos.hi.is_finite() {
+                return Self::ONE / pos;
+            }
+
+            // Positive power overflowed (e.g. 2^1025), yet its reciprocal may still
+            // fit in the subnormal range (2^-1025).
+            return pow_u32(Self::ONE / self, abs_exp);
+        }
+
+        pow_u32(self, abs_exp)
+    }
+
+    /// Compute the Euclidean norm `sqrt(self^2 + other^2)` to double-double
+    /// precision without intermediate overflow or underflow.
+    ///
+    /// Follows IEEE 754 `hypot`: if either operand is infinite, returns `+inf`
+    /// even when the other is `NaN`.
+    pub fn hypot(self, other: Self) -> Self {
+        if self.hi.is_infinite() || other.hi.is_infinite() {
+            return Self::from(f64::INFINITY);
+        }
+
+        if self.hi.is_nan() || self.lo.is_nan() || other.hi.is_nan() || other.lo.is_nan() {
+            return Self::from(f64::NAN);
+        }
+
+        let a = self.abs();
+        let b = other.abs();
+
+        if a.is_zero() {
+            return b;
+        }
+
+        if b.is_zero() {
+            return a;
+        }
+
+        let (_, ea) = decompose(if a.hi != 0.0 { a.hi } else { a.lo });
+        let (_, eb) = decompose(if b.hi != 0.0 { b.hi } else { b.lo });
+        let scale = ea.max(eb);
+
+        let sa = a.shifted(-scale);
+        let sb = b.shifted(-scale);
+
+        (sa * sa + sb * sb).sqrt().shifted(scale)
     }
 
     /// Compute the square root to double-double precision.
@@ -218,10 +287,328 @@ impl DoubleDouble {
         }
     }
 
+    /// Compute `exp(self)` to double-double (~105-bit) precision.
+    pub fn exp(self) -> Self {
+        if self.hi.is_nan() || self.lo.is_nan() {
+            return Self::from(f64::NAN);
+        }
+
+        if self.hi.is_infinite() {
+            return if self.hi.is_sign_positive() {
+                Self::from(f64::INFINITY)
+            } else {
+                Self::ZERO
+            };
+        }
+
+        if self.is_zero() {
+            return Self::ONE;
+        }
+
+        if self.hi > 710.0 {
+            return Self::from(f64::INFINITY);
+        }
+
+        if self.hi < -746.0 {
+            return Self::ZERO;
+        }
+
+        let k = Float::round(self.hi * core::f64::consts::LOG2_E);
+        let k_i32 = k as i32;
+        let r = (self - Self::from(k) * DD_LN_2) - Self::from(k * LN2_LO);
+
+        let em1 = exp_m1_reduced(r);
+        let mantissa = Self::ONE + em1;
+
+        if k_i32 == 0 {
+            mantissa
+        } else {
+            mantissa.shifted(k_i32)
+        }
+    }
+
+    /// Compute `exp(self) - 1` to double-double precision without cancellation
+    /// near zero.
+    pub fn exp_m1(self) -> Self {
+        if !self.hi.is_finite() || self.is_zero() {
+            return if self.is_zero() {
+                self
+            } else if self.hi == f64::NEG_INFINITY {
+                Self::from(-1.0)
+            } else {
+                Self::from(self.hi)
+            };
+        }
+
+        if self.hi.abs() <= 0.35 {
+            return exp_m1_reduced(self);
+        }
+
+        self.exp() - Self::ONE
+    }
+
+    /// Compute the natural logarithm `ln(self)` to double-double (~105-bit) precision.
+    pub fn ln(self) -> Self {
+        if self.hi.is_nan() || self.lo.is_nan() {
+            return Self::from(f64::NAN);
+        }
+
+        if self.hi < 0.0 || (self.hi == 0.0 && self.lo < 0.0) {
+            return Self::from(f64::NAN);
+        }
+
+        if self.is_zero() {
+            return Self::from(f64::NEG_INFINITY);
+        }
+
+        if self.hi.is_infinite() {
+            return Self::from(f64::INFINITY);
+        }
+
+        if self.hi == 0.0 {
+            return Self::from(self.lo).ln();
+        }
+
+        let (_, mut e) = decompose(self.hi);
+        let mut m = self.shifted(-e);
+
+        if m.hi > core::f64::consts::SQRT_2 {
+            m = m.halved();
+            e += 1;
+        }
+
+        let d = m - Self::ONE;
+        let ln_m = if d.abs().hi < 0.0625 {
+            // Direct atanh series avoids any cancellation in `m - exp(y0)` near 1.
+            let u = d / (Self::from(2.0) + d);
+            let u2 = u * u;
+            let mut sum = Self::ZERO;
+            let mut k = 16_i32;
+
+            while k >= 0 {
+                let recip = Self::ONE / Self::from(f64::from(2 * k + 1));
+                sum = sum * u2 + recip;
+                k -= 1;
+            }
+
+            (u * sum).shifted(1)
+        } else {
+            let y0 = Self::from(Elementary::ln(m.hi));
+            let ey = y0.exp();
+            let t = (m - ey) / (m + ey);
+
+            y0 + t.shifted(1)
+        };
+
+        if e == 0 {
+            ln_m
+        } else {
+            let ef = f64::from(e);
+
+            (ln_m + Self::from(ef) * DD_LN_2) + Self::from(ef * LN2_LO)
+        }
+    }
+
+    /// Compute `ln(1 + self)` to double-double precision without cancellation
+    /// near zero.
+    pub fn ln_1p(self) -> Self {
+        if self.hi.is_nan() || self.lo.is_nan() {
+            return Self::from(f64::NAN);
+        }
+
+        if self.is_zero() {
+            return self;
+        }
+
+        if self.hi.abs() < 0.0625 {
+            let u = self / (Self::from(2.0) + self);
+            let u2 = u * u;
+            let mut sum = Self::ZERO;
+            let mut k = 16_i32;
+
+            while k >= 0 {
+                let recip = Self::ONE / Self::from(f64::from(2 * k + 1));
+                sum = sum * u2 + recip;
+                k -= 1;
+            }
+
+            return (u * sum).shifted(1);
+        }
+
+        (Self::ONE + self).ln()
+    }
+
+    /// Compute `(sin(self), cos(self))` simultaneously to double-double (~105-bit) precision.
+    pub fn sin_cos(self) -> (Self, Self) {
+        if !self.hi.is_finite() || self.lo.is_nan() {
+            let nan = Self::from(f64::NAN);
+            return (nan, nan);
+        }
+
+        if self.is_zero() {
+            return (self, Self::ONE);
+        }
+
+        let (q, r) = reduce_pio2_dd(self);
+
+        // Halve 5 times so |u| <= pi/128 ~ 0.02454.
+        let u = r.shifted(-5);
+        let u2 = u * u;
+        let neg_u2 = -u2;
+
+        // sin(u) = u * (1 - u^2/3! + u^4/5! - ... + u^12/13!)
+        let mut s = Self::ONE;
+        let mut k = 13_usize;
+
+        while k >= 3 {
+            s = Self::ONE + (s * neg_u2) * INV_INT[k] * INV_INT[k - 1];
+            k -= 2;
+        }
+
+        s *= u;
+
+        // 1 - cos(u) = u^2/2! - u^4/4! + ... - u^14/14!
+        let mut cm = Self::ONE;
+        let mut m = 14_usize;
+
+        while m >= 4 {
+            cm = Self::ONE + (cm * neg_u2) * INV_INT[m] * INV_INT[m - 1];
+            m -= 2;
+        }
+
+        cm = (cm * u2).halved();
+
+        // Five angle doublings using 1 - cos(2θ) = 2 sin²(θ) to avoid cancellation.
+        for _ in 0..5 {
+            let c = Self::ONE - cm;
+            let s_next = (s * c).shifted(1);
+            let cm_next = (s * s).shifted(1);
+
+            s = s_next;
+            cm = cm_next;
+        }
+
+        let c = Self::ONE - cm;
+
+        match q & 3 {
+            0 => (s, c),
+            1 => (c, -s),
+            2 => (-s, -c),
+            _ => (-c, s),
+        }
+    }
+
+    /// Compute `sin(self)` to double-double precision.
+    #[inline]
+    pub fn sin(self) -> Self {
+        self.sin_cos().0
+    }
+
+    /// Compute `cos(self)` to double-double precision.
+    #[inline]
+    pub fn cos(self) -> Self {
+        self.sin_cos().1
+    }
+
+    /// Compute the principal inverse tangent `atan(self)` to double-double (~105-bit) precision.
+    pub fn atan(self) -> Self {
+        if self.hi.is_nan() || self.lo.is_nan() {
+            return Self::from(f64::NAN);
+        }
+
+        if self.is_zero() {
+            return self;
+        }
+
+        let negative = !self.is_nonnegative();
+        let mut x = self.abs();
+
+        if x.hi.is_infinite() {
+            return if negative {
+                -DD_FRAC_PI_2
+            } else {
+                DD_FRAC_PI_2
+            };
+        }
+
+        let invert = x.hi > 1.0;
+
+        if invert {
+            x = Self::ONE / x;
+        }
+
+        let mut y = if x.hi < 1.0e-10 {
+            let x2 = x * x;
+
+            x * (Self::ONE - x2 * (INV_INT[3] - x2 * INV_INT[5]))
+        } else {
+            let y0 = Self::from(Elementary::atan(x.hi));
+            let (s, c) = y0.sin_cos();
+
+            // One Newton step on tan(y) = x: y1 = y0 + cos(y0) * (x * cos(y0) - sin(y0)).
+            y0 + c * (c * x - s)
+        };
+
+        if invert {
+            y = DD_FRAC_PI_2 - y;
+        }
+
+        if negative { -y } else { y }
+    }
+
+    /// Compute the four-quadrant inverse tangent `atan2(self, x)` to double-double precision.
+    pub fn atan2(self, x: Self) -> Self {
+        if self.hi.is_nan() || self.lo.is_nan() || x.hi.is_nan() || x.lo.is_nan() {
+            return Self::from(f64::NAN);
+        }
+
+        if self.hi.is_infinite() {
+            let angle = if x.hi.is_infinite() {
+                if x.hi.is_sign_positive() {
+                    DD_FRAC_PI_2.halved()
+                } else {
+                    DD_FRAC_PI_2.halved() * Self::from(3.0)
+                }
+            } else {
+                DD_FRAC_PI_2
+            };
+
+            return if self.hi.is_sign_negative() {
+                -angle
+            } else {
+                angle
+            };
+        }
+
+        if x > Self::ZERO {
+            (self / x).atan()
+        } else if x < Self::ZERO {
+            let base = (self / x).atan();
+
+            if !self.is_nonnegative() {
+                base - DD_PI
+            } else {
+                base + DD_PI
+            }
+        } else if self > Self::ZERO {
+            DD_FRAC_PI_2
+        } else if self < Self::ZERO {
+            -DD_FRAC_PI_2
+        } else if x.hi.is_sign_negative() {
+            if self.hi.is_sign_negative() {
+                -DD_PI
+            } else {
+                DD_PI
+            }
+        } else {
+            self
+        }
+    }
+
     #[inline]
     fn product_parts(self, rhs: Self) -> (f64, f64) {
         let (product, error) = two_prod(self.hi, rhs.hi);
-        let cross = self.hi * rhs.lo + self.lo * rhs.hi;
+        let cross = Arithmetic::mul_add(self.hi, rhs.lo, self.lo * rhs.hi);
 
         (product, error + cross)
     }
@@ -232,26 +619,162 @@ impl DoubleDouble {
         let (p, ep) = a.product_parts(b);
         let (q, eq) = c.product_parts(d);
 
-        Self::sum_parts(p, q, ep + eq)
+        Self::sum_parts(p, q, ep, eq)
     }
 
+    /// Accurate two-word addition (`ieee_add`) preserving both low words even
+    /// when `a + b` cancels completely.
     #[inline]
-    fn sum_parts(a: f64, b: f64, correction: f64) -> Self {
-        let (sum, error) = two_sum(a, b);
+    fn sum_parts(a: f64, b: f64, a_lo: f64, b_lo: f64) -> Self {
+        let (s1, s2) = two_sum(a, b);
 
-        if !sum.is_finite() {
-            return Self::from(sum);
+        if !s1.is_finite() {
+            return Self::from(s1);
         }
 
-        if sum == 0.0 && error == 0.0 && correction == 0.0 {
-            return Self { hi: sum, lo: 0.0 };
+        if s1 == 0.0 && s2 == 0.0 && a_lo == 0.0 && b_lo == 0.0 {
+            return Self { hi: s1, lo: 0.0 };
         }
 
-        // Cancellation can leave the correction larger than the sum.
-        let (hi, lo) = two_sum(sum, error + correction);
+        let (t1, t2) = two_sum(a_lo, b_lo);
+        let (v_hi, v_lo) = two_sum(s1, s2 + t1);
+        let (hi, lo) = two_sum(v_hi, t2 + v_lo);
 
         Self::new(hi, lo)
     }
+}
+
+/// Evaluate `exp(r) - 1` for `|r| <= 0.35` via 5 halvings and degree-13 Taylor series.
+fn exp_m1_reduced(r: DoubleDouble) -> DoubleDouble {
+    let u = r.shifted(-5);
+    let mut sum = DoubleDouble::ONE;
+    let mut k = 13_usize;
+
+    while k >= 2 {
+        sum = DoubleDouble::ONE + (sum * u) * INV_INT[k];
+        k -= 1;
+    }
+
+    let mut e = u * sum;
+
+    // Five squaring steps using expm1(2x) = 2*expm1(x) + expm1(x)^2.
+    for _ in 0..5 {
+        e = e.shifted(1) + e * e;
+    }
+
+    e
+}
+
+fn pow_u32(mut base: DoubleDouble, mut exp: u32) -> DoubleDouble {
+    let mut acc = DoubleDouble::ONE;
+
+    while exp != 0 {
+        if exp & 1 != 0 {
+            acc *= base;
+        }
+
+        exp >>= 1;
+
+        if exp != 0 {
+            base *= base;
+        }
+    }
+
+    acc
+}
+
+/// Exact Payne–Hanek reduction of a single finite `f64` (`|x| >= 2^25`) into
+/// `(quadrant, r)` with `quadrant in 0..4` and `r in [-π/4, π/4]` to ~106 bits.
+fn payne_hanek_f64_dd(x: f64) -> (i32, DoubleDouble) {
+    // Word 0 is the integer part (0); word k (k >= 1) is floor(2^(64k) / (2π)) mod 2^64.
+    const INV_TAU: [u64; 20] = [
+        0x0000_0000_0000_0000,
+        0x28be_60db_9391_054a,
+        0x7f09_d5f4_7d4d_3770,
+        0x36d8_a566_4f10_e410,
+        0x7f94_58ea_f7ae_f158,
+        0x6dc9_1b8e_9093_74b8,
+        0x0192_4bba_8274_6487,
+        0x3f87_7ac7_2c4a_69cf,
+        0xba20_8d7d_4bae_d121,
+        0x3a67_1c09_ad17_df90,
+        0x4e64_758e_60d4_ce7d,
+        0x2721_17e2_ef7e_4a0e,
+        0xc7fe_25ff_f781_6603,
+        0xfbcb_c462_d682_9b47,
+        0xdb4d_9fb3_c9f2_c26d,
+        0xd3d1_8fd9_a797_fa8b,
+        0x5d49_eeb1_faf9_7c5e,
+        0xcf41_ce7d_e294_a4ba,
+        0x9afe_d7ec_47e3_5742,
+        0x1580_cc11_bf1e_daea,
+    ];
+
+    let bits = x.abs().to_bits();
+    let significand = u128::from((bits & ((1_u64 << 52) - 1)) | (1_u64 << 52));
+    let exponent = ((bits >> 52) as usize) - 1023;
+    let start = 64 + exponent - 52;
+    let words = &INV_TAU[start / 64..];
+    let shift = start % 64;
+
+    let word = |i: usize| {
+        let pair = (u128::from(words[i]) << 64) | u128::from(words[i + 1]);
+        (pair << shift) >> 64
+    };
+
+    let high = (word(0) << 64) | word(1);
+    let carry = (word(2) * significand) >> 64;
+    let turns = high.wrapping_mul(significand).wrapping_add(carry);
+    let turns = if x.is_sign_negative() {
+        turns.wrapping_neg()
+    } else {
+        turns
+    };
+
+    let quadrant = (turns.wrapping_add(1_u128 << 125) >> 126) as i32;
+    let remainder = (turns << 2) as i128;
+
+    // Split signed 128-bit remainder cleanly into two f64 words (~106 bits).
+    let rem_hi = remainder as f64;
+    let rem_lo = (remainder - (rem_hi as i128)) as f64;
+    let rem_dd = DoubleDouble::new(rem_hi, rem_lo);
+    let angle = (rem_dd * DD_FRAC_PI_2).shifted(-128);
+
+    (quadrant & 3, angle)
+}
+
+fn reduce_pio2_dd(x: DoubleDouble) -> (i32, DoubleDouble) {
+    if x.hi.abs() < 33_554_432.0 {
+        let q_f = Float::round(x.hi * core::f64::consts::FRAC_2_PI);
+        let r = (x - DoubleDouble::from(q_f) * DD_FRAC_PI_2) - DoubleDouble::from(q_f * PIO2_LO);
+        let q = (Float::rem_euclid(q_f, 4.0) as i32) & 3;
+
+        return (q, r);
+    }
+
+    let (q_hi, r_hi) = payne_hanek_f64_dd(x.hi);
+    let (q_lo, r_lo) = if x.lo.abs() >= 33_554_432.0 {
+        payne_hanek_f64_dd(x.lo)
+    } else {
+        let q_f = Float::round(x.lo * core::f64::consts::FRAC_2_PI);
+        let r = (DoubleDouble::from(x.lo) - DoubleDouble::from(q_f) * DD_FRAC_PI_2)
+            - DoubleDouble::from(q_f * PIO2_LO);
+
+        ((Float::rem_euclid(q_f, 4.0) as i32) & 3, r)
+    };
+
+    let mut q = (q_hi + q_lo) & 3;
+    let mut r = r_hi + r_lo;
+
+    if r.hi > core::f64::consts::FRAC_PI_4 {
+        r -= DD_FRAC_PI_2;
+        q = (q + 1) & 3;
+    } else if r.hi < -core::f64::consts::FRAC_PI_4 {
+        r += DD_FRAC_PI_2;
+        q = (q + 3) & 3;
+    }
+
+    (q, r)
 }
 
 impl Add for DoubleDouble {
@@ -259,7 +782,7 @@ impl Add for DoubleDouble {
 
     #[inline]
     fn add(self, rhs: Self) -> Self {
-        Self::sum_parts(self.hi, rhs.hi, self.lo + rhs.lo)
+        Self::sum_parts(self.hi, rhs.hi, self.lo, rhs.lo)
     }
 }
 
@@ -309,6 +832,10 @@ impl Div for DoubleDouble {
 
     #[inline]
     fn div(self, rhs: Self) -> Self {
+        if self.hi == 0.0 && self.lo != 0.0 {
+            return Self::from(self.lo) / rhs;
+        }
+
         // Refine the quotient with the remainder of both words.
         let q = self.hi / rhs.hi;
 
@@ -777,7 +1304,8 @@ impl UpperExp for DoubleDouble {
 
 #[cfg(test)]
 mod tests {
-    use super::{DoubleDouble as D, two_prod, two_sum};
+    use super::{DD_FRAC_PI_2, DD_LN_2, DD_PI, DoubleDouble as D};
+    use crate::compensated::{two_prod, two_sum};
     #[cfg(not(feature = "std"))]
     use std::format;
 
@@ -840,6 +1368,14 @@ mod tests {
         assert_eq!((factor - one).rounded(), tiny);
         assert_eq!((factor * factor - one).rounded(), 2.0 * tiny);
         assert_eq!((one / factor - one).rounded(), -tiny);
+
+        // Accurate addition retains both low words across full high-word cancellation.
+        let a = D::new(1.0e16, 1.0);
+        let b = D::new(-1.0e16, 1.0e-16);
+        let sum = a + b;
+
+        assert_eq!(sum.rounded(), 1.0);
+        assert_eq!(sum.lo(), 1.0e-16);
     }
 
     #[test]
@@ -945,6 +1481,91 @@ mod tests {
     }
 
     #[test]
+    fn elementary_methods_achieve_double_double_accuracy() {
+        use crate::One;
+
+        // exp & ln round-trip and exact identities (~105 bits = ~3e-32).
+        let e = D::ONE.exp();
+        let e_ref = D::new(core::f64::consts::E, 1.445_646_891_729_250_2e-16);
+
+        assert!((e - e_ref).abs() <= D::from(2e-31));
+        assert!((e.ln() - D::ONE).abs() <= D::from(2e-31));
+        assert!((D::from(2.0).ln() - DD_LN_2).abs() <= D::from(2e-31));
+
+        for x in [-50.0, -3.7, -0.01, -1e-20, 1e-20, 0.25, 1.5, 10.0, 200.0] {
+            let dx = D::from(x);
+            let round = dx.exp().ln();
+            let tol = D::from(1e-30) * D::from(x.abs().max(1.0));
+
+            assert!((round - dx).abs() <= tol, "exp/ln mismatch at x={x}");
+        }
+
+        // ln_1p & exp_m1 near zero preserve full 105-bit relative accuracy.
+        let tiny = D::from(1.0e-18);
+
+        assert!((tiny.exp_m1().ln_1p() - tiny).abs() <= D::from(1e-48));
+        assert!(((D::ONE + tiny).ln() - tiny.ln_1p()).abs() <= D::from(1e-31));
+
+        // sin_cos Pythagorean identity and known values.
+        for angle in [
+            D::from(0.0),
+            D::from(0.5),
+            D::from(-2.3),
+            DD_FRAC_PI_2,
+            DD_PI,
+            D::from(100.0),
+            D::from(1.0e9),
+        ] {
+            let (s, c) = angle.sin_cos();
+
+            assert!(
+                (s * s + c * c - D::ONE).abs() <= D::from(5e-31),
+                "sin^2+cos^2 failed at {angle}"
+            );
+        }
+
+        let (s_pi2, c_pi2) = DD_FRAC_PI_2.sin_cos();
+
+        assert!((s_pi2 - D::ONE).abs() <= D::from(2e-31));
+        assert!(c_pi2.abs() <= D::from(2e-31));
+
+        // atan identities: 4 * atan(1) == pi, 16*atan(1/5) - 4*atan(1/239) == pi (Machin).
+        let pi_from_1 = D::ONE.atan().shifted(2);
+        let machin =
+            (D::ONE / D::from(5.0)).atan().shifted(4) - (D::ONE / D::from(239.0)).atan().shifted(2);
+
+        assert!((pi_from_1 - DD_PI).abs() <= D::from(5e-31));
+        assert!((machin - DD_PI).abs() <= D::from(5e-31));
+        assert!(
+            (D::from(3.0).atan() + (D::ONE / D::from(3.0)).atan() - DD_FRAC_PI_2).abs()
+                <= D::from(5e-31)
+        );
+
+        // hypot across normal and extreme exponents.
+        let h = D::from(3.0).hypot(D::from(4.0));
+
+        assert!((h - D::from(5.0)).abs() <= D::from(1e-31));
+
+        let big = D::from(1.0e300);
+        let h_big = big.hypot(big);
+        let sqrt2 = D::from(2.0).sqrt();
+
+        assert!((h_big - big * sqrt2).abs() <= big * D::from(5e-31));
+        assert_eq!(
+            D::from(f64::INFINITY).hypot(D::from(f64::NAN)),
+            D::from(f64::INFINITY)
+        );
+
+        // powi across positive, negative, zero, and extreme exponents.
+        let p = (D::ONE + D::from(1.0e-10)).powi(10);
+        let p_inv = (D::ONE + D::from(1.0e-10)).powi(-10);
+
+        assert!((p * p_inv - D::ONE).abs() <= D::from(5e-31));
+        assert_eq!(D::from(f64::NAN).powi(0), D::ONE);
+        assert_eq!(D::from(2.0).powi(-1025), D::from(scale_pow2(1.0, -1025)));
+    }
+
+    #[test]
     fn display_and_exp_formatting_preserve_low_word() {
         use crate::One;
 
@@ -1012,4 +1633,6 @@ mod tests {
             assert!(back.lo().to_bits().abs_diff(value.lo().to_bits()) <= 2);
         }
     }
+
+    use crate::scaled::scale_pow2;
 }

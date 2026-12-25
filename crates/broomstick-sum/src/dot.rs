@@ -1,3 +1,4 @@
+use broomstick_core::compensated::{two_prod, two_sum};
 use broomstick_core::{Arithmetic, Elementary, Float, Magnitude, One, ProductBounds, Scaled, Zero};
 
 use crate::{LengthMismatch, ProductAccumulator, ProductElement};
@@ -234,4 +235,48 @@ pub fn adaptive_dot<T: ProductElement>(a: &[T], b: &[T]) -> Result<T, LengthMism
     Ok(direct_dot::<T, false>(a, b)
         .0
         .unwrap_or_else(|| extended_dot(a, b).rounded()))
+}
+
+/// Compensated real dot product using the Ogita–Rump–Oishi `Dot2` algorithm.
+///
+/// Applies error-free [`two_prod`] and [`two_sum`] transforms with zero heap
+/// allocations, achieving effectively double working precision (`~106` bits
+/// for `f64`, `~48` bits for `f32`) and recovering full scalar accuracy on
+/// ill-conditioned inner products up to condition numbers `κ ≈ 10^16` (in `f64`).
+///
+/// Operates within the backing float's finite exponent range; use
+/// [`adaptive_dot`] or [`ScaledDot`] when individual products may overflow or
+/// underflow.
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] if `a` and `b` have different lengths.
+pub fn dot2<F: Float>(a: &[F], b: &[F]) -> Result<F, LengthMismatch> {
+    LengthMismatch::check(a.len(), b.len())?;
+
+    let mut iter = a.iter().zip(b);
+    let Some((&x0, &y0)) = iter.next() else {
+        return Ok(F::ZERO);
+    };
+
+    let (mut p, mut s) = two_prod(x0, y0);
+
+    if !p.is_finite() {
+        s = F::ZERO;
+    }
+
+    for (&x, &y) in iter {
+        let (h, r) = two_prod(x, y);
+        let (p_next, q) = two_sum(p, h);
+
+        if p_next.is_finite() {
+            s += q + r;
+        } else {
+            s = F::ZERO;
+        }
+
+        p = p_next;
+    }
+
+    Ok(if p.is_finite() { p + s } else { p })
 }

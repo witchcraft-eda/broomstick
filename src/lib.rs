@@ -86,8 +86,8 @@ pub use interval::Interval;
 pub mod prelude {
     #[cfg(feature = "core")]
     pub use crate::core::{
-        Arithmetic, Conjugate, DoubleDouble, Elementary, Field, Float, Magnitude, One, Real,
-        Scalar, Scaled, Zero,
+        Arithmetic, Conjugate, DoubleDouble, DoubleSingle, Elementary, Field, Float, Magnitude,
+        One, Real, Scalar, Scaled, Zero,
     };
 
     #[cfg(feature = "sum")]

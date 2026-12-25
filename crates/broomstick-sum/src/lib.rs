@@ -12,6 +12,7 @@
 //! | --- | --- |
 //! | [`Neumaier`] | General use, especially cancellation between large terms. |
 //! | [`WideNeumaier`] | Accumulate `f32` inputs in `f64`, then round once. |
+//! | [`ExactSum`] | Double-double (~106-bit) compensation for condition numbers up to `κ ≈ 10^16`. |
 //! | [`BlockedNeumaier`] | Four independent lanes when a different addition order is acceptable. |
 //! | [`Kahan`] | Match a Kahan recurrence. It can lose small terms when the next term dominates. |
 //! | [`Naive`] | Match ordinary left-to-right addition. |
@@ -36,8 +37,10 @@ mod stats;
 
 pub use accumulable::{Accumulable, ProductAccumulable};
 pub use accumulator::Accumulator;
-pub use algorithm::{BlockedNeumaier, Kahan, Naive, Neumaier, SumAlgorithm, WideNeumaier};
-pub use dot::{DotWithNorms, ScaledDot, adaptive_dot, scaled_dot_with_norms};
+pub use algorithm::{
+    BlockedNeumaier, ExactSum, Kahan, Naive, Neumaier, SumAlgorithm, WideNeumaier,
+};
+pub use dot::{DotWithNorms, ScaledDot, adaptive_dot, dot2, scaled_dot_with_norms};
 pub use iterator::SumExt;
 pub use normalize::{NormalizeError, normalization_factors, normalize};
 pub use online::{OnlineCovariance, OnlineStats};

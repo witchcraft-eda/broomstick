@@ -213,6 +213,261 @@ pub fn compensated_horner<F: Float>(coeffs: &[F], x: F) -> F {
     if s.is_finite() { s + c } else { s }
 }
 
+/// Evaluate `p(x)` and its first derivative `p'(x)` simultaneously using
+/// compensated Horner evaluation on ascending-power coefficients `[c0, c1, ..., cn]`.
+///
+/// Tracks rounding residuals across both the value and derivative recurrences
+/// via [`two_prod`] and [`two_sum`], recovering full working precision even on
+/// ill-conditioned polynomials such as `(x - 1)^n` near `x = 1`.
+///
+/// Returns `(0.0, 0.0)` on an empty slice and `(c0, 0.0)` on a constant slice.
+#[inline]
+#[must_use]
+pub fn eval_with_deriv<F: Float>(coeffs: &[F], x: F) -> (F, F) {
+    let mut iter = coeffs.iter().rev();
+    let Some(&first) = iter.next() else {
+        return (F::ZERO, F::ZERO);
+    };
+
+    let mut s = first;
+    let mut cs = F::ZERO;
+    let mut d = F::ZERO;
+    let mut cd = F::ZERO;
+
+    for &a in iter {
+        let (dp, dpi) = two_prod(d, x);
+        let (d_next, dsigma) = two_sum(dp, s);
+
+        cd = cd.mul_add(x, (dpi + dsigma) + cs);
+        d = d_next;
+
+        let (p, pi) = two_prod(s, x);
+        let (s_next, sigma) = two_sum(p, a);
+
+        cs = cs.mul_add(x, pi + sigma);
+        s = s_next;
+    }
+
+    let val = if s.is_finite() { s + cs } else { s };
+    let deriv = if d.is_finite() { d + cd } else { d };
+
+    (val, deriv)
+}
+
+/// Evaluate a Chebyshev expansion $\sum_{k=0}^{n} c_k T_k(x)$ on `[-1, 1]`
+/// using the compensated Clenshaw recurrence (`CompClenshaw`).
+///
+/// Coefficients are ordered ascending `[c0, c1, ..., cn]` with no implicit
+/// factor of `1/2` on `c0`. Returns `0.0` on an empty slice and `c0` on a
+/// constant slice.
+#[must_use]
+pub fn chebyshev_eval<F: Float>(coeffs: &[F], x: F) -> F {
+    if coeffs.is_empty() {
+        return F::ZERO;
+    }
+
+    if coeffs.len() == 1 {
+        return coeffs[0];
+    }
+
+    let two_x = x + x;
+    let mut b1 = F::ZERO;
+    let mut e1 = F::ZERO;
+    let mut b2 = F::ZERO;
+    let mut e2 = F::ZERO;
+
+    for &ck in coeffs[1..].iter().rev() {
+        let (p, pi) = two_prod(two_x, b1);
+        let (s1, e_s1) = two_sum(p, -b2);
+        let (b0, e_s2) = two_sum(s1, ck);
+        let e0 = two_x.mul_add(e1, ((pi + e_s1) + e_s2) - e2);
+
+        b2 = b1;
+        e2 = e1;
+        b1 = b0;
+        e1 = e0;
+    }
+
+    let (p, pi) = two_prod(x, b1);
+    let (s1, e_s1) = two_sum(p, -b2);
+    let (s2, e_s2) = two_sum(s1, coeffs[0]);
+    let err = x.mul_add(e1, ((pi + e_s1) + e_s2) - e2);
+
+    if s2.is_finite() { s2 + err } else { s2 }
+}
+
+/// Evaluate a Chebyshev expansion $\sum_{k=0}^{n} c_k T_k(x)$ and its first
+/// derivative $\sum_{k=1}^{n} c_k T_k'(x)$ simultaneously on `[-1, 1]` using
+/// a compensated differentiated Clenshaw recurrence.
+///
+/// Returns `(0.0, 0.0)` on an empty slice and `(c0, 0.0)` on a constant slice.
+#[must_use]
+pub fn chebyshev_eval_with_deriv<F: Float>(coeffs: &[F], x: F) -> (F, F) {
+    if coeffs.is_empty() {
+        return (F::ZERO, F::ZERO);
+    }
+
+    if coeffs.len() == 1 {
+        return (coeffs[0], F::ZERO);
+    }
+
+    let two_x = x + x;
+    let mut b1 = F::ZERO;
+    let mut e1 = F::ZERO;
+    let mut b2 = F::ZERO;
+    let mut e2 = F::ZERO;
+
+    let mut d1 = F::ZERO;
+    let mut ed1 = F::ZERO;
+    let mut d2 = F::ZERO;
+    let mut ed2 = F::ZERO;
+
+    for &ck in coeffs[1..].iter().rev() {
+        // Differentiated recurrence: b'_k = 2*b_{k+1} + 2*x*b'_{k+1} - b'_{k+2}.
+        let (dp, dpi) = two_prod(two_x, d1);
+        let (ds1, eds1) = two_sum(dp, -d2);
+        let two_b1 = b1 + b1;
+        let (d0, eds2) = two_sum(ds1, two_b1);
+        let ed0 = two_x.mul_add(ed1, (((dpi + eds1) + eds2) + (e1 + e1)) - ed2);
+
+        // Value recurrence: b_k = c_k + 2*x*b_{k+1} - b_{k+2}.
+        let (p, pi) = two_prod(two_x, b1);
+        let (s1, e_s1) = two_sum(p, -b2);
+        let (b0, e_s2) = two_sum(s1, ck);
+        let e0 = two_x.mul_add(e1, ((pi + e_s1) + e_s2) - e2);
+
+        b2 = b1;
+        e2 = e1;
+        b1 = b0;
+        e1 = e0;
+
+        d2 = d1;
+        ed2 = ed1;
+        d1 = d0;
+        ed1 = ed0;
+    }
+
+    let (p, pi) = two_prod(x, b1);
+    let (s1, e_s1) = two_sum(p, -b2);
+    let (s2, e_s2) = two_sum(s1, coeffs[0]);
+    let val_err = x.mul_add(e1, ((pi + e_s1) + e_s2) - e2);
+
+    // Final derivative: p'(x) = b_1 + x*b'_1 - b'_2.
+    let (dp, dpi) = two_prod(x, d1);
+    let (ds1, eds1) = two_sum(dp, -d2);
+    let (ds2, eds2) = two_sum(ds1, b1);
+    let deriv_err = x.mul_add(ed1, (((dpi + eds1) + eds2) + e1) - ed2);
+
+    let val = if s2.is_finite() { s2 + val_err } else { s2 };
+    let deriv = if ds2.is_finite() {
+        ds2 + deriv_err
+    } else {
+        ds2
+    };
+
+    (val, deriv)
+}
+
+/// Map `x` from `[a, b]` to `t ∈ [-1, 1]` in `DoubleDouble` precision to avoid
+/// endpoint cancellation, returning `(t, 2 / (b - a))`.
+#[inline]
+fn map_chebyshev_domain<F: Float>(a: F, b: F, x: F) -> Option<(DoubleDouble, DoubleDouble)> {
+    if !a.is_finite() || !b.is_finite() || a == b {
+        return None;
+    }
+
+    let ad = DoubleDouble::from(a.to_f64());
+    let bd = DoubleDouble::from(b.to_f64());
+    let xd = DoubleDouble::from(x.to_f64());
+    let span = bd - ad;
+
+    if span.is_zero() || !span.rounded().is_finite() {
+        return None;
+    }
+
+    // (x - a) - (b - x) == 2x - (a + b) with reduced cancellation near endpoints.
+    let t = ((xd - ad) - (bd - xd)) / span;
+    let dt_dx = DoubleDouble::from(2.0) / span;
+
+    Some((t, dt_dx))
+}
+
+/// Evaluate a Chebyshev expansion $\sum_{k=0}^{n} c_k T_k(t)$ shifted to an
+/// arbitrary interval `[a, b]` via $t = \frac{2x - (a + b)}{b - a}$.
+///
+/// Returns `0.0` on an empty slice and `NaN` if `a == b` or either endpoint is
+/// non-finite.
+#[must_use]
+pub fn chebyshev_eval_on<F: Float>(coeffs: &[F], a: F, b: F, x: F) -> F {
+    if coeffs.is_empty() {
+        return F::ZERO;
+    }
+
+    let Some((t, _)) = map_chebyshev_domain(a, b, x) else {
+        return F::NAN;
+    };
+
+    if coeffs.len() == 1 {
+        return coeffs[0];
+    }
+
+    let two_t = t.shifted(1);
+    let mut b1 = DoubleDouble::ZERO;
+    let mut b2 = DoubleDouble::ZERO;
+
+    for &ck in coeffs[1..].iter().rev() {
+        let b0 = two_t * b1 - b2 + DoubleDouble::from(ck.to_f64());
+
+        b2 = b1;
+        b1 = b0;
+    }
+
+    let val = t * b1 - b2 + DoubleDouble::from(coeffs[0].to_f64());
+
+    F::from_f64(val.rounded())
+}
+
+/// Evaluate a Chebyshev expansion and its first derivative with respect to `x`
+/// on an arbitrary interval `[a, b]`.
+///
+/// Returns `(0.0, 0.0)` on an empty slice and `(NaN, NaN)` if `a == b` or
+/// either endpoint is non-finite.
+#[must_use]
+pub fn chebyshev_eval_with_deriv_on<F: Float>(coeffs: &[F], a: F, b: F, x: F) -> (F, F) {
+    if coeffs.is_empty() {
+        return (F::ZERO, F::ZERO);
+    }
+
+    let Some((t, dt_dx)) = map_chebyshev_domain(a, b, x) else {
+        return (F::NAN, F::NAN);
+    };
+
+    if coeffs.len() == 1 {
+        return (coeffs[0], F::ZERO);
+    }
+
+    let two_t = t.shifted(1);
+    let mut b1 = DoubleDouble::ZERO;
+    let mut b2 = DoubleDouble::ZERO;
+    let mut d1 = DoubleDouble::ZERO;
+    let mut d2 = DoubleDouble::ZERO;
+
+    for &ck in coeffs[1..].iter().rev() {
+        let d0 = b1.shifted(1) + two_t * d1 - d2;
+        let b0 = two_t * b1 - b2 + DoubleDouble::from(ck.to_f64());
+
+        b2 = b1;
+        b1 = b0;
+        d2 = d1;
+        d1 = d0;
+    }
+
+    let val = t * b1 - b2 + DoubleDouble::from(coeffs[0].to_f64());
+    let deriv = (b1 + t * d1 - d2) * dt_dx;
+
+    (F::from_f64(val.rounded()), F::from_f64(deriv.rounded()))
+}
+
 fn canonical_zero<F: Float>(x: F) -> F {
     if x == F::ZERO { F::ZERO } else { x }
 }
@@ -585,6 +840,70 @@ mod tests {
 
         assert!((naive32 - exact32).abs() > 0.1 * exact32);
         assert!((comp32 - exact32).abs() <= 32.0 * exact32 * f32::EPSILON);
+
+        // eval_with_deriv recovers both p(x) and p'(x) on (x - 1)^5 near x = 1.
+        let exact_deriv = 5.0 * dx.powi(4);
+        let (val, deriv) = eval_with_deriv(&coeffs, x);
+
+        assert!((val - exact).abs() <= 16.0 * exact * f64::EPSILON);
+        assert!((deriv - exact_deriv).abs() <= 16.0 * exact_deriv * f64::EPSILON);
+    }
+
+    #[test]
+    fn chebyshev_clenshaw_matches_exact_values_derivatives_and_general_domains() {
+        assert_eq!(chebyshev_eval::<f64>(&[], 0.5), 0.0);
+        assert_eq!(chebyshev_eval_with_deriv::<f64>(&[], 0.5), (0.0, 0.0));
+        assert_eq!(chebyshev_eval(&[4.0_f64], 0.5), 4.0);
+        assert_eq!(chebyshev_eval_with_deriv(&[4.0_f64], 0.5), (4.0, 0.0));
+
+        // p(t) = 1*T_0 + 2*T_1 + 3*T_2 + 4*T_3
+        //      = 1 + 2t + 3(2t^2 - 1) + 4(4t^3 - 3t)
+        //      = -2 - 10t + 6t^2 + 16t^3
+        // p'(t) = -10 + 12t + 48t^2
+        let coeffs = [1.0_f64, 2.0, 3.0, 4.0];
+
+        for t in [-1.0, -0.5, 0.0, 0.375, 1.0] {
+            let expected = -2.0 - 10.0 * t + 6.0 * t * t + 16.0 * t * t * t;
+            let expected_d = -10.0 + 12.0 * t + 48.0 * t * t;
+            let val = chebyshev_eval(&coeffs, t);
+            let (val2, deriv) = chebyshev_eval_with_deriv(&coeffs, t);
+
+            assert!((val - expected).abs() <= 4.0 * f64::EPSILON * expected.abs().max(1.0));
+            assert_eq!(val, val2);
+            assert!((deriv - expected_d).abs() <= 4.0 * f64::EPSILON * expected_d.abs().max(1.0));
+        }
+
+        // General domain [a, b] = [2.0, 10.0], dt/dx = 2 / 8 = 0.25.
+        let (a, b) = (2.0_f64, 10.0_f64);
+
+        for x in [2.0, 4.0, 6.0, 7.5, 10.0] {
+            let t = (2.0 * x - (a + b)) / (b - a);
+            let (expected_v, expected_dt) = chebyshev_eval_with_deriv(&coeffs, t);
+            let expected_dx = expected_dt * (2.0 / (b - a));
+            let v = chebyshev_eval_on(&coeffs, a, b, x);
+            let (v2, d) = chebyshev_eval_with_deriv_on(&coeffs, a, b, x);
+
+            assert!((v - expected_v).abs() <= 4.0 * f64::EPSILON * expected_v.abs().max(1.0));
+            assert!((v2 - expected_v).abs() <= 4.0 * f64::EPSILON * expected_v.abs().max(1.0));
+            assert!((d - expected_dx).abs() <= 4.0 * f64::EPSILON * expected_dx.abs().max(1.0));
+        }
+
+        // Degenerate interval returns NaN.
+        assert!(chebyshev_eval_on(&coeffs, 1.0, 1.0, 1.0).is_nan());
+        let (nv, nd) = chebyshev_eval_with_deriv_on(&coeffs, 1.0, 1.0, 1.0);
+        assert!(nv.is_nan() && nd.is_nan());
+
+        // Compensated Clenshaw recovers accuracy under severe cancellation:
+        // (t - 1)^4 in Chebyshev basis: 35/8*T_0 - 7*T_1 + 7/2*T_2 - T_3 + 1/8*T_4.
+        let ill = [4.375_f64, -7.0, 3.5, -1.0, 0.125];
+        let t = 1.0_f64 - 1.0e-4;
+        let dx = t - 1.0;
+        let exact_v = dx.powi(4);
+        let exact_d = 4.0 * dx.powi(3);
+        let (v, d) = chebyshev_eval_with_deriv(&ill, t);
+
+        assert!((v - exact_v).abs() <= 32.0 * exact_v * f64::EPSILON);
+        assert!((d - exact_d).abs() <= 32.0 * exact_d.abs() * f64::EPSILON);
     }
 
     #[test]

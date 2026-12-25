@@ -41,9 +41,14 @@ pub fn rms<F: Float>(values: impl ExactSizeIterator<Item = F> + Clone) -> Option
     let limit = f64::MAX_EXP - 2;
     let scale = scale_pow2(1., exponent.clamp(-limit, limit));
 
-    let total = BlockedNeumaier::sum(values.map(|v| (v.to_f64() / scale).powi(2)));
+    let total = BlockedNeumaier::sum(values.map(|v| {
+        let q = v.to_f64() / scale;
+        q * q
+    }));
 
-    Some(F::from_f64(scale * (total / n as f64).sqrt()))
+    Some(F::from_f64(
+        scale * broomstick_core::Elementary::sqrt(total / n as f64),
+    ))
 }
 
 /// Extended Euclidean norm of values divided by their respective scales.

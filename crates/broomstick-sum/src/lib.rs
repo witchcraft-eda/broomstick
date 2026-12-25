@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
@@ -17,6 +18,9 @@
 //!
 //! When products may overflow before cancellation, use [`ProductAccumulator`] or
 //! [`hermitian_sum`] with [`Accuracy::Extended`].
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 mod accumulable;
 mod accumulator;

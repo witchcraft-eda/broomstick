@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
@@ -11,10 +12,18 @@
 //! - [`Float`] combines real ordering and elementary functions with binary floating-point
 //!   constants, classification and conversion through `f64`.
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 pub mod checked;
 pub mod compensated;
 mod field;
 mod identity;
+#[cfg(not(feature = "std"))]
+pub(crate) mod no_std_math;
 pub mod poly;
 pub mod product;
 pub mod scaled;

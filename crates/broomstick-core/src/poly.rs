@@ -435,13 +435,13 @@ pub fn cubic_roots<F: Float>(a: F, b: F, c: F, d: F) -> RealRoots<F> {
         let r = (-third_p).sqrt();
         let denom = r * r * r;
         let cos_arg = ((-half_q) / denom).rounded().clamp(-1.0, 1.0);
-        let theta = cos_arg.acos() / 3.0;
+        let theta = crate::Elementary::acos(cos_arg) / 3.0;
         let angle = if b_monic <= 0.0 {
             theta
         } else {
             theta + core::f64::consts::TAU / 3.0
         };
-        2.0 * r.rounded() * angle.cos() - beta.rounded()
+        2.0 * r.rounded() * crate::Elementary::cos(angle) - beta.rounded()
     } else if disc.is_zero() {
         if p_dd.is_zero() && q_dd.is_zero() {
             -beta.rounded()
@@ -457,7 +457,7 @@ pub fn cubic_roots<F: Float>(a: F, b: F, c: F, d: F) -> RealRoots<F> {
         } else {
             sqrt_d - half_q
         };
-        let r = w.rounded().cbrt();
+        let r = crate::Elementary::cbrt(w.rounded());
         let t = if r == 0.0 {
             0.0
         } else {
@@ -505,6 +505,8 @@ pub fn cubic_roots<F: Float>(a: F, b: F, c: F, d: F) -> RealRoots<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "std"))]
+    use std::vec::Vec;
 
     #[test]
     fn horner_and_derivative_handle_empty_constant_and_general_polynomials() {

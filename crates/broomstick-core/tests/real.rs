@@ -107,20 +107,45 @@ fn half_turns_preserve_exact_axes_and_the_distance_to_a_pole() {
 
 #[test]
 fn real_methods_match_the_primitive_in_both_precisions() {
+    #[cfg(not(feature = "std"))]
+    fn assert_close<T: Float>(actual: T, expected: T, label: &str) {
+        let diff = (actual.to_f64() - expected.to_f64()).abs();
+        let tol = 8.0 * T::EPSILON.to_f64() * expected.to_f64().abs().max(1.0);
+
+        assert!(
+            diff <= tol,
+            "{label}: {actual:?} vs {expected:?} (diff {diff})"
+        );
+    }
+
+    macro_rules! check_val {
+        ($ty:ty, $actual:expr, $expected:expr, $label:expr) => {{
+            #[cfg(feature = "std")]
+            assert_eq!($actual, $expected, "{}", $label);
+            #[cfg(not(feature = "std"))]
+            assert_close::<$ty>($actual, $expected, $label);
+        }};
+    }
+
     macro_rules! check {
         ($ty:ty, $($method:ident),+) => {{
             let x: $ty = 0.75;
 
             $(
-                assert_eq!(<$ty as Elementary>::$method(x), x.$method());
+                check_val!($ty, <$ty as Elementary>::$method(x), x.$method(), stringify!($method));
             )+
 
-            assert_eq!(<$ty as Elementary>::acosh(2.0), (2.0 as $ty).acosh());
-            assert_eq!(<$ty as Elementary>::powi(x, -3), x.powi(-3));
-            assert_eq!(<$ty as Elementary>::powf(x, 0.25), x.powf(0.25));
-            assert_eq!(<$ty as Elementary>::log(x, 3.0), x.log(3.0));
+            let (s_a, c_a) = <$ty as Elementary>::sin_cos(x);
+            let (s_e, c_e) = x.sin_cos();
+            check_val!($ty, s_a, s_e, "sin_cos.0");
+            check_val!($ty, c_a, c_e, "sin_cos.1");
 
-            assert_eq!(<$ty as Float>::atan2(x, -x), x.atan2(-x));
+            check_val!($ty, <$ty as Elementary>::acosh(2.0), (2.0 as $ty).acosh(), "acosh");
+            check_val!($ty, <$ty as Elementary>::powi(x, -3), x.powi(-3), "powi");
+            check_val!($ty, <$ty as Elementary>::powf(x, 0.25), x.powf(0.25), "powf");
+            check_val!($ty, <$ty as Elementary>::log(x, 3.0), x.log(3.0), "log");
+
+            check_val!($ty, <$ty as Float>::atan2(x, -x), x.atan2(-x), "atan2");
             assert_eq!(<$ty as Float>::next_float(x), x.next_up());
             assert_eq!(<$ty as Float>::previous_float(x), x.next_down());
 
@@ -132,8 +157,8 @@ fn real_methods_match_the_primitive_in_both_precisions() {
     macro_rules! check_precision {
         ($ty:ty) => {
             check!(
-                $ty, sin, cos, tan, sin_cos, asin, acos, atan, sinh, cosh, tanh, asinh, atanh,
-                recip, exp, exp2, exp_m1, ln, ln_1p, log2, log10, sqrt, cbrt
+                $ty, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, atanh, recip, exp,
+                exp2, exp_m1, ln, ln_1p, log2, log10, sqrt, cbrt
             );
         };
     }

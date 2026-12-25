@@ -96,7 +96,7 @@ impl WideFloat {
     fn sqrt(self) -> Self {
         if !self.is_finite() || self.mant < DoubleDouble::ZERO {
             return Self {
-                mant: DoubleDouble::from(self.mant.rounded().sqrt()),
+                mant: DoubleDouble::from(broomstick_core::Elementary::sqrt(self.mant.rounded())),
                 exp: 0,
             };
         }
@@ -642,6 +642,8 @@ impl<F: Float> FromIterator<(F, F)> for OnlineCovariance<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "std"))]
+    use std::vec::Vec;
 
     #[test]
     fn empty_and_single_sample_behavior() {

@@ -7,7 +7,7 @@ use core::cmp::Ordering;
 use core::fmt::{self, Display, LowerExp, UpperExp, Write as _};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-use crate::{Field, Float, One, Scaled, Zero};
+use crate::{Arithmetic, Elementary, Field, Float, One, Scaled, Zero};
 
 /// Return the rounded sum and its error in either operand order.
 #[inline]
@@ -164,7 +164,7 @@ impl DoubleDouble {
         if self.hi == 0.0 {
             return if self.lo == 0.0 {
                 Self {
-                    hi: self.hi.sqrt(),
+                    hi: Elementary::sqrt(self.hi),
                     lo: 0.0,
                 }
             } else {
@@ -188,7 +188,7 @@ impl DoubleDouble {
             (self, 0)
         };
 
-        let x = scaled.hi.sqrt();
+        let x = Elementary::sqrt(scaled.hi);
         let (x2_hi, x2_lo) = two_prod(x, x);
         let remainder = (scaled.hi - x2_hi) + (scaled.lo - x2_lo);
         let (hi, lo) = fast_two_sum(x, remainder / (x + x));
@@ -299,7 +299,8 @@ impl Div for DoubleDouble {
             return Self::from(q);
         }
 
-        let remainder = (-q).mul_add(rhs.hi, self.hi) + (-q).mul_add(rhs.lo, self.lo);
+        let remainder =
+            Arithmetic::mul_add(-q, rhs.hi, self.hi) + Arithmetic::mul_add(-q, rhs.lo, self.lo);
         let (hi, lo) = fast_two_sum(q, remainder / rhs.hi);
 
         Self::new(hi, lo)
@@ -403,7 +404,7 @@ fn pow10_scaled(mut exp: u32) -> Scaled<DoubleDouble> {
 
 fn normalize_decimal(x: DoubleDouble) -> (DoubleDouble, i32) {
     let lead = if x.hi == 0.0 { x.lo } else { x.hi };
-    let mut exp10 = lead.log10().floor() as i32;
+    let mut exp10 = Float::floor(Elementary::log10(lead)) as i32;
     let sx = Scaled::from_dd(x);
     let mut y = if exp10 > 0 {
         sx.wide_quotient(pow10_scaled(exp10 as u32)).to_dd()
@@ -432,7 +433,7 @@ fn extract_digits(mut y: DoubleDouble, count: usize) -> ([u8; MAX_DISPLAY_DIGITS
     let ten = DoubleDouble::from(10.0);
 
     for slot in digits.iter_mut().take(count) {
-        let mut d = y.hi.floor();
+        let mut d = Float::floor(y.hi);
         if d == y.hi && y.lo < 0.0 {
             d -= 1.0;
         }
@@ -457,7 +458,65 @@ fn extract_digits(mut y: DoubleDouble, count: usize) -> ([u8; MAX_DISPLAY_DIGITS
     (digits, true)
 }
 
-fn push_scientific(buf: &mut String, digits: &[u8], exp10: i32, prec: Option<usize>, marker: char) {
+#[cfg(feature = "alloc")]
+type DecimalBuf = alloc::string::String;
+
+#[cfg(not(feature = "alloc"))]
+struct DecimalBuf {
+    bytes: [u8; 160],
+    len: usize,
+}
+
+#[cfg(not(feature = "alloc"))]
+impl DecimalBuf {
+    fn with_capacity(_: usize) -> Self {
+        Self {
+            bytes: [0; 160],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, c: char) {
+        let mut enc = [0_u8; 4];
+        self.push_str(c.encode_utf8(&mut enc));
+    }
+
+    fn push_str(&mut self, s: &str) {
+        let avail = self.bytes.len().saturating_sub(self.len);
+        let n = s.len().min(avail);
+
+        self.bytes[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+#[cfg(not(feature = "alloc"))]
+impl fmt::Write for DecimalBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.push_str(s);
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "alloc"))]
+impl core::ops::Deref for DecimalBuf {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+fn push_scientific(
+    buf: &mut DecimalBuf,
+    digits: &[u8],
+    exp10: i32,
+    prec: Option<usize>,
+    marker: char,
+) {
     buf.push((b'0' + digits[0]) as char);
 
     match prec {
@@ -482,7 +541,7 @@ fn push_scientific(buf: &mut String, digits: &[u8], exp10: i32, prec: Option<usi
     let _ = write!(buf, "{marker}{exp10}");
 }
 
-fn push_fixed(buf: &mut String, digits: &[u8], exp10: i32, prec: Option<usize>) {
+fn push_fixed(buf: &mut DecimalBuf, digits: &[u8], exp10: i32, prec: Option<usize>) {
     if exp10 >= 0 {
         let int_len = (exp10 + 1) as usize;
         for i in 0..int_len {
@@ -576,7 +635,7 @@ impl DoubleDouble {
             }
         }
 
-        let mut buf = String::with_capacity(len + 16);
+        let mut buf = DecimalBuf::with_capacity(len + 16);
         push_scientific(&mut buf, &digits[..len], exp10, prec, marker);
         f.pad_integral(self.is_nonnegative(), "", &buf)
     }
@@ -589,7 +648,7 @@ impl Display for DoubleDouble {
         }
 
         let (y, mut exp10) = normalize_decimal(self.abs());
-        let mut buf = String::with_capacity(MAX_DISPLAY_DIGITS + 16);
+        let mut buf = DecimalBuf::with_capacity(MAX_DISPLAY_DIGITS + 16);
 
         if let Some(prec) = f.precision() {
             let needed = i64::from(exp10) + 1 + prec as i64;
@@ -667,6 +726,8 @@ impl UpperExp for DoubleDouble {
 #[cfg(test)]
 mod tests {
     use super::{DoubleDouble as D, two_prod, two_sum};
+    #[cfg(not(feature = "std"))]
+    use std::format;
 
     #[test]
     fn constant_scaling_preserves_both_words() {

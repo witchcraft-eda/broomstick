@@ -108,6 +108,7 @@ pub trait Elementary: Arithmetic {
 }
 
 /// Forward to the corresponding inherent methods on both scalar families.
+#[cfg(feature = "std")]
 macro_rules! elementary_methods {
     ($ty:ty) => {
         forward_unary!($ty, sin, cos, tan, asin, acos, atan);
@@ -134,6 +135,53 @@ macro_rules! elementary_methods {
     };
 }
 
+#[cfg(not(feature = "std"))]
+macro_rules! elementary_methods {
+    ($ty:ty) => {
+        forward_no_std_unary!(
+            $ty,
+            sin => f64_sin,
+            cos => f64_cos,
+            tan => f64_tan,
+            asin => f64_asin,
+            acos => f64_acos,
+            atan => f64_atan,
+            sinh => f64_sinh,
+            cosh => f64_cosh,
+            tanh => f64_tanh,
+            asinh => f64_asinh,
+            acosh => f64_acosh,
+            atanh => f64_atanh,
+            exp => f64_exp,
+            exp2 => f64_exp2,
+            exp_m1 => f64_exp_m1,
+            ln => f64_ln,
+            ln_1p => f64_ln_1p,
+            log2 => f64_log2,
+            log10 => f64_log10,
+            sqrt => f64_sqrt,
+            cbrt => f64_cbrt,
+        );
+        forward_unary!($ty, recip);
+
+        #[inline]
+        fn sin_cos(self) -> (Self, Self) {
+            let (s, c) = crate::no_std_math::f64_sin_cos(self as f64);
+            (s as $ty, c as $ty)
+        }
+
+        #[inline]
+        fn powf(self, exponent: Self::Real) -> Self {
+            crate::no_std_math::f64_powf(self as f64, exponent as f64) as $ty
+        }
+
+        #[inline]
+        fn log(self, base: Self::Real) -> Self {
+            crate::no_std_math::f64_log(self as f64, base as f64) as $ty
+        }
+    };
+}
+
 macro_rules! real_elementary {
     ($ty:ty) => {
         impl Elementary for $ty {
@@ -142,7 +190,11 @@ macro_rules! real_elementary {
             #[inline]
             fn powi(self, exponent: i32) -> Self {
                 if exponent.unsigned_abs() <= 4 {
+                    #[cfg(feature = "std")]
                     let value = self.powi(exponent);
+                    #[cfg(not(feature = "std"))]
+                    let value = crate::no_std_math::f64_powi(f64::from(self), exponent) as $ty;
+
                     // Negative powers can overflow before reciprocation.
                     if exponent >= 0 || value != 0.0 {
                         return value;
@@ -151,7 +203,7 @@ macro_rules! real_elementary {
 
                 // Every i32 is exact in f64. Evaluate the signed power directly
                 // so repeated squaring cannot amplify early rounding errors.
-                f64::from(self).powf(f64::from(exponent)) as $ty
+                Elementary::powf(f64::from(self), f64::from(exponent)) as $ty
             }
         }
     };

@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "Streaming, compensated and extended-range sums and products"
 
+[features]
+default = ["std"]
+std = ["broomstick-core/std", "thiserror/std"]
+
 [dependencies]
-broomstick-core.workspace = true
-thiserror.workspace = true
+broomstick-core = { workspace = true, default-features = false }
+thiserror = { workspace = true, default-features = false }

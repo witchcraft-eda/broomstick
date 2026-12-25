@@ -1,6 +1,6 @@
 //! Additive and multiplicative identities for scalars and typed quantities.
 
-use std::ops::{Add, Mul};
+use core::ops::{Add, Mul};
 
 /// A value with an additive identity. Affine points have no additive zero.
 pub trait Zero: Sized + Add<Output = Self> {

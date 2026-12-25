@@ -48,7 +48,7 @@ pub trait Arithmetic:
     + Magnitude
     + Default
     + PartialEq
-    + std::fmt::Debug
+    + core::fmt::Debug
     + Send
     + Sync
     + 'static
@@ -92,11 +92,24 @@ macro_rules! forward_unary {
     };
 }
 
+// Forward to pure-Rust f64 helpers when `feature = "std"` is disabled.
+#[cfg(not(feature = "std"))]
+macro_rules! forward_no_std_unary {
+    ($ty:ty, $($method:ident => $func:ident),+ $(,)?) => {
+        $(
+            #[inline]
+            fn $method(self) -> Self {
+                crate::no_std_math::$func(self as f64) as $ty
+            }
+        )+
+    };
+}
+
 mod elementary;
 mod real;
 
 macro_rules! impl_scalar_field {
-    ($ty:ty) => {
+    ($ty:ty, $mul_add_fn:path) => {
         impl Field for $ty {}
 
         impl Conjugate for $ty {
@@ -161,11 +174,18 @@ macro_rules! impl_scalar_field {
 
             #[inline]
             fn mul_add(self, a: Self, b: Self) -> Self {
-                <$ty>::mul_add(self, a, b)
+                #[cfg(feature = "std")]
+                {
+                    <$ty>::mul_add(self, a, b)
+                }
+                #[cfg(not(feature = "std"))]
+                {
+                    $mul_add_fn(self, a, b)
+                }
             }
         }
     };
 }
 
-impl_scalar_field!(f32);
-impl_scalar_field!(f64);
+impl_scalar_field!(f32, crate::no_std_math::f32_mul_add);
+impl_scalar_field!(f64, crate::no_std_math::f64_mul_add);

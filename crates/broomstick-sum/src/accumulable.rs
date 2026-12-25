@@ -58,7 +58,7 @@ impl<Q: Accumulable, const N: usize> Accumulable for [Q; N] {
     type State<A: SumAlgorithm> = [Q::State<A>; N];
 
     fn start<A: SumAlgorithm>() -> Self::State<A> {
-        std::array::from_fn(|_| Q::start::<A>())
+        core::array::from_fn(|_| Q::start::<A>())
     }
 
     fn accumulate<A: SumAlgorithm>(&self, state: &mut Self::State<A>) {
@@ -112,7 +112,10 @@ macro_rules! real_accumulation {
                 A::add::<Self>(state, product);
 
                 if product.is_finite() && product != 0.0 {
-                    A::add::<Self>(state, a.mul_add(b, -product));
+                    A::add::<Self>(
+                        state,
+                        broomstick_core::Arithmetic::mul_add(a, b, -product),
+                    );
                 }
             }
         }

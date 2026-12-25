@@ -54,7 +54,7 @@ pub trait SumAlgorithm {
 /// sums follow ordinary float addition. The running sum, correction, and final
 /// combination are all limited by the scalar's finite range. The recurrence
 /// assumes gradual underflow and floating-point operations without reassociation.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Neumaier;
 
 impl SumAlgorithm for Neumaier {
@@ -78,7 +78,7 @@ impl SumAlgorithm for Neumaier {
 }
 
 /// Left-to-right ordinary addition starting with positive zero.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Naive;
 
 impl SumAlgorithm for Naive {
@@ -104,7 +104,7 @@ impl SumAlgorithm for Naive {
 /// Kahan compensation in the input's scalar precision.
 /// It can miss cancellations recovered by [`Neumaier`] and has the same range
 /// and floating-point assumptions.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Kahan;
 
 impl SumAlgorithm for Kahan {
@@ -170,7 +170,7 @@ impl SumAlgorithm for Kahan {
 /// Neumaier compensation with f64 working precision, rounded once on output.
 /// f32 inputs widen exactly before addition. The result retains the original
 /// f32 type, so the final conversion can still overflow or discard low bits.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct WideNeumaier;
 
 impl SumAlgorithm for WideNeumaier {
@@ -199,7 +199,7 @@ impl SumAlgorithm for WideNeumaier {
 /// the sums and corrections using Neumaier compensation. The different order
 /// can change the result. If the merge alone overflows, it is retried using
 /// an extended exponent.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct BlockedNeumaier;
 
 impl SumAlgorithm for BlockedNeumaier {
@@ -223,7 +223,7 @@ impl SumAlgorithm for BlockedNeumaier {
 }
 
 #[doc(hidden)]
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct BlockedCompensated<S> {
     sums: [S; 4],
     corrections: [S; 4],
@@ -334,7 +334,7 @@ impl<S: Float> BlockedCompensated<S> {
 }
 
 #[doc(hidden)]
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Compensated<S> {
     sum: S,
     correction: S,

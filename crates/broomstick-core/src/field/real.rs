@@ -223,11 +223,11 @@ fn sin_cos_pi(x: f64) -> (f64, f64) {
     let v = if u > 0.5 { 1.0 - u } else { u };
 
     let (s, c) = if v < 0.25 {
-        (PI * v).sin_cos()
+        Elementary::sin_cos(PI * v)
     } else if v == 0.25 {
         (FRAC_1_SQRT_2, FRAC_1_SQRT_2)
     } else {
-        let (s, c) = (PI * (0.5 - v)).sin_cos();
+        let (s, c) = Elementary::sin_cos(PI * (0.5 - v));
         (c, s)
     };
 
@@ -242,6 +242,72 @@ macro_rules! real_constants {
         $(
             const $name: Self = core::$ty::consts::$name;
         )+
+    };
+}
+
+#[cfg(feature = "std")]
+macro_rules! real_std_methods {
+    ($ty:ident) => {
+        forward_unary!($ty, floor, ceil, trunc, round, round_ties_even, fract);
+
+        #[inline]
+        fn div_euclid(self, rhs: Self) -> Self {
+            <$ty>::div_euclid(self, rhs)
+        }
+
+        #[inline]
+        fn rem_euclid(self, rhs: Self) -> Self {
+            <$ty>::rem_euclid(self, rhs)
+        }
+
+        #[inline]
+        fn atan2(self, x: Self) -> Self {
+            <$ty>::atan2(self, x)
+        }
+
+        #[inline]
+        fn hypot(self, other: Self) -> Self {
+            <$ty>::hypot(self, other)
+        }
+    };
+}
+
+#[cfg(not(feature = "std"))]
+macro_rules! real_std_methods {
+    ($ty:ident) => {
+        forward_no_std_unary!(
+            $ty,
+            floor => f64_floor,
+            ceil => f64_ceil,
+            trunc => f64_trunc,
+            round => f64_round,
+            round_ties_even => f64_round_ties_even,
+        );
+
+        #[inline]
+        fn fract(self) -> Self {
+            self - self.trunc()
+        }
+
+        #[inline]
+        fn div_euclid(self, rhs: Self) -> Self {
+            crate::no_std_math::f64_div_euclid(self as f64, rhs as f64) as $ty
+        }
+
+        #[inline]
+        fn rem_euclid(self, rhs: Self) -> Self {
+            crate::no_std_math::f64_rem_euclid(self as f64, rhs as f64) as $ty
+        }
+
+        #[inline]
+        fn atan2(self, x: Self) -> Self {
+            crate::no_std_math::f64_atan2(self as f64, x as f64) as $ty
+        }
+
+        #[inline]
+        fn hypot(self, other: Self) -> Self {
+            crate::no_std_math::f64_hypot(self as f64, other as f64) as $ty
+        }
     };
 }
 
@@ -264,7 +330,7 @@ macro_rules! impl_real_field {
 
             forward_unary!($ty, signum);
             forward_unary!($ty, to_degrees, to_radians);
-            forward_unary!($ty, floor, ceil, trunc, round, round_ties_even, fract);
+            real_std_methods!($ty);
 
             #[inline]
             fn is_normal(self) -> bool {
@@ -274,16 +340,6 @@ macro_rules! impl_real_field {
             #[inline]
             fn classify(self) -> FpCategory {
                 <$ty>::classify(self)
-            }
-
-            #[inline]
-            fn div_euclid(self, rhs: Self) -> Self {
-                <$ty>::div_euclid(self, rhs)
-            }
-
-            #[inline]
-            fn rem_euclid(self, rhs: Self) -> Self {
-                <$ty>::rem_euclid(self, rhs)
             }
 
             #[inline]
@@ -322,11 +378,6 @@ macro_rules! impl_real_field {
             }
 
             #[inline]
-            fn atan2(self, x: Self) -> Self {
-                <$ty>::atan2(self, x)
-            }
-
-            #[inline]
             fn previous_float(self) -> Self {
                 <$ty>::next_down(self)
             }
@@ -334,11 +385,6 @@ macro_rules! impl_real_field {
             #[inline]
             fn next_float(self) -> Self {
                 <$ty>::next_up(self)
-            }
-
-            #[inline]
-            fn hypot(self, other: Self) -> Self {
-                <$ty>::hypot(self, other)
             }
 
             #[inline]

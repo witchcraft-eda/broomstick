@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 use super::{Accumulable, Neumaier, ProductAccumulable, SumAlgorithm};
 
@@ -8,11 +8,25 @@ pub struct Accumulator<Q: Accumulable, A: SumAlgorithm = Neumaier> {
     marker: PhantomData<(Q, A)>,
 }
 
-impl<Q: Accumulable, A: SumAlgorithm> std::fmt::Debug for Accumulator<Q, A>
+impl<Q: Accumulable, A: SumAlgorithm> Clone for Accumulator<Q, A>
 where
-    Q::State<A>: std::fmt::Debug,
+    Q::State<A>: Clone,
 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn clone(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<Q: Accumulable, A: SumAlgorithm> Copy for Accumulator<Q, A> where Q::State<A>: Copy {}
+
+impl<Q: Accumulable, A: SumAlgorithm> core::fmt::Debug for Accumulator<Q, A>
+where
+    Q::State<A>: core::fmt::Debug,
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Accumulator")
             .field("state", &self.state)
             .finish()

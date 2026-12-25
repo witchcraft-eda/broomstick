@@ -62,7 +62,18 @@ const fn scaled_product(a: f64, b: f64) -> (f64, f64, i32) {
     let (a, ae) = decompose(a);
     let (b, be) = decompose(b);
     let p = a * b;
-    let error = if p == 0.0 { p } else { a.mul_add(b, -p) };
+    let error = if p == 0.0 {
+        p
+    } else {
+        #[cfg(feature = "std")]
+        {
+            a.mul_add(b, -p)
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            crate::no_std_math::dekker_two_prod_err(a, b, p)
+        }
+    };
 
     (p, error, ae + be)
 }
@@ -553,7 +564,7 @@ pub fn scaled_exp_product<F: Float>(x: F, seed: F, exp: impl Fn(F) -> F, shift: 
     // Combine the exponents before narrowing to i32. A shift can cancel
     // even a very large exponential. Beyond these limits no nonzero finite
     // binary64 seed can bring the result back into range.
-    let k = (x * std::f64::consts::LOG2_E).round();
+    let k = Float::round(x * core::f64::consts::LOG2_E);
     let exponent = k + f64::from(shift);
 
     if exponent < -2100.0 {
@@ -564,8 +575,8 @@ pub fn scaled_exp_product<F: Float>(x: F, seed: F, exp: impl Fn(F) -> F, shift: 
         return F::INFINITY.copysign(seed);
     }
 
-    let remainder = (-k).mul_add(LN2_HI, x);
-    let remainder = (-k).mul_add(LN2_LO, remainder);
+    let remainder = Arithmetic::mul_add(-k, LN2_HI, x);
+    let remainder = Arithmetic::mul_add(-k, LN2_LO, remainder);
 
     let exponential = Scaled::new(exp(F::from_f64(remainder)));
     let result = exponential.product(Scaled::new(seed));
@@ -611,7 +622,7 @@ mod tests {
         assert_eq!(shifted(-1., i32::MIN), 0.);
 
         for k in [-3000, 3000] {
-            let x = -f64::from(k) * std::f64::consts::LN_2;
+            let x = -f64::from(k) * core::f64::consts::LN_2;
             assert!((shifted(x, k) - 1.).abs() < 5e-13);
         }
     }

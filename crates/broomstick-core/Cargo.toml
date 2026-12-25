@@ -7,5 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "Scalar traits, identities and extended-range floating-point arithmetic"
 
+[features]
+default = ["std"]
+alloc = []
+std = ["alloc", "thiserror/std"]
+
 [dependencies]
-thiserror.workspace = true
+thiserror = { workspace = true, default-features = false }

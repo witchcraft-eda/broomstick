@@ -48,11 +48,27 @@ fn half_turns_preserve_exact_axes_and_the_distance_to_a_pole() {
     fn check<T: Float>() {
         let x = T::from_f64;
 
-        for integer in [T::ZERO, T::ONE, x(2.0), T::MAX] {
+        for integer in [T::ZERO, T::ONE, x(2.0), x(3.0), T::MAX] {
             assert_eq!(integer.sin_pi(), T::ZERO);
-            assert_eq!(integer.tan_pi(), T::ZERO);
+            assert!(integer.sin_pi().is_sign_positive());
+            assert_eq!((-integer).sin_pi(), T::ZERO);
             assert!((-integer).sin_pi().is_sign_negative());
-            assert!((-integer).tan_pi().is_sign_negative());
+        }
+
+        // IEEE 754-2019 tanPi: +0 for positive even / negative odd integers,
+        // -0 for positive odd / negative even integers.
+        for even in [T::ZERO, x(2.0), T::MAX] {
+            assert_eq!(even.tan_pi(), T::ZERO);
+            assert!(even.tan_pi().is_sign_positive());
+            assert_eq!((-even).tan_pi(), T::ZERO);
+            assert!((-even).tan_pi().is_sign_negative());
+        }
+
+        for odd in [T::ONE, x(3.0), x(12345.0)] {
+            assert_eq!(odd.tan_pi(), T::ZERO);
+            assert!(odd.tan_pi().is_sign_negative());
+            assert_eq!((-odd).tan_pi(), T::ZERO);
+            assert!((-odd).tan_pi().is_sign_positive());
         }
 
         assert_eq!(T::MAX.cos_pi(), T::ONE);
@@ -65,6 +81,8 @@ fn half_turns_preserve_exact_axes_and_the_distance_to_a_pole() {
         assert_eq!(x(-1.5).cos_pi(), T::ZERO);
         assert_eq!(half.tan_pi(), T::INFINITY);
         assert_eq!(x(-0.5).tan_pi(), T::NEG_INFINITY);
+        assert_eq!(x(1.5).tan_pi(), T::NEG_INFINITY);
+        assert_eq!(x(-1.5).tan_pi(), T::INFINITY);
 
         assert_eq!(x(0.75).tan_pi(), -T::ONE);
         assert_eq!(x(-1.25).tan_pi(), -T::ONE);

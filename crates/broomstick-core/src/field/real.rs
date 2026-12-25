@@ -149,10 +149,12 @@ pub trait Float: super::Real + Elementary<Real = Self> {
         (Self::from_f64(s), Self::from_f64(c))
     }
 
-    /// Compute tan(πx). Half-integers give infinity with the sign of sin(πx).
+    /// Compute tan(πx) following IEEE 754-2019 `tanPi`. Half-integers give
+    /// infinity with the sign of `sin(πx)`, and integers give signed zero
+    /// matching `sin(πx) / cos(πx)`.
     fn tan_pi(self) -> Self {
         let (s, c) = sin_cos_pi(self.to_f64());
-        Self::from_f64(if s == 0.0 { s } else { s / c })
+        Self::from_f64(s / c)
     }
 
     /// Round toward negative infinity.

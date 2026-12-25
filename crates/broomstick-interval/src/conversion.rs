@@ -87,8 +87,8 @@ impl<F: EnclosureScalar> Endpoint<F> {
     }
 
     /// Round the signed magnitude `n / d * 2^power`. A set sign bit means
-    /// negative. The calculation uses fixed-size integers when the denominator
-    /// leaves enough bits for a full significand, otherwise exact rationals.
+    /// negative. Uses exact fixed-size integer restoring division across the
+    /// full `u128` range without heap allocation.
     ///
     /// # Errors
     /// Returns [`EnclosureError::DivisionByZero`] for a zero denominator.

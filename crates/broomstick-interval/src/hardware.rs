@@ -86,7 +86,91 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
         result
     }
 
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Default x86_64 MXCSR: all SIMD FP exceptions masked (bits 7..=12 = 0x1F80),
+        // round-to-nearest-even (bits 13..=14 = 0), gradual underflow (FTZ=0, DAZ=0).
+        const DEFAULT_MXCSR: u32 = 0x1F80;
+
+        struct Restore {
+            saved: u32,
+            active: bool,
+        }
+
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if self.active {
+                    let saved = self.saved;
+
+                    // SAFETY: restores the thread's original MXCSR saved on entry.
+                    unsafe {
+                        std::arch::asm!(
+                            "ldmxcsr [{ptr}]",
+                            ptr = in(reg) &saved,
+                            options(nostack, preserves_flags)
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut saved: u32 = 0;
+        let default_word: u32 = DEFAULT_MXCSR;
+        let mut lp = lower.as_ptr();
+        let mut ll = lower.len();
+        let mut up = upper.as_ptr();
+        let mut ul = upper.len();
+
+        // SAFETY: saves current MXCSR into `saved` and loads default RNE + gradual
+        // underflow state while preserving all four slice pointer/length registers
+        // as opaque compiler barriers so parsing cannot be hoisted before ldmxcsr.
+        unsafe {
+            std::arch::asm!(
+                "stmxcsr [{saved}]",
+                "ldmxcsr [{default_word}]",
+                "/* {lp} {ll} {up} {ul} */",
+                saved = in(reg) &mut saved,
+                default_word = in(reg) &default_word,
+                lp = inout(reg) lp,
+                ll = inout(reg) ll,
+                up = inout(reg) up,
+                ul = inout(reg) ul,
+                options(nostack, preserves_flags)
+            );
+        }
+
+        let mut restore = Restore {
+            saved,
+            active: true,
+        };
+
+        // SAFETY: entry assembly left both valid UTF-8 slices unchanged.
+        let (lower, upper) = unsafe {
+            (
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(lp, ll)),
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(up, ul)),
+            )
+        };
+
+        let result = f(lower, upper);
+
+        // SAFETY: `result` is initialized before this opaque memory dependency,
+        // preventing parsing from sinking past the MXCSR restoration.
+        unsafe {
+            std::arch::asm!(
+                "ldmxcsr [{saved}]",
+                "/* {result} */",
+                saved = in(reg) &saved,
+                result = in(reg) &result,
+                options(nostack, preserves_flags)
+            );
+        }
+
+        restore.active = false;
+        result
+    }
+
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     f(lower, upper)
 }
 

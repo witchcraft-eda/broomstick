@@ -1,10 +1,11 @@
 //! Floating control registers are thread-local. This isolated test temporarily
 //! changes only its worker threads' modes and restores each original register.
-#![cfg(target_arch = "aarch64")]
+#![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
 use broomstick_interval::{self as interval, Interval};
 use broomstick_views::{MatrixView, MatrixViewMut};
 
+#[cfg(target_arch = "aarch64")]
 fn read_control() -> u64 {
     let value;
 
@@ -16,11 +17,56 @@ fn read_control() -> u64 {
     value
 }
 
+#[cfg(target_arch = "aarch64")]
 fn write_control(value: u64) {
     // Changes affect this thread only; Restore restores the original on unwind.
     unsafe {
         std::arch::asm!("msr fpcr, {value}", value = in(reg) value, options(nostack, preserves_flags));
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn alter_control(original: u64, mode: u64) -> u64 {
+    (original & !(3 << 22)) | (mode << 22) | (1 << 24)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn control_matches(actual: u64, expected: u64) -> bool {
+    actual == expected
+}
+
+#[cfg(target_arch = "x86_64")]
+fn read_control() -> u64 {
+    let mut value: u32 = 0;
+
+    // Read the thread's architectural MXCSR control register.
+    unsafe {
+        std::arch::asm!("stmxcsr [{ptr}]", ptr = in(reg) &mut value, options(nostack, preserves_flags));
+    }
+
+    u64::from(value)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn write_control(value: u64) {
+    let word = value as u32;
+
+    // Changes affect this thread only; Restore restores the original on unwind.
+    unsafe {
+        std::arch::asm!("ldmxcsr [{ptr}]", ptr = in(reg) &word, options(nostack, preserves_flags));
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn alter_control(original: u64, mode: u64) -> u64 {
+    // Set rounding mode (bits 13..=14) plus FTZ (bit 15) and DAZ (bit 6).
+    (original & !(3 << 13)) | (mode << 13) | (1 << 15) | (1 << 6)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn control_matches(actual: u64, expected: u64) -> bool {
+    // Ignore sticky exception status flags in bits 0..=5.
+    (actual & !0x3F) == (expected & !0x3F)
 }
 
 struct Restore(u64);
@@ -38,7 +84,7 @@ fn check_mode(mode: u64) {
     #[cfg(feature = "exact")]
     let parsed =
         Interval::<f64>::parse_bounds("1.23456789012345e-200", "1.23456789012346e-200").unwrap();
-    let altered = (original & !(3 << 22)) | (mode << 22) | (1 << 24);
+    let altered = alter_control(original, mode);
 
     write_control(altered);
 
@@ -47,7 +93,7 @@ fn check_mode(mode: u64) {
         Interval::<f64>::parse_bounds("1.23456789012345e-200", "1.23456789012346e-200").unwrap(),
         parsed
     );
-    assert_eq!(read_control(), altered);
+    assert!(control_matches(read_control(), altered));
 
     check_f32(altered);
     check_f64(altered);
@@ -78,7 +124,7 @@ macro_rules! check_precision {
 
             interval::mul_into(&values, &factors, &mut out).unwrap();
             assert_eq!(out.map(bits), [(sign, 1); 4]);
-            assert_eq!(read_control(), altered);
+            assert!(control_matches(read_control(), altered));
 
             interval::checked_div_into(&values, &factors, &mut out).unwrap();
             assert_eq!(out.map(bits), [(2, 2); 4]);
@@ -95,7 +141,7 @@ macro_rules! check_precision {
             assert_eq!(out.map(bits), [(sign, 2); 4]);
 
             assert!(interval::checked_div_into(&values, &[Interval::ZERO; 4], &mut out).is_err());
-            assert_eq!(read_control(), altered);
+            assert!(control_matches(read_control(), altered));
         }
     };
 }

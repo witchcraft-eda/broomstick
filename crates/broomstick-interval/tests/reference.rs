@@ -79,6 +79,36 @@ macro_rules! reference {
                     );
                 }
             }
+
+            #[cfg(feature = "exact")]
+            #[test]
+            fn bounded_high_precision_elementary_functions() {
+                for line in include_str!("fixtures/enclosure_elem_reference.txt")
+                    .lines()
+                    .filter(|s| !s.starts_with('#'))
+                {
+                    let c: Vec<_> = line.split_whitespace().collect();
+
+                    if c[0] != stringify!($bits).trim_start_matches('u') {
+                        continue;
+                    }
+
+                    let x = Interval::point(decode(c[2])).unwrap();
+                    let actual = match c[1] {
+                        "exp" => x.exp(),
+                        "ln" => x.ln().unwrap(),
+                        "tan" => x.tan().unwrap(),
+                        "atan" => x.atan(),
+                        _ => unreachable!(),
+                    };
+                    let reference = Interval::from_bounds(decode(c[3]), decode(c[4])).unwrap();
+
+                    assert!(
+                        reference.is_subset_of(actual),
+                        "{line}: {reference:?} outside {actual:?}"
+                    );
+                }
+            }
         }
     };
 }

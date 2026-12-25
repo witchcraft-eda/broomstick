@@ -463,4 +463,67 @@ mod tests {
         super::arch::set_control(original);
         assert_eq!(super::arch::control(), original);
     }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn x86_64_nearest_scope_restores_mxcsr_on_success_and_unwind() {
+        const DEFAULT_MXCSR: u32 = 0x1F80;
+        const UPWARD_FTZ_DAZ: u32 = 0x1F80 | (2 << 13) | (1 << 15) | (1 << 6);
+
+        fn read_mxcsr() -> u32 {
+            let mut value: u32 = 0;
+
+            // SAFETY: reads the thread-local MXCSR register into a stack slot.
+            unsafe {
+                std::arch::asm!(
+                    "stmxcsr [{ptr}]",
+                    ptr = in(reg) &mut value,
+                    options(nostack, preserves_flags)
+                );
+            }
+
+            value
+        }
+
+        fn write_mxcsr(value: u32) {
+            // SAFETY: updates only this thread's MXCSR control bits.
+            unsafe {
+                std::arch::asm!(
+                    "ldmxcsr [{ptr}]",
+                    ptr = in(reg) &value,
+                    options(nostack, preserves_flags)
+                );
+            }
+        }
+
+        struct Restore(u32);
+
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                write_mxcsr(self.0);
+            }
+        }
+
+        let original = read_mxcsr();
+        let _restore = Restore(original);
+
+        write_mxcsr(UPWARD_FTZ_DAZ);
+        let saved = read_mxcsr();
+
+        let pair = super::with_nearest("1.25", "2.5", |a, b| {
+            assert_eq!((a, b), ("1.25", "2.5"));
+            assert_eq!(read_mxcsr() & 0xFFC0, DEFAULT_MXCSR);
+            (a.len(), b.len())
+        });
+
+        assert_eq!(pair, (4, 3));
+        assert_eq!(read_mxcsr() & 0xFFC0, saved & 0xFFC0);
+
+        let result = std::panic::catch_unwind(|| {
+            super::with_nearest("", "", |_, _| panic!("nearest unwind"));
+        });
+
+        assert!(result.is_err());
+        assert_eq!(read_mxcsr() & 0xFFC0, saved & 0xFFC0);
+    }
 }

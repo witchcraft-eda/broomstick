@@ -142,4 +142,140 @@ for precision in [32,64]:
             upper = rounded(F(hi),precision)[1]
             rows.append(f'{precision} {op} {bits:x} {lower:x} {upper:x}')
 ROOT.joinpath('enclosure_trig_reference.txt').write_text('\n'.join(rows)+'\n')
-print('Wrote exact arithmetic and bounded high-precision trig fixtures.')
+
+def sqrt_iv(a):
+    assert a[0] >= 0
+    return (DOWN.sqrt(a[0]), UP.sqrt(a[1]))
+
+def ln2_iv():
+    inv3 = div(point(1), point(3))
+    inv9 = div(point(1), point(9))
+    power = inv3
+    total = point(0)
+    for j in range(500):
+        total = add(total, div(power, point(2 * j + 1)))
+        power = mul(power, inv9)
+    # Positive geometric tail bounded by (9 / 8) * first omitted term.
+    tail = mul(div(point(9), point(8)), div(power, point(1001)))[1]
+    return mul(point(2), (total[0], UP.add(total[1], tail)))
+
+LN2 = ln2_iv()
+assert LN2[1] - LN2[0] < D('1e-440')
+
+def exp_ref_frac(x_dec):
+    if x_dec == 0:
+        return F(1), F(1)
+    k = int(round(float(x_dec) / math.log(2)))
+    r = sub(point(x_dec), mul(point(k), LN2))
+    assert r[0] > D('-0.4') and r[1] < D('0.4')
+    power = point(1)
+    total = point(1)
+    for j in range(1, 201):
+        power = div(mul(power, r), point(j))
+        total = add(total, power)
+    # Lagrange remainder for |r| < 0.4 after degree 200: 2 * 0.4^201 / 201! < 1e-450.
+    tail = D('1e-440')
+    assert F(2) * (F(2, 5) ** 201) / F(math.factorial(201)) < F(1, 10 ** 440)
+    lo_dec, hi_dec = add(total, (tail.copy_negate(), tail))
+    scale = F(1 << k) if k >= 0 else F(1, 1 << (-k))
+    return F(lo_dec) * scale, F(hi_dec) * scale
+
+def ln_ref_frac(val):
+    assert val > 0.0
+    if val == 1.0:
+        return F(0), F(0)
+    m, e = math.frexp(val)
+    if m < 0.7071067811865476:
+        m *= 2.0
+        e -= 1
+    m_iv = point(D.from_float(m))
+    t = div(sub(m_iv, point(1)), add(m_iv, point(1)))
+    assert t[0] > D('-0.18') and t[1] < D('0.18')
+    t2 = mul(t, t)
+    power = t
+    total = t
+    for j in range(1, 300):
+        power = mul(power, t2)
+        total = add(total, div(power, point(2 * j + 1)))
+    # Remainder bounded by |t|^601 / (601 * (1 - t^2)) < 0.18^601 / 500 < 1e-440.
+    assert (F(9, 50) ** 601) / F(500) < F(1, 10 ** 440)
+    tail = D('1e-440')
+    ln_m = mul(point(2), add(total, (tail.copy_negate(), tail)))
+    lo_dec, hi_dec = add(ln_m, mul(point(e), LN2))
+    return F(lo_dec), F(hi_dec)
+
+def tan_ref_frac(x_dec):
+    s = trig(x_dec, False)
+    c = trig(x_dec, True)
+    if c[0] > 0:
+        lo_dec, hi_dec = div(s, c)
+    else:
+        assert c[1] < 0
+        lo_dec, hi_dec = neg(div(s, neg(c)))
+    return F(lo_dec), F(hi_dec)
+
+def atan_unit_ref(u_iv):
+    # Independent half-angle reduction: atan(u) = 2 * atan(u / (1 + sqrt(1 + u^2))).
+    def half_angle(w):
+        return div(w, add(point(1), sqrt_iv(add(point(1), mul(w, w)))))
+
+    v = half_angle(half_angle(u_iv))
+    assert v[0] >= 0 and v[1] < D('0.2')
+    v2 = mul(v, v)
+    power = v
+    total = point(0)
+    for j in range(321):
+        term = div(power, point(2 * j + 1))
+        total = add(total, term if j % 2 == 0 else neg(term))
+        power = mul(power, v2)
+    tail = div(power, point(643))[1]
+    assert tail < D('1e-440')
+    return mul(point(4), add(total, (tail.copy_negate(), tail)))
+
+def atan_ref_frac(x_dec):
+    if x_dec == 0:
+        return F(0), F(0)
+    if x_dec < 0:
+        lo, hi = atan_ref_frac(x_dec.copy_negate())
+        return -hi, -lo
+    if x_dec <= 1:
+        lo_dec, hi_dec = atan_unit_ref(point(x_dec))
+    else:
+        half_pi = div(PI, point(2))
+        lo_dec, hi_dec = sub(half_pi, atan_unit_ref(div(point(1), point(x_dec))))
+    return F(lo_dec), F(hi_dec)
+
+assert abs(atan_ref_frac(D(1))[0] - F(PI[0]) / 4) < F(1, 10 ** 400)
+
+elem_rows = [
+    '# precision op input_bits reference_lower_bits reference_upper_bits',
+    '# 1200-digit directed Decimal intervals with proven series remainders for exp, ln, tan, atan.',
+]
+for precision in [32, 64]:
+    inf = 0x7f800000 if precision == 32 else 0x7ff0000000000000
+    pack_fmt = '!f' if precision == 32 else '!d'
+    to_bits = lambda v: int.from_bytes(struct.pack(pack_fmt, v), 'big')
+
+    exp_inputs = [1, to_bits(-1e-6), to_bits(1e-6), to_bits(0.0), to_bits(0.5), to_bits(-0.5), to_bits(1.0), to_bits(-1.0), to_bits(10.0), to_bits(-10.0)]
+    exp_inputs += [to_bits(80.0), to_bits(-80.0)] if precision == 32 else [to_bits(700.0), to_bits(-700.0)]
+    for bits in exp_inputs:
+        lo_f, hi_f = exp_ref_frac(D.from_float(value(bits, precision)))
+        elem_rows.append(f'{precision} exp {bits:x} {rounded(lo_f, precision)[0]:x} {rounded(hi_f, precision)[1]:x}')
+
+    ln_inputs = [1, to_bits(1e-20), to_bits(0.5), to_bits(1.0 - 1e-5), to_bits(1.0), to_bits(1.0 + 1e-5), to_bits(2.0), to_bits(10.0), to_bits(1e20), inf - 1]
+    for bits in ln_inputs:
+        lo_f, hi_f = ln_ref_frac(value(bits, precision))
+        elem_rows.append(f'{precision} ln {bits:x} {rounded(lo_f, precision)[0]:x} {rounded(hi_f, precision)[1]:x}')
+
+    tan_inputs = [1, to_bits(0.0), to_bits(1e-6), to_bits(-1e-6), to_bits(0.25), to_bits(-0.25), to_bits(1.0), to_bits(-1.0), to_bits(1.5), to_bits(-1.5), to_bits(3.0), to_bits(10.0)]
+    for bits in tan_inputs:
+        lo_f, hi_f = tan_ref_frac(D.from_float(value(bits, precision)))
+        elem_rows.append(f'{precision} tan {bits:x} {rounded(lo_f, precision)[0]:x} {rounded(hi_f, precision)[1]:x}')
+
+    atan_inputs = [1, to_bits(0.0), to_bits(1e-6), to_bits(-1e-6), to_bits(0.2), to_bits(-0.2), to_bits(0.5), to_bits(-0.5), to_bits(0.9), to_bits(1.0), to_bits(-1.0), to_bits(2.0), to_bits(-2.0), to_bits(1e10), inf - 1]
+    for bits in atan_inputs:
+        lo_f, hi_f = atan_ref_frac(D.from_float(value(bits, precision)))
+        elem_rows.append(f'{precision} atan {bits:x} {rounded(lo_f, precision)[0]:x} {rounded(hi_f, precision)[1]:x}')
+
+ROOT.joinpath('enclosure_elem_reference.txt').write_text('\n'.join(elem_rows) + '\n')
+print('Wrote exact arithmetic and bounded high-precision trig and elementary fixtures.')

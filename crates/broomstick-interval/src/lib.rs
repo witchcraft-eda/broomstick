@@ -21,6 +21,8 @@ mod hardware;
 mod kernel;
 
 use core::fmt::{self, Display};
+use core::hash::{Hash, Hasher};
+use core::iter::Sum;
 use core::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use kernel as k;
@@ -60,6 +62,9 @@ pub enum EnclosureError {
     InvalidDecimal,
 }
 
+/// Alias for [`EnclosureError`], matching the uniform `broomstick::<module>::Error` convention.
+pub type Error = EnclosureError;
+
 /// Closed real interval. Infinities denote unbounded directions.
 /// The empty interval propagates through arithmetic. Repeated occurrences
 /// of the same interval are independent, except in [Interval::square].
@@ -81,9 +86,25 @@ impl<F: EnclosureScalar> PartialEq for Interval<F> {
     }
 }
 
+impl<F: EnclosureScalar> Eq for Interval<F> {}
+
+impl<F: EnclosureScalar> Hash for Interval<F> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self.bounds {
+            None => 0u8.hash(state),
+            Some((a, b)) => {
+                1u8.hash(state);
+                let norm = |e: k::Endpoint<F>| if k::is_zero(e) { 0u64 } else { e.to_bits() };
+                norm(a).hash(state);
+                norm(b).hash(state);
+            }
+        }
+    }
+}
+
 /// Result of extended interval division, which may produce zero, one, or two
 /// disjoint enclosing intervals when the divisor contains zero.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub enum Split<F: EnclosureScalar> {
     /// No real quotient exists (empty operand or nonzero divided by `[0, 0]`).
     Empty,
@@ -91,6 +112,34 @@ pub enum Split<F: EnclosureScalar> {
     One(Interval<F>),
     /// Two disjoint enclosing intervals `(lower, upper)`.
     Two(Interval<F>, Interval<F>),
+}
+
+impl<F: EnclosureScalar> PartialEq for Split<F> {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Empty, Self::Empty) => true,
+            (Self::One(a), Self::One(b)) => a == b,
+            (Self::Two(a1, a2), Self::Two(b1, b2)) => a1 == b1 && a2 == b2,
+            _ => false,
+        }
+    }
+}
+
+impl<F: EnclosureScalar> Eq for Split<F> {}
+
+impl<F: EnclosureScalar> Hash for Split<F> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        core::mem::discriminant(self).hash(state);
+
+        match self {
+            Self::Empty => {}
+            Self::One(a) => a.hash(state),
+            Self::Two(a, b) => {
+                a.hash(state);
+                b.hash(state);
+            }
+        }
+    }
 }
 
 impl<F: EnclosureScalar> Interval<F> {
@@ -730,6 +779,18 @@ impl<F: EnclosureScalar> SubAssign for Interval<F> {
 impl<F: EnclosureScalar> MulAssign for Interval<F> {
     fn mul_assign(&mut self, rhs: Self) {
         *self = *self * rhs;
+    }
+}
+
+impl<F: EnclosureScalar> Sum for Interval<F> {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::ZERO, Add::add)
+    }
+}
+
+impl<'a, F: EnclosureScalar> Sum<&'a Self> for Interval<F> {
+    fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
+        iter.copied().sum()
     }
 }
 

@@ -1,4 +1,8 @@
-use broomstick_interval::{BatchError, EnclosureError, Interval, Split, checked_div_into, dot};
+use std::collections::HashSet;
+
+use broomstick_interval::{
+    BatchError, EnclosureError, Error, Interval, Split, checked_div_into, dot,
+};
 
 #[cfg(feature = "exact")]
 #[test]
@@ -297,4 +301,47 @@ fn preflight_prevents_partial_writes() {
     ));
     assert_eq!(a, out);
     assert_eq!(dot(&a, &a).unwrap(), Interval::point(8.).unwrap());
+}
+
+#[test]
+fn error_alias_eq_hash_and_iterator_sum_ergonomics() {
+    let err: Error = Interval::<f64>::point(f64::NAN).unwrap_err();
+
+    assert_eq!(err, EnclosureError::NaN);
+
+    let pos_zero = Interval::point(0.0_f64).unwrap();
+    let neg_zero = Interval::point(-0.0_f64).unwrap();
+    let mut set = HashSet::new();
+
+    assert!(set.insert(pos_zero));
+    assert!(!set.insert(neg_zero));
+    assert!(set.insert(Interval::empty()));
+    assert!(set.insert(Interval::entire()));
+    assert_eq!(set.len(), 3);
+
+    let mut split_set = HashSet::new();
+
+    assert!(split_set.insert(Split::Empty));
+    assert!(split_set.insert(Split::One(pos_zero)));
+    assert!(!split_set.insert(Split::One(neg_zero)));
+    assert_eq!(split_set.len(), 2);
+
+    let items = [
+        Interval::point(1.0_f64).unwrap(),
+        Interval::from_bounds(2.0, 3.0).unwrap(),
+        Interval::point(4.0).unwrap(),
+    ];
+
+    assert_eq!(
+        items.iter().sum::<Interval<f64>>(),
+        Interval::from_bounds(7.0, 8.0).unwrap()
+    );
+    assert_eq!(
+        items.into_iter().sum::<Interval<f64>>(),
+        Interval::from_bounds(7.0, 8.0).unwrap()
+    );
+    assert_eq!(
+        core::iter::empty::<Interval<f32>>().sum::<Interval<f32>>(),
+        Interval::ZERO
+    );
 }

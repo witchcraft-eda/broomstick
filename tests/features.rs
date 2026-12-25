@@ -195,3 +195,49 @@ fn differentiate_a_curve() {
     let slope = broomstick::differentiation::central(|x| x * x, 3.0, 0.5).unwrap();
     assert_eq!(slope, 6.0);
 }
+
+#[cfg(feature = "core")]
+#[test]
+fn prelude_exports_core_traits_and_types() {
+    use broomstick::prelude::*;
+
+    fn hypot_like<T: Float>(a: T, b: T) -> T {
+        (a * a + b * b).sqrt()
+    }
+
+    assert_eq!(hypot_like(3.0_f64, 4.0), 5.0);
+    assert!(f64::zero().is_zero());
+    assert!(f64::one().is_one());
+    let dd = DoubleDouble::from(1.0) + DoubleDouble::from(2.0);
+    assert_eq!(dd.rounded(), 3.0);
+    let s = Scaled::new(2.0_f64) + Scaled::new(3.0);
+    assert_eq!(s.rounded(), 5.0);
+}
+
+#[cfg(all(feature = "sum", feature = "complex", feature = "views"))]
+#[test]
+fn prelude_exports_sum_complex_and_views() {
+    use broomstick::prelude::*;
+
+    let values = [
+        Complex64::new(1e16, 1.0),
+        Complex64::new(1.0, 2.0),
+        Complex64::new(-1e16, -1.0),
+    ];
+    let total = values.iter().sum_with::<broomstick::sum::Neumaier>();
+    assert_eq!(total, Complex::new(1.0, 2.0));
+
+    let view: VectorView<'_, Complex64> = values.as_slice().into();
+    assert_eq!(view.len(), 3);
+}
+
+#[cfg(all(feature = "interval", feature = "serde"))]
+#[test]
+fn root_serde_feature_enables_interval_serialization() {
+    use broomstick::prelude::Interval;
+
+    let x = Interval::from_bounds(1.0_f64, 2.5).unwrap();
+    let json = serde_json::to_string(&x).unwrap();
+    let decoded: Interval<f64> = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, x);
+}

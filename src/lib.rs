@@ -80,3 +80,24 @@ pub mod differentiation {
     #[doc(inline)]
     pub use broomstick_differentiation::*;
 }
+
+/// Commonly used traits and core types for convenient glob imports.
+pub mod prelude {
+    #[cfg(feature = "core")]
+    pub use crate::core::{
+        Arithmetic, Conjugate, DoubleDouble, Elementary, Field, Float, Magnitude, One, Real,
+        Scalar, Scaled, Zero,
+    };
+
+    #[cfg(feature = "sum")]
+    pub use crate::sum::SumExt;
+
+    #[cfg(feature = "complex")]
+    pub use crate::complex::{Complex, Complex32, Complex64};
+
+    #[cfg(feature = "interval")]
+    pub use crate::interval::Interval;
+
+    #[cfg(feature = "views")]
+    pub use crate::views::{MatrixView, MatrixViewMut, VectorView, VectorViewMut};
+}

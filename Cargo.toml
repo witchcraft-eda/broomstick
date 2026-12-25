@@ -50,7 +50,11 @@ roots = ["dep:broomstick-roots", "core"]
 simd = ["dep:broomstick-simd", "sum"]
 differentiation = ["dep:broomstick-differentiation", "core", "views"]
 full = ["core", "differentiation", "sum", "complex", "views", "interpolation", "interval", "quadrature", "roots", "simd"]
-serde = ["broomstick-complex?/serde", "broomstick-interpolation?/serde"]
+serde = [
+    "broomstick-complex?/serde",
+    "broomstick-interpolation?/serde",
+    "broomstick-interval?/serde",
+]
 
 [dependencies]
 broomstick-differentiation = { workspace = true, optional = true }
@@ -63,6 +67,9 @@ broomstick-interval = { workspace = true, optional = true }
 broomstick-quadrature = { workspace = true, optional = true }
 broomstick-roots = { workspace = true, optional = true }
 broomstick-simd = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [[bench]]
 name = "numerics"

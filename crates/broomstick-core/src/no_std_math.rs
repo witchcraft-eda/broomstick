@@ -27,34 +27,53 @@ pub(crate) const fn dekker_two_prod_err(a: f64, b: f64, p: f64) -> f64 {
 
 /// Pure-Rust `mul_add` fallback for `f64`.
 ///
-/// Uses Dekker splitting when inputs fit safely so `two_prod(a, b)` remains
-/// accurate in `no_std`; falls back to `a * b + c` near extreme exponents.
+/// Uses Dekker splitting directly in the safe normal band and prescales via
+/// exact power-of-two decomposition at extreme exponents so `two_prod(a, b)`
+/// retains exact residuals and intermediate product overflow does not corrupt
+/// finite fused sums.
 #[inline]
 pub(crate) fn f64_mul_add(a: f64, b: f64, c: f64) -> f64 {
-    if !a.is_finite() || !b.is_finite() || !c.is_finite() {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() || a == 0.0 || b == 0.0 {
         return a * b + c;
     }
 
-    let p = a * b;
-
-    if !p.is_finite() {
-        return p + c;
-    }
-
-    // Check that Dekker splitting of `a` and `b` cannot overflow or lose bits to subnormals.
     let aa = a.abs();
     let ba = b.abs();
 
+    // Fast path: Dekker splitting cannot overflow or lose bits to subnormals.
     if (1e-145..=1e145).contains(&aa) && (1e-145..=1e145).contains(&ba) {
+        let p = a * b;
         let err = dekker_two_prod_err(a, b, p);
         let sum = p + c;
         let v = sum - p;
         let sum_err = (p - (sum - v)) + (c - v);
 
-        sum + (sum_err + err)
-    } else {
-        p + c
+        return sum + (sum_err + err);
     }
+
+    // Prescale both factors into [1.0, 2.0) so the two-product decomposition
+    // `(pm + em) * 2^pe` is exact across the full IEEE-754 exponent range.
+    let (am, ae) = crate::scaled::decompose(a);
+    let (bm, be) = crate::scaled::decompose(b);
+    let pm = am * bm;
+    let em = dekker_two_prod_err(am, bm, pm);
+    let pe = ae + be;
+
+    if c == 0.0 {
+        return crate::scaled::scale_pow2(pm, pe) + c;
+    }
+
+    let (cm, ce) = crate::scaled::decompose(c);
+    let shift = if pe >= ce { pe } else { ce };
+    let p_s = crate::scaled::scale_pow2(pm, pe - shift);
+    let e_s = crate::scaled::scale_pow2(em, pe - shift);
+    let c_s = crate::scaled::scale_pow2(cm, ce - shift);
+
+    let sum = p_s + c_s;
+    let v = sum - p_s;
+    let sum_err = (p_s - (sum - v)) + (c_s - v);
+
+    crate::scaled::scale_pow2(sum + (sum_err + e_s), shift)
 }
 
 /// Pure-Rust `mul_add` fallback for `f32`, computed in `f64` for full accuracy.
@@ -174,7 +193,7 @@ pub(crate) fn f64_sqrt(x: f64) -> f64 {
     let mut y = 0.41731 + 0.59016 * m;
 
     for _ in 0..6 {
-        y = 0.5 * (y + m / y);
+        y = y.midpoint(m / y);
     }
 
     crate::scaled::scale_pow2(y, e >> 1)
@@ -256,25 +275,7 @@ pub(crate) fn f64_powi(mut base: f64, exp: i32) -> f64 {
     acc
 }
 
-pub(crate) fn f64_exp(x: f64) -> f64 {
-    const LN2_HI: f64 = 0.693_147_180_369_123_8;
-    const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
-
-    if x.is_nan() {
-        return f64::NAN;
-    }
-
-    if x > 709.782_712_893_384 {
-        return f64::INFINITY;
-    }
-
-    if x < -745.133_219_101_941_2 {
-        return 0.0;
-    }
-
-    let k = f64_round(x * LOG2_E);
-    let r = (x - k * LN2_HI) - k * LN2_LO;
-
+fn f64_exp_poly(r: f64) -> f64 {
     // Degree-13 Taylor polynomial on |r| <= ln(2)/2 ≈ 0.3466 gives < 0.5 ULP error.
     let mut poly = 1.0 / 6_227_020_800.0;
 
@@ -296,7 +297,33 @@ pub(crate) fn f64_exp(x: f64) -> f64 {
         poly = poly * r + inv;
     }
 
-    crate::scaled::scale_pow2(poly, k as i32)
+    poly
+}
+
+fn f64_exp_shift(x: f64, shift: i32) -> f64 {
+    const LN2_HI: f64 = 0.693_147_180_369_123_8;
+    const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
+
+    if x.is_nan() {
+        return f64::NAN;
+    }
+
+    if x > 709.782_712_893_384 + f64::from(shift.saturating_neg()) * LN_2 + 1.0 {
+        return f64::INFINITY;
+    }
+
+    if x < -745.133_219_101_941_2 + f64::from(shift.saturating_neg()) * LN_2 - 1.0 {
+        return 0.0;
+    }
+
+    let k = f64_round(x * LOG2_E);
+    let r = (x - k * LN2_HI) - k * LN2_LO;
+
+    crate::scaled::scale_pow2(f64_exp_poly(r), (k as i32).saturating_add(shift))
+}
+
+pub(crate) fn f64_exp(x: f64) -> f64 {
+    f64_exp_shift(x, 0)
 }
 
 pub(crate) fn f64_exp2(x: f64) -> f64 {
@@ -319,9 +346,32 @@ pub(crate) fn f64_exp2(x: f64) -> f64 {
 }
 
 pub(crate) fn f64_exp_m1(x: f64) -> f64 {
-    if x.abs() < 1e-4 {
-        let x2 = x * x;
-        x + x2 * (0.5 + x * (1.0 / 6.0 + x * (1.0 / 24.0 + x * (1.0 / 120.0 + x / 720.0))))
+    if x == 0.0 || x.is_nan() {
+        return x;
+    }
+
+    if x.abs() < 0.35 {
+        // Degree-13 Taylor series for (exp(x) - 1) / x avoids cancellation near 0.
+        let mut poly = 1.0 / 6_227_020_800.0;
+
+        for inv in [
+            1.0 / 479_001_600.0,
+            1.0 / 39_916_800.0,
+            1.0 / 3_628_800.0,
+            1.0 / 362_880.0,
+            1.0 / 40_320.0,
+            1.0 / 5_040.0,
+            1.0 / 720.0,
+            1.0 / 120.0,
+            1.0 / 24.0,
+            1.0 / 6.0,
+            0.5,
+            1.0,
+        ] {
+            poly = poly * x + inv;
+        }
+
+        x * poly
     } else {
         f64_exp(x) - 1.0
     }
@@ -370,10 +420,17 @@ pub(crate) fn f64_ln_1p(x: f64) -> f64 {
         return f64::NEG_INFINITY;
     }
 
-    if x.abs() < 1e-4 {
+    if x.abs() < 0.3 {
+        // |u| = |x / (2 + x)| <= 0.3 / 1.7 ≈ 0.1765, matching f64_ln's convergence band.
         let u = x / (2.0 + x);
         let u2 = u * u;
-        2.0 * u * (1.0 + u2 * (1.0 / 3.0 + u2 * (1.0 / 5.0 + u2 * (1.0 / 7.0 + u2 / 9.0))))
+        let mut poly = 1.0 / 23.0;
+
+        for d in [21.0, 19.0, 17.0, 15.0, 13.0, 11.0, 9.0, 7.0, 5.0, 3.0, 1.0] {
+            poly = poly * u2 + (1.0 / d);
+        }
+
+        2.0 * u * poly
     } else {
         f64_ln(1.0 + x)
     }
@@ -389,6 +446,50 @@ pub(crate) fn f64_log10(x: f64) -> f64 {
 
 pub(crate) fn f64_log(x: f64, base: f64) -> f64 {
     f64_ln(x) / f64_ln(base)
+}
+
+fn f64_pow_positive(x: f64, y: f64) -> f64 {
+    use crate::compensated::DoubleDouble;
+    use crate::identity::One;
+
+    const LN2_DD: DoubleDouble = DoubleDouble::new(LN_2, 2.319_046_813_846_299_6e-17);
+
+    let (mut m, mut e) = crate::scaled::decompose(x);
+
+    if m > core::f64::consts::SQRT_2 {
+        m *= 0.5;
+        e += 1;
+    }
+
+    // Compute ln(x) in double-double precision so y * ln(x) retains > 53 fractional
+    // bits even when |y * ln(x)| reaches 700.
+    let m_dd = DoubleDouble::from(m);
+    let t = (m_dd - DoubleDouble::ONE) / (m_dd + DoubleDouble::ONE);
+    let t2 = t * t;
+    let mut poly = DoubleDouble::ONE / DoubleDouble::from(29.0);
+
+    for d in [
+        27.0, 25.0, 23.0, 21.0, 19.0, 17.0, 15.0, 13.0, 11.0, 9.0, 7.0, 5.0, 3.0, 1.0,
+    ] {
+        poly = poly * t2 + (DoubleDouble::ONE / DoubleDouble::from(d));
+    }
+
+    let ln_x = DoubleDouble::from(f64::from(e)) * LN2_DD + DoubleDouble::from(2.0) * t * poly;
+    let z = DoubleDouble::from(y) * ln_x;
+
+    if z.rounded() > 710.5 {
+        return f64::INFINITY;
+    }
+
+    if z.rounded() < -746.0 {
+        return 0.0;
+    }
+
+    let k = f64_round(z.rounded() * LOG2_E);
+    let r = z - DoubleDouble::from(k) * LN2_DD;
+    let poly = f64_exp_poly(r.rounded());
+
+    crate::scaled::scale_pow2(poly + poly * r.lo(), k as i32)
 }
 
 pub(crate) fn f64_powf(x: f64, y: f64) -> f64 {
@@ -408,28 +509,55 @@ pub(crate) fn f64_powf(x: f64, y: f64) -> f64 {
         return if y > 0.0 { 0.0 } else { f64::INFINITY };
     }
 
+    if y.is_infinite() {
+        let ax = x.abs();
+
+        return if ax == 1.0 {
+            1.0
+        } else if (ax > 1.0) == (y > 0.0) {
+            f64::INFINITY
+        } else {
+            0.0
+        };
+    }
+
+    if x.is_infinite() {
+        let mag = if y > 0.0 { f64::INFINITY } else { 0.0 };
+
+        if x < 0.0 && y == f64_trunc(y) && (y * 0.5) != f64_trunc(y * 0.5) {
+            return -mag;
+        }
+
+        return mag;
+    }
+
     if x < 0.0 {
         if y == f64_trunc(y) {
-            let mag = f64_exp(y * f64_ln(-x));
+            let mag = f64_pow_positive(-x, y);
             let even = (y * 0.5) == f64_trunc(y * 0.5);
+
             return if even { mag } else { -mag };
         }
 
         return f64::NAN;
     }
 
-    f64_exp(y * f64_ln(x))
+    f64_pow_positive(x, y)
 }
 
 /// Simultaneous sine and cosine via quadrant reduction to `[-π/4, π/4]`.
 pub(crate) fn f64_sin_cos(x: f64) -> (f64, f64) {
-    // Cody-Waite reduction modulo π/2.
+    // Three-part Cody-Waite reduction modulo π/2 (33 + 33 + 53 = 119 bits).
     const PIO2_HI: f64 = 1.570_796_326_734_125_6;
-    const PIO2_MID: f64 = 6.077_100_506_506_192e-11;
+    const PIO2_MID: f64 = 6.077_100_506_303_966e-11;
     const PIO2_LO: f64 = 2.022_266_248_795_950_6e-21;
 
     if !x.is_finite() {
         return (f64::NAN, f64::NAN);
+    }
+
+    if x == 0.0 {
+        return (x, 1.0);
     }
 
     let q_f = f64_round(x * FRAC_2_PI);
@@ -438,15 +566,15 @@ pub(crate) fn f64_sin_cos(x: f64) -> (f64, f64) {
     let r2 = r * r;
 
     let s = r
-        * (1.0
-            + r2 * (-1.0 / 6.0
+        + (r * r2)
+            * (-1.0 / 6.0
                 + r2 * (1.0 / 120.0
                     + r2 * (-1.0 / 5_040.0
                         + r2 * (1.0 / 362_880.0
                             + r2 * (-1.0 / 39_916_800.0
                                 + r2 * (1.0 / 6_227_020_800.0
                                     + r2 * (-1.0 / 1_307_674_368_000.0
-                                        + r2 / 355_687_428_096_000.0))))))));
+                                        + r2 / 355_687_428_096_000.0)))))));
 
     let c = 1.0
         + r2 * (-0.5
@@ -561,14 +689,17 @@ pub(crate) fn f64_acos(x: f64) -> f64 {
 }
 
 pub(crate) fn f64_sinh(x: f64) -> f64 {
-    if x.abs() < 1e-4 {
-        let x2 = x * x;
-        x * (1.0 + x2 * (1.0 / 6.0 + x2 / 120.0))
-    } else if x.abs() > 20.0 {
-        0.5 * x.signum() * f64_exp(x.abs())
+    if x == 0.0 || x.is_nan() {
+        return x;
+    }
+
+    let ax = x.abs();
+
+    if ax > 20.0 {
+        x.signum() * f64_exp_shift(ax, -1)
     } else {
-        let e = f64_exp(x);
-        0.5 * (e - 1.0 / e)
+        let t = f64_exp_m1(ax);
+        x.signum() * t.midpoint(t / (t + 1.0))
     }
 }
 
@@ -576,10 +707,10 @@ pub(crate) fn f64_cosh(x: f64) -> f64 {
     let ax = x.abs();
 
     if ax > 20.0 {
-        0.5 * f64_exp(ax)
+        f64_exp_shift(ax, -1)
     } else {
         let e = f64_exp(ax);
-        0.5 * (e + 1.0 / e)
+        e.midpoint(1.0 / e)
     }
 }
 
@@ -608,7 +739,7 @@ pub(crate) fn f64_asinh(x: f64) -> f64 {
     let ax = x.abs();
     let r = if ax > 1e8 {
         f64_ln(ax) + LN_2
-    } else if ax < 1e-4 {
+    } else if ax < 2.0 {
         f64_ln_1p(ax + ax * ax / (1.0 + f64_sqrt(1.0 + ax * ax)))
     } else {
         f64_ln(ax + f64_sqrt(ax * ax + 1.0))
@@ -624,6 +755,9 @@ pub(crate) fn f64_acosh(x: f64) -> f64 {
 
     if x > 1e8 {
         f64_ln(x) + LN_2
+    } else if x < 2.0 {
+        let t = x - 1.0;
+        f64_ln_1p(t + f64_sqrt(t * (x + 1.0)))
     } else {
         f64_ln(x + f64_sqrt((x - 1.0) * (x + 1.0)))
     }
@@ -643,4 +777,219 @@ pub(crate) fn f64_atanh(x: f64) -> f64 {
     }
 
     0.5 * f64_ln_1p((2.0 * x) / (1.0 - x))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ulp_distance(a: f64, b: f64) -> u64 {
+        if a.is_nan() && b.is_nan() {
+            return 0;
+        }
+
+        if a == b {
+            return 0;
+        }
+
+        if !a.is_finite() || !b.is_finite() || a.is_sign_negative() != b.is_sign_negative() {
+            return u64::MAX;
+        }
+
+        a.to_bits().abs_diff(b.to_bits())
+    }
+
+    #[test]
+    fn mul_add_preserves_exact_two_prod_residuals_at_extreme_exponents() {
+        let pairs = [
+            (1.0 + 1e-10, 1.0 + 3e-11),
+            (1e200, 1e-100),
+            (1e-200, 1e100),
+            (1e250 * 1.3, 1e-250 * 1.7),
+            (1e-300 * 1.1, 1e300 * 1.9),
+            (f64::MIN_POSITIVE, 1.0 + f64::EPSILON),
+            (f64::from_bits(0x0000_0000_0010_0003), 1e100),
+            (1e300, 1e-300 * PI),
+        ];
+
+        for (a, b) in pairs {
+            let p = a * b;
+            let got = f64_mul_add(a, b, -p);
+            let expected = a.mul_add(b, -p);
+
+            assert_eq!(
+                got.to_bits(),
+                expected.to_bits(),
+                "two_prod mismatch for ({a:e}, {b:e})"
+            );
+        }
+
+        // Intermediate product overflow where the fused sum remains finite.
+        assert_eq!(f64_mul_add(f64::MAX, 2.0, -f64::MAX), f64::MAX);
+        assert_eq!(f64_mul_add(-f64::MAX, 2.0, f64::MAX), -f64::MAX);
+
+        // Signed-zero propagation.
+        assert!(f64_mul_add(-0.0, 1.0, -0.0).is_sign_negative());
+        assert!(f64_mul_add(0.0, 1.0, -0.0).is_sign_positive());
+    }
+
+    #[test]
+    fn elementary_and_rounding_functions_match_std_within_tight_ulp_bounds() {
+        // Rounding and Euclidean operations.
+        for x in [
+            -3.5, -2.5, -1.5, -0.5, -0.0, 0.0, 0.5, 1.5, 2.5, 3.5, 1e16, -1e16,
+        ] {
+            assert_eq!(f64_trunc(x).to_bits(), x.trunc().to_bits());
+            assert_eq!(f64_floor(x).to_bits(), x.floor().to_bits());
+            assert_eq!(f64_ceil(x).to_bits(), x.ceil().to_bits());
+            assert_eq!(f64_round(x).to_bits(), x.round().to_bits());
+            assert_eq!(
+                f64_round_ties_even(x).to_bits(),
+                x.round_ties_even().to_bits()
+            );
+        }
+
+        // sqrt, cbrt, hypot across subnormals and extremes.
+        for x in [
+            -0.0_f64,
+            0.0,
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            0.25,
+            2.0,
+            PI,
+            1e200,
+            f64::MAX,
+        ] {
+            assert!(
+                ulp_distance(f64_sqrt(x), x.sqrt()) <= 1,
+                "sqrt({x:e}): got {:e}, expected {:e}",
+                f64_sqrt(x),
+                x.sqrt()
+            );
+            assert!(
+                ulp_distance(f64_cbrt(x), x.cbrt()) <= 2,
+                "cbrt({x:e}): got {:e}, expected {:e}",
+                f64_cbrt(x),
+                x.cbrt()
+            );
+            assert!(ulp_distance(f64_cbrt(-x), (-x).cbrt()) <= 2, "cbrt(-{x:e})");
+        }
+
+        assert_eq!(f64_sqrt(-0.0).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(f64_hypot(f64::NAN, f64::INFINITY), f64::INFINITY);
+        assert!(ulp_distance(f64_hypot(1e200, 1e200), 1e200_f64.hypot(1e200)) <= 2);
+        assert!(ulp_distance(f64_hypot(1e-200, 1e-200), 1e-200_f64.hypot(1e-200)) <= 2);
+
+        // exp, exp2, exp_m1.
+        for x in [
+            -740.0_f64, -100.0, -1.0, -0.01, -2e-4, -1e-6, -0.0, 0.0, 1e-6, 2e-4, 0.01, 1.0, 100.0,
+            709.0,
+        ] {
+            assert!(
+                ulp_distance(f64_exp(x), x.exp()) <= 4,
+                "exp({x}): got {:e}, expected {:e}",
+                f64_exp(x),
+                x.exp()
+            );
+            assert!(
+                ulp_distance(f64_exp_m1(x), x.exp_m1()) <= 4,
+                "exp_m1({x}): got {:e}, expected {:e}",
+                f64_exp_m1(x),
+                x.exp_m1()
+            );
+        }
+
+        assert_eq!(f64_exp_m1(-0.0).to_bits(), (-0.0_f64).to_bits());
+
+        for x in [-1070.0_f64, -10.5, -0.25, 0.0, 0.5, 10.25, 1023.0] {
+            assert!(
+                ulp_distance(f64_exp2(x), x.exp2()) <= 4,
+                "exp2({x}): got {:e}, expected {:e}",
+                f64_exp2(x),
+                x.exp2()
+            );
+        }
+
+        // ln, ln_1p, log2, log10.
+        for x in [
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            1e-100,
+            0.5,
+            1.0,
+            2.0,
+            1e100,
+            f64::MAX,
+        ] {
+            assert!(
+                ulp_distance(f64_ln(x), x.ln()) <= 4,
+                "ln({x:e}): got {:e}, expected {:e}",
+                f64_ln(x),
+                x.ln()
+            );
+            assert!(ulp_distance(f64_log2(x), x.log2()) <= 6, "log2({x:e})");
+            assert!(ulp_distance(f64_log10(x), x.log10()) <= 6, "log10({x:e})");
+        }
+
+        for x in [
+            -0.99_f64, -0.5, -0.01, -2e-4, -1e-8, -0.0, 0.0, 1e-8, 2e-4, 0.01, 0.5, 10.0,
+        ] {
+            assert!(ulp_distance(f64_ln_1p(x), x.ln_1p()) <= 4, "ln_1p({x})");
+        }
+
+        assert_eq!(f64_ln_1p(-0.0).to_bits(), (-0.0_f64).to_bits());
+
+        // Trig & inverse trig.
+        for i in -100..=100 {
+            let x = f64::from(i) * 0.137;
+            let (s, c) = f64_sin_cos(x);
+
+            assert!(ulp_distance(s, x.sin()) <= 4, "sin({x})");
+            assert!(ulp_distance(c, x.cos()) <= 4, "cos({x})");
+            assert!(ulp_distance(f64_tan(x), x.tan()) <= 8, "tan({x})");
+            assert!(ulp_distance(f64_atan(x), x.atan()) <= 4, "atan({x})");
+        }
+
+        assert_eq!(f64_sin_cos(-0.0).0.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(f64_sin_cos(-0.0).1, 1.0);
+
+        for x in [-1.0_f64, -0.9, -0.5, -0.1, 0.0, 0.1, 0.5, 0.9, 1.0] {
+            assert!(ulp_distance(f64_asin(x), x.asin()) <= 4, "asin({x})");
+            assert!(ulp_distance(f64_acos(x), x.acos()) <= 4, "acos({x})");
+        }
+
+        // Hyperbolic including extreme range (700 < |x| < 710.47) and near-zero transition.
+        for x in [
+            -710.0_f64, -25.0, -1.0, -0.01, -2e-4, -1e-6, 0.0, 1e-6, 2e-4, 0.01, 1.0, 25.0, 710.0,
+        ] {
+            assert!(
+                ulp_distance(f64_sinh(x), x.sinh()) <= 6,
+                "sinh({x}): got {:e}, expected {:e}",
+                f64_sinh(x),
+                x.sinh()
+            );
+            assert!(
+                ulp_distance(f64_cosh(x), x.cosh()) <= 6,
+                "cosh({x}): got {:e}, expected {:e}",
+                f64_cosh(x),
+                x.cosh()
+            );
+            assert!(ulp_distance(f64_tanh(x), x.tanh()) <= 6, "tanh({x})");
+            assert!(ulp_distance(f64_asinh(x), x.asinh()) <= 6, "asinh({x})");
+        }
+
+        for x in [1.0_f64, 1.00001, 1.0001, 1.1, 2.0, 1e5, 1e12] {
+            assert!(ulp_distance(f64_acosh(x), x.acosh()) <= 6, "acosh({x})");
+        }
+
+        for x in [-0.999_f64, -0.5, -1e-6, 0.0, 1e-6, 0.5, 0.999] {
+            assert!(ulp_distance(f64_atanh(x), x.atanh()) <= 6, "atanh({x})");
+        }
+
+        // powf special cases.
+        assert_eq!(f64_powf(-1.0, f64::INFINITY), 1.0);
+        assert_eq!(f64_powf(-1.0, f64::NEG_INFINITY), 1.0);
+        assert!(ulp_distance(f64_powf(2.5, 3.7), 2.5_f64.powf(3.7)) <= 8);
+    }
 }

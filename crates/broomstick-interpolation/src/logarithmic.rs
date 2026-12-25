@@ -1,4 +1,188 @@
-use super::{Error, finite, lerp};
+use super::{Axis, Boundary, Cursor, Curve, Error, Interpolation, finite, lerp};
+
+/// Axis scaling mode for logarithmic curves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum LogScale {
+    /// Linear ordinate axis (e.g. Bode magnitude in dB or phase in degrees).
+    Linear,
+    /// Logarithmic ordinate axis (e.g. power-law noise spectral density).
+    Log,
+}
+
+/// 1D curve over a positive logarithmic independent axis (`ln(x)`), supporting
+/// either a linear ordinate (Bode plots) or a logarithmic ordinate (power-law
+/// spectral densities).
+#[derive(Clone, Debug)]
+pub struct LogCurve {
+    inner: Curve,
+    y_scale: LogScale,
+    x_domain: (f64, f64),
+}
+
+impl LogCurve {
+    /// Construct a logarithmic-x curve from owned knots and samples.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, non-positive knots, non-positive samples when
+    /// `y_scale == LogScale::Log`, mismatched counts, non-finite inputs, and
+    /// open periodic seams.
+    pub fn new(
+        axis: Axis,
+        values: Vec<f64>,
+        y_scale: LogScale,
+        kind: Interpolation,
+    ) -> Result<Self, Error> {
+        Self::from_slices(&axis.knots, &values, axis.boundary, y_scale, kind)
+    }
+
+    /// Construct a logarithmic-x curve from borrowed slices.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, non-positive knots, non-positive samples when
+    /// `y_scale == LogScale::Log`, mismatched counts, non-finite inputs, and
+    /// open periodic seams.
+    pub fn from_slices(
+        knots: &[f64],
+        values: &[f64],
+        boundary: Boundary,
+        y_scale: LogScale,
+        kind: Interpolation,
+    ) -> Result<Self, Error> {
+        super::validate_knots(0, knots.len(), |i| knots[i])?;
+        if knots[0] <= 0.0 {
+            return Err(Error::NonPositiveKnot);
+        }
+        super::validate_values(knots.len(), values.len(), |i| values[i])?;
+
+        let x_domain = (knots[0], knots[knots.len() - 1]);
+        let ln_knots: Vec<f64> = knots.iter().map(|&x| x.ln()).collect();
+
+        let transformed_y = match y_scale {
+            LogScale::Linear => values.to_vec(),
+            LogScale::Log => {
+                if values.iter().any(|&v| v <= 0.0) {
+                    return Err(Error::Outside);
+                }
+                values.iter().map(|&v| v.ln()).collect()
+            }
+        };
+
+        let inner = Curve::new(Axis::new(ln_knots, boundary), transformed_y, kind)?;
+        Ok(Self {
+            inner,
+            y_scale,
+            x_domain,
+        })
+    }
+
+    /// Inclusive `(min, max)` domain of the positive independent axis.
+    #[inline]
+    pub fn domain(&self) -> (f64, f64) {
+        self.x_domain
+    }
+
+    /// Scale used for the ordinate (`Linear` or `Log`).
+    #[inline]
+    pub fn y_scale(&self) -> LogScale {
+        self.y_scale
+    }
+
+    /// Interpolation mode used in transformed coordinates.
+    #[inline]
+    pub fn interpolation(&self) -> Interpolation {
+        self.inner.interpolation()
+    }
+
+    /// Interpolate the curve at a positive coordinate `x`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects nonfinite queries, `x <= 0.0`, and out-of-range queries under `Boundary::Reject`.
+    #[inline]
+    pub fn sample(&self, x: f64) -> Result<f64, Error> {
+        self.sample_with_cursor(x, &mut Cursor::default())
+    }
+
+    /// Interpolate the curve at a positive coordinate `x`, reusing a segment cursor.
+    ///
+    /// # Errors
+    ///
+    /// Rejects nonfinite queries, `x <= 0.0`, and out-of-range queries under `Boundary::Reject`.
+    #[inline]
+    pub fn sample_with_cursor(&self, x: f64, cursor: &mut Cursor) -> Result<f64, Error> {
+        if !x.is_finite() {
+            return Err(Error::NonFinite);
+        }
+        if x <= 0.0 {
+            return Err(Error::Outside);
+        }
+
+        let y = self.inner.sample_with_cursor(x.ln(), cursor)?;
+        match self.y_scale {
+            LogScale::Linear => Ok(y),
+            LogScale::Log => finite(y.exp()),
+        }
+    }
+
+    /// Interpolate a batch of positive coordinates into `out`, reusing one cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `xs.len() != out.len()`, or any lookup
+    /// error from [`Self::sample`].
+    pub fn sample_many(&self, xs: &[f64], out: &mut [f64]) -> Result<(), Error> {
+        if xs.len() != out.len() {
+            return Err(Error::SampleCount {
+                expected: xs.len(),
+                actual: out.len(),
+            });
+        }
+
+        let mut cursor = Cursor::default();
+        for (&x, dst) in xs.iter().zip(out.iter_mut()) {
+            *dst = self.sample_with_cursor(x, &mut cursor)?;
+        }
+
+        Ok(())
+    }
+
+    fn transform_target(&self, target: f64) -> Option<f64> {
+        if !target.is_finite() {
+            return None;
+        }
+        match self.y_scale {
+            LogScale::Linear => Some(target),
+            LogScale::Log => (target > 0.0).then(|| target.ln()),
+        }
+    }
+
+    /// Return all ascending coordinates `x` in [`Self::domain`] where the curve
+    /// equals `target`.
+    #[must_use]
+    pub fn crossings(&self, target: f64) -> Vec<f64> {
+        let Some(t) = self.transform_target(target) else {
+            return Vec::new();
+        };
+        let (lo, hi) = self.x_domain;
+        self.inner
+            .crossings(t)
+            .into_iter()
+            .map(|u| u.exp().clamp(lo, hi))
+            .collect()
+    }
+
+    /// Return the smallest coordinate `x` in [`Self::domain`] where the curve
+    /// equals `target`, without heap allocation.
+    #[must_use]
+    pub fn first_crossing(&self, target: f64) -> Option<f64> {
+        let t = self.transform_target(target)?;
+        let (lo, hi) = self.x_domain;
+        self.inner.first_crossing(t).map(|u| u.exp().clamp(lo, hi))
+    }
+}
 
 /// Logarithmic interpolation along both positive axes. The interval may be extrapolated.
 ///

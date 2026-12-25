@@ -1,14 +1,20 @@
+use core::ops::ControlFlow;
+
+use broomstick_core::poly::{cubic_roots, quadratic_roots};
+
 use super::cell::locate;
 use super::cubic::slopes;
+use super::spline::spline_slopes;
 use super::{
     Axis, Boundary, Cursor, Data, Error, Interpolation, Samples, SliceAxis, SliceData, finite,
     secant, validate,
 };
 
-/// Linear or shape-preserving piecewise cubic interpolation.
+/// Linear, shape-preserving piecewise cubic, or $C^2$ cubic spline interpolation.
 #[derive(Clone, Debug)]
 pub struct Curve<D = Data<1>> {
     data: D,
+    kind: Interpolation,
     tangents: Vec<f64>,
 }
 
@@ -60,17 +66,29 @@ impl<D: Samples<1>> Curve<D> {
     pub fn from_data(data: D, kind: Interpolation) -> Result<Self, Error> {
         validate(&data)?;
 
+        let periodic = data.boundary(0) == Boundary::Periodic;
         let tangents = match kind {
             Interpolation::Linear => vec![],
             Interpolation::MonotoneCubic => slopes(
                 data.count(0),
                 |i| data.knot(0, i),
                 |i| data.value(i),
-                data.boundary(0) == Boundary::Periodic,
+                periodic,
+            )?,
+            Interpolation::CubicSpline(boundary) => spline_slopes(
+                data.count(0),
+                |i| data.knot(0, i),
+                |i| data.value(i),
+                boundary,
+                periodic,
             )?,
         };
 
-        Ok(Self { data, tangents })
+        Ok(Self {
+            data,
+            kind,
+            tangents,
+        })
     }
 
     /// Borrow the original sample source.
@@ -90,11 +108,146 @@ impl<D: Samples<1>> Curve<D> {
     /// Interpolation mode used between knots.
     #[inline]
     pub fn interpolation(&self) -> Interpolation {
-        if self.tangents.is_empty() {
-            Interpolation::Linear
-        } else {
-            Interpolation::MonotoneCubic
+        self.kind
+    }
+
+    /// Return all ascending coordinates `x` inside [`Self::domain`] where the
+    /// curve equals `target`.
+    ///
+    /// Uses exact linear roots for [`Interpolation::Linear`] and analytic cubic
+    /// roots via [`broomstick_core::poly::cubic_roots`] for cubic Hermite
+    /// segments. Shared interior knot crossings are deduplicated. Non-finite
+    /// targets return an empty vector.
+    #[must_use]
+    pub fn crossings(&self, target: f64) -> Vec<f64> {
+        let mut out = Vec::new();
+        let _ = self.for_each_crossing(target, |x| {
+            out.push(x);
+            ControlFlow::Continue(())
+        });
+        out
+    }
+
+    /// Return the smallest coordinate `x` inside [`Self::domain`] where the
+    /// curve equals `target`, without heap allocation.
+    #[must_use]
+    pub fn first_crossing(&self, target: f64) -> Option<f64> {
+        let mut found = None;
+        let _ = self.for_each_crossing(target, |x| {
+            found = Some(x);
+            ControlFlow::Break(())
+        });
+        found
+    }
+
+    fn for_each_crossing(
+        &self,
+        target: f64,
+        mut emit: impl FnMut(f64) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        if !target.is_finite() {
+            return ControlFlow::Continue(());
         }
+
+        let n = self.data.count(0);
+        let mut last_emitted: Option<f64> = None;
+
+        let mut push_unique = |x: f64| -> ControlFlow<()> {
+            if last_emitted == Some(x) {
+                return ControlFlow::Continue(());
+            }
+            last_emitted = Some(x);
+            emit(x)
+        };
+
+        for i in 0..n - 1 {
+            let x0 = self.data.knot(0, i);
+            let x1 = self.data.knot(0, i + 1);
+            let h = x1 - x0;
+            let a = self.data.value(i);
+            let b = self.data.value(i + 1);
+
+            match self.kind {
+                Interpolation::Linear => {
+                    if a == target {
+                        push_unique(x0)?;
+                    }
+                    if b == target {
+                        push_unique(x1)?;
+                    } else if a != target && ((a < target) != (b < target)) {
+                        let t = (target - a) / (b - a);
+                        let x = if t <= 0.5 {
+                            t.mul_add(h, x0)
+                        } else {
+                            let s = (b - target) / (b - a);
+                            (-s).mul_add(h, x1)
+                        };
+                        push_unique(x.clamp(x0, x1))?;
+                    }
+                }
+                Interpolation::MonotoneCubic | Interpolation::CubicSpline(_) => {
+                    if matches!(self.kind, Interpolation::MonotoneCubic)
+                        && (target < a.min(b) || target > a.max(b))
+                    {
+                        continue;
+                    }
+
+                    let m = self.tangents[i];
+                    let k = self.tangents[i + 1];
+
+                    if a == target {
+                        push_unique(x0)?;
+                    }
+
+                    // Expand Hermite(t) - target = c3*t^3 + c2*t^2 + c1*t + c0 on t in [0, 1].
+                    let hm = h * m;
+                    let hk = h * k;
+                    let c0 = a - target;
+                    let c1 = hm;
+                    let c2 = 3.0 * (b - a) - (2.0 * hm + hk);
+                    let c3 = 2.0 * (a - b) + (hm + hk);
+
+                    if a == target && b == target {
+                        // Factor out t * (t - 1): remaining linear factor is c3*t + (c3 + c2) = 0.
+                        if c3 != 0.0 {
+                            let t = -(c3 + c2) / c3;
+                            if t > 0.0 && t < 1.0 {
+                                let x = map_unit_to_segment(x0, x1, h, t);
+                                push_unique(x)?;
+                            }
+                        }
+                    } else if a == target {
+                        for t in quadratic_roots(c3, c2, c1) {
+                            if t > 0.0 && t < 1.0 {
+                                let x = map_unit_to_segment(x0, x1, h, t);
+                                push_unique(x)?;
+                            }
+                        }
+                    } else if b == target {
+                        // Factor out (t - 1): c3*t^2 + (c3 + c2)*t - c0 = 0.
+                        for t in quadratic_roots(c3, c3 + c2, -c0) {
+                            if t > 0.0 && t < 1.0 {
+                                let x = map_unit_to_segment(x0, x1, h, t);
+                                push_unique(x)?;
+                            }
+                        }
+                    } else {
+                        for t in cubic_roots(c3, c2, c1, c0) {
+                            if t > 0.0 && t < 1.0 {
+                                let x = map_unit_to_segment(x0, x1, h, t);
+                                push_unique(x)?;
+                            }
+                        }
+                    }
+
+                    if b == target {
+                        push_unique(x1)?;
+                    }
+                }
+            }
+        }
+
+        ControlFlow::Continue(())
     }
 
     /// Interpolate a batch of coordinates into `out`, reusing a single segment cursor
@@ -229,7 +382,10 @@ impl<D: Samples<1>> Curve<D> {
 
         let (m, k) = (self.tangents[i], self.tangents[i + 1]);
 
-        let (value, slope) = cell.cubic::<SLOPE>(a, b, m, k);
+        let (value, slope) = match self.kind {
+            Interpolation::MonotoneCubic => cell.cubic::<SLOPE, true>(a, b, m, k),
+            _ => cell.cubic::<SLOPE, false>(a, b, m, k),
+        };
         Ok((value, if SLOPE { convert(0., slope, 1.) } else { 0. }))
     }
 
@@ -245,6 +401,16 @@ impl<D: Samples<1>> Curve<D> {
             },
         })
     }
+}
+
+#[inline]
+fn map_unit_to_segment(x0: f64, x1: f64, h: f64, t: f64) -> f64 {
+    let x = if t <= 0.5 {
+        t.mul_add(h, x0)
+    } else {
+        (-(1.0 - t)).mul_add(h, x1)
+    };
+    x.clamp(x0, x1)
 }
 
 /// One interval of a piecewise linear or Hermite curve.

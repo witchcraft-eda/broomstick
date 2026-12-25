@@ -79,7 +79,27 @@ impl Cell {
     }
 
     #[inline]
-    pub(super) fn cubic<const SLOPE: bool>(self, a: f64, b: f64, m: f64, k: f64) -> (f64, f64) {
+    pub(super) fn unit_pair(self) -> (f64, f64) {
+        if self.from_right {
+            (1. - self.t, self.t)
+        } else {
+            (self.t, 1. - self.t)
+        }
+    }
+
+    #[inline]
+    pub(super) fn extension_offset(self) -> Option<f64> {
+        self.extension.map(|ext| ext.x - ext.endpoint)
+    }
+
+    #[inline]
+    pub(super) fn cubic<const SLOPE: bool, const CLAMP: bool>(
+        self,
+        a: f64,
+        b: f64,
+        m: f64,
+        k: f64,
+    ) -> (f64, f64) {
         if let Some(extension) = self.extension {
             let (value, slope) = if self.from_right { (b, k) } else { (a, m) };
             return (extension.evaluate(value, slope), slope);
@@ -94,8 +114,12 @@ impl Cell {
         };
 
         // A shape-preserving segment stays between its endpoint values.
-        // Bound the final rounding error without restricting generic Hermite curves.
-        let value = value.clamp(a.min(b), a.max(b));
+        // Unconstrained splines (CLAMP = false) may legitimately overshoot.
+        let value = if CLAMP {
+            value.clamp(a.min(b), a.max(b))
+        } else {
+            value
+        };
 
         (value, if self.clamped { 0. } else { slope })
     }

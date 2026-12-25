@@ -7,16 +7,24 @@
 //! For typed or externally owned tables, implement [`Samples`] and use
 //! [`Curve::from_data`] or [`Grid::from_data`].
 
+mod bicubic;
 mod cell;
+#[cfg(feature = "complex")]
+mod complex;
 mod cubic;
 mod curve;
 mod grid;
 mod logarithmic;
+mod spline;
 
+pub use bicubic::BicubicGrid;
+#[cfg(feature = "complex")]
+pub use complex::{ComplexCurve, ComplexInterpolation};
 pub use cubic::{clamp_hermite_slopes, hermite, pchip_slopes};
 pub use curve::{Curve, Segment};
 pub use grid::Grid;
-pub use logarithmic::{log_linear, log_log, log_ratio};
+pub use logarithmic::{LogCurve, LogScale, log_linear, log_log, log_ratio};
+pub use spline::SplineBoundary;
 
 /// An invalid table or a failed lookup. Axis and sample indices start at zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -104,13 +112,18 @@ pub enum Boundary {
 }
 
 /// Interpolation between adjacent knots on a curve.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Interpolation {
     /// Join knots with straight line segments.
     Linear,
-    /// Use piecewise cubic Hermite polynomials with shape-preserving slopes.
+    /// Use piecewise cubic Hermite polynomials with shape-preserving PCHIP slopes ($C^1$).
     MonotoneCubic,
+    /// Use a global $C^2$ cubic spline with the requested endpoint boundary condition.
+    ///
+    /// On a [`Boundary::Periodic`] axis, periodic $C^2$ continuity is enforced
+    /// automatically (nonfinite clamped slopes are still rejected).
+    CubicSpline(SplineBoundary),
 }
 
 /// Reusable hint. All indices are checked against the current grid on use.

@@ -11,8 +11,11 @@ description = "Shape-preserving interpolation and rectilinear grids"
 all-features = true
 
 [features]
+complex = ["dep:broomstick-complex"]
 serde = ["dep:serde"]
 
 [dependencies]
+broomstick-complex = { workspace = true, optional = true }
+broomstick-core.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 thiserror.workspace = true

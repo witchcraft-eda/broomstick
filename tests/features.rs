@@ -761,3 +761,100 @@ fn gp_lml_gradient_matches_reverse_tape_and_chains_with_log_ei() {
         .unwrap();
     assert!(grad_x.iter().all(|g| g.is_finite()));
 }
+
+#[cfg(all(
+    feature = "interpolation",
+    feature = "stats",
+    feature = "differentiation",
+    feature = "alloc",
+    feature = "serde"
+))]
+#[test]
+fn phase6_bs23_facade_integration_and_serde_validation() {
+    use broomstick::interpolation::{FidelityObservations, GpKernel, MultiFidelityGek};
+    use broomstick::stats::{
+        CusumConfig, MassMatrixAdaptation, NutsConfig, PeltCost, PeltOptions, SinkhornOptions,
+        cusum_detect, nuts_sample_tape, owen_sobol_integrate, pelt_changepoints,
+        sinkhorn_divergence, wasserstein_1d,
+    };
+
+    // 1. MultiFidelityGek serde round-trip + malformed rejection.
+    let lp: [&[f64]; 3] = [&[0.0], &[0.5], &[1.0]];
+    let ly = [0.0, 0.5, 1.0];
+    let lg: [&[f64]; 3] = [&[1.0], &[1.0], &[1.0]];
+    let hp: [&[f64]; 2] = [&[0.25], &[0.75]];
+    let hy = [0.6, 1.6];
+    let hg: [&[f64]; 2] = [&[2.0], &[2.0]];
+
+    let mf = MultiFidelityGek::fit(
+        FidelityObservations::with_gradients(&lp, &ly, &lg, 1e-6, 1e-6),
+        FidelityObservations::with_gradients(&hp, &hy, &hg, 1e-6, 1e-6),
+        GpKernel::Matern52 {
+            length_scale: 1.0,
+            variance: 1.0,
+        },
+        GpKernel::SquaredExponential {
+            length_scale: 1.5,
+            variance: 0.2,
+        },
+        2.0,
+    )
+    .unwrap();
+
+    let json = serde_json::to_string(&mf).unwrap();
+    let back: MultiFidelityGek = serde_json::from_str(&json).unwrap();
+    assert!((back.predict_mean(&[0.5]).unwrap() - mf.predict_mean(&[0.5]).unwrap()).abs() <= 1e-14);
+
+    let bad_json = json.replace("\"n_low\":3", "\"n_low\":0");
+    assert!(serde_json::from_str::<MultiFidelityGek>(&bad_json).is_err());
+
+    // 2. ReverseTape-wired NUTS through root facade.
+    let cfg = NutsConfig {
+        num_samples: 80,
+        num_warmup: 40,
+        initial_step_size: 0.3,
+        max_tree_depth: 6,
+        target_accept: 0.8,
+        adapt_step_size: true,
+        mass_matrix_adaptation: MassMatrixAdaptation::Diagonal,
+        initial_mass_matrix: None,
+        max_energy_error: 1_000.0,
+        seed: 123,
+    };
+    let rep = nuts_sample_tape(&[0.0], &cfg, |tape, v| {
+        let half = tape.constant(-0.5);
+        half * v[0] * v[0]
+    })
+    .unwrap();
+    assert_eq!(rep.num_samples, 80);
+
+    // 3. Owen-Sobol RQMC + Wasserstein/Sinkhorn + PELT/CUSUM facade checks.
+    let est = owen_sobol_integrate(2, 64, 4, 7, |u| u[0] + u[1]).unwrap();
+    assert!((est.mean - 1.0).abs() < 1e-3);
+
+    assert!((wasserstein_1d(&[0.0, 1.0], &[1.0, 2.0], 1.0).unwrap() - 1.0).abs() < 1e-14);
+    let div = sinkhorn_divergence(
+        &[0.0, 0.0, 1.0, 1.0],
+        None,
+        &[0.0, 0.0, 1.0, 1.0],
+        None,
+        2,
+        SinkhornOptions::default(),
+    )
+    .unwrap();
+    assert!(div < 1e-10);
+
+    let pelt = pelt_changepoints(
+        &[0.0, 0.0, 0.0, 0.0, 5.0, 5.0, 5.0, 5.0],
+        PeltOptions::new(PeltCost::L2Mean, 5.0),
+    )
+    .unwrap();
+    assert_eq!(pelt.changepoints, vec![4]);
+
+    let cusum = cusum_detect(
+        &[0.0, 0.0, 0.0, 3.0, 3.0, 3.0],
+        CusumConfig::new(0.0, 1.0).with_thresholds(0.5, 4.0),
+    )
+    .unwrap();
+    assert!(!cusum.alarms.is_empty());
+}

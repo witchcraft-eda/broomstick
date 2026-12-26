@@ -15,6 +15,8 @@ pub mod discrete;
 mod distributions;
 pub mod extreme;
 #[cfg(feature = "alloc")]
+pub mod mcmc;
+#[cfg(feature = "alloc")]
 pub mod multivariate;
 pub mod order_stats;
 #[cfg(feature = "alloc")]
@@ -24,6 +26,8 @@ pub mod qmc;
 pub mod rare_event;
 #[cfg(feature = "alloc")]
 pub mod sensitivity;
+#[cfg(feature = "alloc")]
+pub mod transport;
 #[cfg(feature = "alloc")]
 pub mod viz;
 
@@ -52,6 +56,13 @@ pub use extreme::{Gev, Gpd};
 #[cfg(feature = "alloc")]
 pub use extreme::{PotFit, fit_pot_mle, fit_pot_pwm};
 #[cfg(feature = "alloc")]
+pub use mcmc::{
+    HmcConfig, MassMatrix, MassMatrixAdaptation, McmcSampleReport, NutsConfig,
+    effective_sample_size, hmc_sample, nuts_sample, split_rhat,
+};
+#[cfg(feature = "differentiation")]
+pub use mcmc::{hmc_sample_tape, nuts_sample_tape};
+#[cfg(feature = "alloc")]
 pub use multivariate::{
     CorrelationFactor, GaussianCopula, MultivariateNormal, MultivariateStudentT, StudentTCopula,
     kendall_to_pearson, nearest_psd_correlation, sample_correlated_qmc_into, spearman_to_pearson,
@@ -64,6 +75,9 @@ pub use order_stats::{
 pub use order_stats::{P2Quantile, quantile_sorted};
 #[cfg(feature = "alloc")]
 pub use pce::{PceBasis, PceModel, TruncationScheme};
+pub use qmc::OwenSobolFixed;
+#[cfg(feature = "alloc")]
+pub use qmc::{OwenSobol, RandomizedQmcEstimate, owen_sobol_integrate};
 #[cfg(feature = "alloc")]
 pub use rare_event::{
     ImportanceSamplingOptions, LineSamplingOptions, RareEventReport, SubsetOptions,
@@ -74,6 +88,12 @@ pub use sensitivity::{
     MorrisOptions, MorrisReport, ParetoEntry, RegressionSensitivityReport, SobolOptions,
     SobolSensitivityReport, morris_screening, sobol_indices, sobol_indices_from_samples,
     src_coefficients, srrc_coefficients,
+};
+#[cfg(feature = "alloc")]
+pub use transport::{
+    CusumAlarm, CusumConfig, CusumDirection, CusumResult, PeltCost, PeltOptions, PeltResult,
+    SinkhornOptions, SinkhornResult, cusum_detect, pelt_changepoints, sinkhorn_cost_matrix,
+    sinkhorn_divergence, sinkhorn_wasserstein, wasserstein_1d, wasserstein_1d_weighted,
 };
 #[cfg(feature = "alloc")]
 pub use viz::{

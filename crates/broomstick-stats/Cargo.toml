@@ -19,12 +19,14 @@ all-features = true
 
 [features]
 default = ["std"]
-std = ["alloc", "broomstick-core/std"]
-alloc = ["broomstick-core/alloc", "serde?/alloc"]
+std = ["alloc", "broomstick-core/std", "broomstick-differentiation?/std"]
+alloc = ["broomstick-core/alloc", "broomstick-differentiation?/alloc", "serde?/alloc"]
+differentiation = ["dep:broomstick-differentiation", "alloc"]
 serde = ["dep:serde", "broomstick-core/serde"]
 
 [dependencies]
 broomstick-core = { workspace = true, default-features = false }
+broomstick-differentiation = { workspace = true, default-features = false, optional = true }
 serde = { workspace = true, default-features = false, features = ["derive"], optional = true }
 thiserror = { workspace = true, default-features = false }
 

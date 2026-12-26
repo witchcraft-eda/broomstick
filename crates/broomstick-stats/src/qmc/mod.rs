@@ -3,6 +3,7 @@
 
 mod halton;
 mod lhs;
+mod owen;
 mod sobol;
 mod sobol_table;
 mod stream;
@@ -11,6 +12,9 @@ pub use halton::{Halton, MAX_HALTON_DIM};
 pub use lhs::lhs_into;
 #[cfg(feature = "alloc")]
 pub use lhs::lhs_samples;
+pub use owen::OwenSobolFixed;
+#[cfg(feature = "alloc")]
+pub use owen::{OwenSobol, RandomizedQmcEstimate, owen_sobol_integrate};
 #[cfg(feature = "alloc")]
 pub use sobol::Sobol;
 pub use sobol::{SobolFixed, owen_scramble_u32, sobol_direction_numbers};

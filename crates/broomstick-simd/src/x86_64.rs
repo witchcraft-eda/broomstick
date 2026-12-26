@@ -44,21 +44,10 @@ fn has_avx2_fma() -> bool {
     }
 }
 
-macro_rules! dispatch {
-    ($avx:ident($($arg:expr),*), $fallback:ident) => {
-        if has_avx2_fma() {
-            // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support at compile time or runtime.
-            unsafe { avx2::$avx($($arg),*) }
-        } else {
-            portable::$fallback($($arg),*)
-        }
-    };
-}
-
 macro_rules! dispatch_wide {
     ($func:ident($($arg:expr),*)) => {
         if avx512::has_avx512f() {
-            // SAFETY: `avx512::has_avx512f()` verified AVX-512F support at compile time or runtime.
+            // SAFETY: `avx512::has_avx512f()` verified AVX-512F, AVX2, and FMA support.
             unsafe { avx512::$func($($arg),*) }
         } else if has_avx2_fma() {
             // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support at compile time or runtime.
@@ -161,68 +150,62 @@ pub(crate) fn all_finite_f32(values: &[f32]) -> bool {
 
 #[inline]
 pub(crate) fn min_max_f64(values: &[f64]) -> Option<(f64, f64)> {
-    dispatch!(min_max_f64(values), min_max_f64)
+    dispatch_wide!(min_max_f64(values))
 }
 
 #[inline]
 pub(crate) fn min_max_f32(values: &[f32]) -> Option<(f32, f32)> {
-    dispatch!(min_max_f32(values), min_max_f32)
+    dispatch_wide!(min_max_f32(values))
 }
 
 #[inline]
 pub(crate) fn max_abs_f64(values: &[f64]) -> Option<f64> {
-    dispatch!(max_abs_f64(values), max_abs_f64)
+    dispatch_wide!(max_abs_f64(values))
 }
 
 #[inline]
 pub(crate) fn max_abs_f32(values: &[f32]) -> Option<f32> {
-    dispatch!(max_abs_f32(values), max_abs_f32)
+    dispatch_wide!(max_abs_f32(values))
 }
 
 #[inline]
 pub(crate) fn sum_blocked_neumaier_f64(values: &[f64]) -> f64 {
-    dispatch!(sum_blocked_neumaier_f64(values), sum_blocked_neumaier_f64)
+    dispatch_wide!(sum_blocked_neumaier_f64(values))
 }
 
 #[inline]
 pub(crate) fn sum_blocked_neumaier_f32(values: &[f32]) -> f32 {
-    dispatch!(sum_blocked_neumaier_f32(values), sum_blocked_neumaier_f32)
+    dispatch_wide!(sum_blocked_neumaier_f32(values))
 }
 
 #[inline]
 pub(crate) fn sum_abs_f64(values: &[f64]) -> f64 {
-    dispatch!(sum_abs_f64(values), sum_abs_f64)
+    dispatch_wide!(sum_abs_f64(values))
 }
 
 #[inline]
 pub(crate) fn sum_abs_f32(values: &[f32]) -> f32 {
-    dispatch!(sum_abs_f32(values), sum_abs_f32)
+    dispatch_wide!(sum_abs_f32(values))
 }
 
 #[inline]
 pub(crate) fn dot_blocked_neumaier_f64(left: &[f64], right: &[f64]) -> f64 {
-    dispatch!(
-        dot_blocked_neumaier_f64(left, right),
-        dot_blocked_neumaier_f64
-    )
+    dispatch_wide!(dot_blocked_neumaier_f64(left, right))
 }
 
 #[inline]
 pub(crate) fn dot_blocked_neumaier_f32(left: &[f32], right: &[f32]) -> f32 {
-    dispatch!(
-        dot_blocked_neumaier_f32(left, right),
-        dot_blocked_neumaier_f32
-    )
+    dispatch_wide!(dot_blocked_neumaier_f32(left, right))
 }
 
 #[inline]
 pub(crate) fn norm_l2_f64(values: &[f64]) -> f64 {
-    dispatch!(norm_l2_f64(values), norm_l2_f64)
+    dispatch_wide!(norm_l2_f64(values))
 }
 
 #[inline]
 pub(crate) fn norm_l2_f32(values: &[f32]) -> f32 {
-    dispatch!(norm_l2_f32(values), norm_l2_f32)
+    dispatch_wide!(norm_l2_f32(values))
 }
 
 mod avx2 {

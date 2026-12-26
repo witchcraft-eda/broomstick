@@ -430,3 +430,214 @@ fn audit_double_double_elementaries_round_correctly_to_f64() {
         );
     }
 }
+
+#[cfg(feature = "simd")]
+#[test]
+fn audit_simd_elem_f64_against_100_digit_oracle() {
+    use broomstick::simd::elem;
+
+    let mut groups: BTreeMap<&str, Vec<(f64, f64)>> = BTreeMap::new();
+
+    for line in MATH_F64_ORACLE.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        let parts: Vec<&str> = line.split('\t').collect();
+        let func = parts[0];
+
+        if !matches!(
+            func,
+            "exp" | "exp_m1" | "ln" | "ln_1p" | "sin" | "cos" | "tanh" | "sqrt"
+        ) {
+            continue;
+        }
+
+        let a = f64::from_bits(u64::from_str_radix(parts[2], 16).unwrap());
+        let expected = f64::from_bits(u64::from_str_radix(parts[4], 16).unwrap());
+
+        groups.entry(func).or_default().push((a, expected));
+    }
+
+    for (func, pairs) in &groups {
+        let inputs: Vec<f64> = pairs.iter().map(|&(a, _)| a).collect();
+        let mut out = vec![0.0_f64; inputs.len()];
+        let mut aux = vec![0.0_f64; inputs.len()];
+
+        match *func {
+            "exp" => elem::exp_into(&inputs, &mut out).unwrap(),
+            "exp_m1" => elem::expm1_into(&inputs, &mut out).unwrap(),
+            "ln" => elem::ln_into(&inputs, &mut out).unwrap(),
+            "ln_1p" => elem::ln_1p_into(&inputs, &mut out).unwrap(),
+            "sin" => elem::sin_cos_into(&inputs, &mut out, &mut aux).unwrap(),
+            "cos" => elem::sin_cos_into(&inputs, &mut aux, &mut out).unwrap(),
+            "tanh" => elem::tanh_into(&inputs, &mut out).unwrap(),
+            "sqrt" => elem::sqrt_into(&inputs, &mut out).unwrap(),
+            _ => unreachable!(),
+        }
+
+        let mut max_ulp = 0_u64;
+
+        for (&(a, expected), &actual) in pairs.iter().zip(&out) {
+            let ulp = ulp_distance_f64(actual, expected);
+            max_ulp = max_ulp.max(ulp);
+
+            // In pure no_std mode without libc, huge Payne–Hanek sin/cos inputs
+            // (> 2^19) delegate to no_std_math which is verified <= 3 ULP.
+            let limit = if !cfg!(feature = "std")
+                && matches!(*func, "sin" | "cos")
+                && a.abs() > 524_288.0
+            {
+                3
+            } else {
+                1
+            };
+
+            assert!(
+                ulp <= limit,
+                "simd::elem::{func} f64({a:e}): got {actual:e} ({:#018x}), expected {expected:e} ({:#018x}), ulp={ulp} > {limit}",
+                actual.to_bits(),
+                expected.to_bits()
+            );
+        }
+
+        eprintln!("simd_elem_f64 {func:<8} max_ulp = {max_ulp}");
+    }
+
+    // Verify recip_sqrt, softplus, and limexp against 105-bit DoubleDouble references to <= 1 ULP.
+    let pos_inputs: Vec<f64> = (1..=257)
+        .map(|i| 10.0_f64.powf((i as f64 - 128.0) * 2.1) * (1.0 + (i as f64) * 1e-3))
+        .collect();
+    let mut rsqrt_out = vec![0.0_f64; pos_inputs.len()];
+    elem::recip_sqrt_into(&pos_inputs, &mut rsqrt_out).unwrap();
+
+    for (&x, &got) in pos_inputs.iter().zip(&rsqrt_out) {
+        let exact = (DoubleDouble::from(1.0) / DoubleDouble::from(x).sqrt()).rounded();
+        let ulp = ulp_distance_f64(got, exact);
+        assert!(ulp <= 1, "recip_sqrt f64({x:e}): ulp={ulp}");
+    }
+
+    let sp_inputs: Vec<f64> = (-200..=200).map(|i| i as f64 * 0.25).collect();
+    let mut sp_out = vec![0.0_f64; sp_inputs.len()];
+    elem::softplus_into(&sp_inputs, &mut sp_out).unwrap();
+
+    for (&x, &got) in sp_inputs.iter().zip(&sp_out) {
+        let exact = if x > 37.0 {
+            x
+        } else if x < -37.0 {
+            DoubleDouble::from(x).exp().rounded()
+        } else {
+            (DoubleDouble::from(1.0) + DoubleDouble::from(x).exp())
+                .ln()
+                .rounded()
+        };
+        let ulp = ulp_distance_f64(got, exact);
+        assert!(ulp <= 1, "softplus f64({x:e}): ulp={ulp}");
+    }
+
+    let lim_inputs: Vec<f64> = (-100..=300).map(|i| i as f64 * 0.37).collect();
+    let mut lim_out = vec![0.0_f64; lim_inputs.len()];
+    let x_max = 40.0_f64;
+    let em_dd = DoubleDouble::from(x_max).exp();
+    elem::limexp_into(&lim_inputs, &mut lim_out, x_max).unwrap();
+
+    for (&x, &got) in lim_inputs.iter().zip(&lim_out) {
+        let exact = if x <= x_max {
+            DoubleDouble::from(x).exp().rounded()
+        } else {
+            let d = DoubleDouble::from(x) - DoubleDouble::from(x_max);
+            let tail = DoubleDouble::from(1.0)
+                + d
+                + DoubleDouble::from(0.5) * d * (d / (DoubleDouble::from(1.0) + d));
+            (em_dd * tail).rounded()
+        };
+        let ulp = ulp_distance_f64(got, exact);
+        assert!(ulp <= 1, "limexp f64({x:e}): ulp={ulp}");
+    }
+}
+
+#[cfg(feature = "simd")]
+#[test]
+fn audit_simd_elem_f32_against_100_digit_oracle() {
+    use broomstick::simd::elem;
+
+    let mut groups: BTreeMap<&str, Vec<(f32, f32)>> = BTreeMap::new();
+
+    for line in MATH_F32_ORACLE.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        let parts: Vec<&str> = line.split('\t').collect();
+        let func = parts[0];
+
+        if !matches!(
+            func,
+            "exp" | "exp_m1" | "ln" | "ln_1p" | "sin" | "cos" | "tanh" | "sqrt"
+        ) {
+            continue;
+        }
+
+        let a = f32::from_bits(u32::from_str_radix(parts[2], 16).unwrap());
+        let expected = f32::from_bits(u32::from_str_radix(parts[4], 16).unwrap());
+
+        groups.entry(func).or_default().push((a, expected));
+    }
+
+    for (func, pairs) in &groups {
+        let inputs: Vec<f32> = pairs.iter().map(|&(a, _)| a).collect();
+        let mut out = vec![0.0_f32; inputs.len()];
+        let mut aux = vec![0.0_f32; inputs.len()];
+
+        match *func {
+            "exp" => elem::exp_into(&inputs, &mut out).unwrap(),
+            "exp_m1" => elem::expm1_into(&inputs, &mut out).unwrap(),
+            "ln" => elem::ln_into(&inputs, &mut out).unwrap(),
+            "ln_1p" => elem::ln_1p_into(&inputs, &mut out).unwrap(),
+            "sin" => elem::sin_cos_into(&inputs, &mut out, &mut aux).unwrap(),
+            "cos" => elem::sin_cos_into(&inputs, &mut aux, &mut out).unwrap(),
+            "tanh" => elem::tanh_into(&inputs, &mut out).unwrap(),
+            "sqrt" => elem::sqrt_into(&inputs, &mut out).unwrap(),
+            _ => unreachable!(),
+        }
+
+        let mut max_ulp = 0_u32;
+
+        for (&(a, expected), &actual) in pairs.iter().zip(&out) {
+            let ulp = ulp_distance_f32(actual, expected);
+            max_ulp = max_ulp.max(ulp);
+
+            assert!(
+                ulp <= 1,
+                "simd::elem::{func} f32({a:e}): got {actual:e} ({:#010x}), expected {expected:e} ({:#010x}), ulp={ulp} > 1",
+                actual.to_bits(),
+                expected.to_bits()
+            );
+        }
+
+        eprintln!("simd_elem_f32 {func:<8} max_ulp = {max_ulp}");
+    }
+
+    let pos_inputs: Vec<f32> = (1..=129)
+        .map(|i| 10.0_f32.powf((i as f32 - 64.0) * 0.5) * (1.0 + (i as f32) * 1e-3))
+        .collect();
+    let mut rsqrt_out = vec![0.0_f32; pos_inputs.len()];
+    elem::recip_sqrt_into(&pos_inputs, &mut rsqrt_out).unwrap();
+
+    for (&x, &got) in pos_inputs.iter().zip(&rsqrt_out) {
+        let exact = (1.0_f64 / f64::from(x).sqrt()) as f32;
+        let ulp = ulp_distance_f32(got, exact);
+        assert!(ulp <= 1, "recip_sqrt f32({x:e}): ulp={ulp}");
+    }
+
+    let sp_inputs: Vec<f32> = (-120..=120).map(|i| i as f32 * 0.25).collect();
+    let mut sp_out = vec![0.0_f32; sp_inputs.len()];
+    elem::softplus_into(&sp_inputs, &mut sp_out).unwrap();
+
+    for (&x, &got) in sp_inputs.iter().zip(&sp_out) {
+        let xd = f64::from(x);
+        let exact = (xd.max(0.0) + (-xd.abs()).exp().ln_1p()) as f32;
+        let ulp = ulp_distance_f32(got, exact);
+        assert!(ulp <= 1, "softplus f32({x:e}): ulp={ulp}");
+    }
+}

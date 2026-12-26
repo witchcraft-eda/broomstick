@@ -88,6 +88,54 @@ fn slices() {
         simd::affine_into(black_box(&input), black_box(&mut out), 1.8, 32.).unwrap();
     });
 
+    let pos64: Vec<f64> = (0..LEN).map(|i| 0.25 + (i as f64) * 0.01).collect();
+    let pos32: Vec<f32> = pos64.iter().map(|&x| x as f32).collect();
+    let mut cos64 = vec![0.0_f64; LEN];
+    let mut cos32 = vec![0.0_f32; LEN];
+
+    measure("elem/exp_f64", LEN, || {
+        simd::elem::exp_into(black_box(&input), black_box(&mut out)).unwrap();
+    });
+    measure("elem/exp_f64_scalar", LEN, || {
+        for (&x, y) in black_box(&input).iter().zip(black_box(&mut out)) {
+            *y = x.exp();
+        }
+    });
+    measure("elem/exp_f32", LEN, || {
+        simd::elem::exp_into(black_box(&single), black_box(&mut out32)).unwrap();
+    });
+    measure("elem/ln_f64", LEN, || {
+        simd::elem::ln_into(black_box(&pos64), black_box(&mut out)).unwrap();
+    });
+    measure("elem/ln_f32", LEN, || {
+        simd::elem::ln_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+    });
+    measure("elem/sin_cos_f64", LEN, || {
+        simd::elem::sin_cos_into(
+            black_box(&input),
+            black_box(&mut out),
+            black_box(&mut cos64),
+        )
+        .unwrap();
+    });
+    measure("elem/sin_cos_f32", LEN, || {
+        simd::elem::sin_cos_into(
+            black_box(&single),
+            black_box(&mut out32),
+            black_box(&mut cos32),
+        )
+        .unwrap();
+    });
+    measure("elem/tanh_f64", LEN, || {
+        simd::elem::tanh_into(black_box(&input), black_box(&mut out)).unwrap();
+    });
+    measure("elem/limexp_f64", LEN, || {
+        simd::elem::limexp_into(black_box(&pos64), black_box(&mut out), 40.0).unwrap();
+    });
+    measure("elem/softplus_f64", LEN, || {
+        simd::elem::softplus_into(black_box(&input), black_box(&mut out)).unwrap();
+    });
+
     for &n in &[64usize, 1024, 65536] {
         let xs: Vec<f64> = (0..n).map(|i| (i as f64 * 0.01).sin()).collect();
         let ys: Vec<f64> = (0..n).map(|i| (i as f64 * 0.02).cos()).collect();

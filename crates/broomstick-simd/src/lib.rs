@@ -34,6 +34,8 @@ mod x86_64;
 
 mod portable;
 
+pub mod elem;
+
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 use neon as backend;
 #[cfg(any(

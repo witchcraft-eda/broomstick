@@ -1,73 +1,126 @@
 //! Counting-allocator verification ensuring zero heap allocations (`alloc_count == 0`)
-//! across all post-init `broomstick` hot kernels (`simd::elem`, `dot2`, `Sobol`, `OwenSobol`,
-//! `GaussianProcess`, and `GradientEnhancedGp`).
+//! across all post-init `broomstick` Tier-1 hot loops:
+//! - `broomstick::simd` transforms, scans, reductions, and all 20 `elem` kernels (`f64` + `f32`)
+//! - `broomstick::sum` (`dot2`, `adaptive_dot`, `scaled_dot_with_norms`, `Neumaier`, `ExactSum`, `OnlineStats`)
+//! - `broomstick::stats` (`Sobol`, `SobolFixed`, `OwenSobol`, `OwenSobolFixed`, `Halton`, distributions, `P2Quantile`, acquisitions)
+//! - `broomstick::interpolation` (`Curve`, `BicubicGrid`, `MonotoneBicubicGrid`, `GaussianProcess`, and `GradientEnhancedGp` stack fast path & `GpWorkspace`)
+//! - `broomstick::differentiation` (`Dual`, `Jet`, `HyperDual`, `Taylor`, stack-scratch & warm-reused `ReverseTape`)
+//! - `broomstick::core` (`math`, `special`, `special::complex`, `smooth`, `DoubleDouble`, `poly`)
+//! - `broomstick::roots`, `broomstick::quadrature`, `broomstick::interval`, and `broomstick::complex`.
 
 #![cfg(all(feature = "full", feature = "std"))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::hint::black_box;
 
-use broomstick::interpolation::{GaussianProcess, GpKernel, GradientEnhancedGp};
-use broomstick::simd;
-use broomstick::stats::qmc::{OwenSobol, OwenSobolFixed, Sobol, SobolFixed};
-use broomstick::sum::{Neumaier, SumAlgorithm, dot2};
+use broomstick::core::compensated::DoubleDouble;
+use broomstick::core::special::complex::{ComplexF64, bessel_j, cgamma, faddeeva};
+use broomstick::core::{math, poly, smooth, special};
+use broomstick::differentiation::{
+    Dual, HyperDual, Jet, ReverseTape, TapeNode, Taylor, gradient, hessian_forward,
+};
+use broomstick::interpolation::{
+    Axis, BicubicGrid, Boundary, Cursor, Curve, GaussianProcess, GpKernel, GradientEnhancedGp,
+    Interpolation, MonotoneBicubicGrid,
+};
+use broomstick::quadrature::{clenshaw_curtis, gauss_legendre_15, gauss_legendre_31};
+use broomstick::stats::qmc::{Halton, OwenSobol, OwenSobolFixed, Sobol, SobolFixed};
+use broomstick::stats::{
+    Beta, ContinuousDistribution, Gamma, Normal, ObjectiveSense, P2Quantile, StudentT,
+    expected_improvement, log_expected_improvement, ucb,
+};
+use broomstick::sum::{
+    BlockedNeumaier, ExactSum, Neumaier, OnlineCovariance, OnlineStats, SumAlgorithm, WideNeumaier,
+    adaptive_dot, dot2, scaled_dot_with_norms,
+};
+use broomstick::{Complex64, Interval, interval, roots, simd};
+
+struct ThreadLocalCountingAlloc;
 
 thread_local! {
     static TRACKING: Cell<bool> = const { Cell::new(false) };
     static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
-struct CountingAlloc;
+#[inline]
+fn record_alloc() {
+    let _ = TRACKING.try_with(|tracking| {
+        if tracking.get() {
+            let _ = ALLOC_COUNT.try_with(|count| count.set(count.get() + 1));
+        }
+    });
+}
 
-// SAFETY: Delegates directly to `std::alloc::System` and only increments a
-// thread-local counter when tracking is enabled.
-unsafe impl GlobalAlloc for CountingAlloc {
+// SAFETY: Delegates every allocation, deallocation, and reallocation directly to `std::alloc::System`
+// while incrementing thread-local counters without allocating.
+unsafe impl GlobalAlloc for ThreadLocalCountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        TRACKING.with(|t| {
-            if t.get() {
-                ALLOC_COUNT.with(|c| c.set(c.get() + 1));
-            }
-        });
-
-        // SAFETY: Forwarding directly to `System::alloc`.
+        record_alloc();
+        // SAFETY: Caller guarantees `layout` meets `GlobalAlloc::alloc` preconditions.
         unsafe { System.alloc(layout) }
     }
 
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: Forwarding directly to `System::dealloc`.
-        unsafe { System.dealloc(ptr, layout) }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        record_alloc();
+        // SAFETY: Caller guarantees `layout` meets `GlobalAlloc::alloc_zeroed` preconditions.
+        unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        TRACKING.with(|t| {
-            if t.get() {
-                ALLOC_COUNT.with(|c| c.set(c.get() + 1));
-            }
-        });
-
-        // SAFETY: Forwarding directly to `System::realloc`.
+        record_alloc();
+        // SAFETY: Caller guarantees `ptr`, `layout`, and `new_size` meet `GlobalAlloc::realloc` preconditions.
         unsafe { System.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: Caller guarantees `ptr` and `layout` match a live allocation from `System`.
+        unsafe { System.dealloc(ptr, layout) }
     }
 }
 
 #[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+static GLOBAL_ALLOC: ThreadLocalCountingAlloc = ThreadLocalCountingAlloc;
 
-fn assert_zero_allocs<T>(label: &str, f: impl FnOnce() -> T) -> T {
+struct TrackingGuard;
+
+impl Drop for TrackingGuard {
+    fn drop(&mut self) {
+        TRACKING.with(|t| t.set(false));
+    }
+}
+
+/// Execute `f` while counting every heap allocation (`alloc`, `alloc_zeroed`, `realloc`)
+/// on the current thread, returning `(result, alloc_count)`.
+fn count_allocs<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    // Touch both TLS slots before enabling tracking so no lazy TLS setup is ever charged.
     ALLOC_COUNT.with(|c| c.set(0));
     TRACKING.with(|t| t.set(true));
+    let guard = TrackingGuard;
+    let result = f();
+    let count = ALLOC_COUNT.with(Cell::get);
+    drop(guard);
+    (result, count)
+}
 
-    let out = f();
-
-    TRACKING.with(|t| t.set(false));
-    let allocs = ALLOC_COUNT.with(Cell::get);
-
+fn assert_zero_allocs<R>(label: &str, f: impl FnOnce() -> R) -> R {
+    let (result, count) = count_allocs(f);
     assert_eq!(
-        allocs, 0,
-        "{label}: expected 0 heap allocations in hot loop, observed {allocs}"
+        count, 0,
+        "hot path `{label}` performed {count} unexpected heap allocation(s)"
     );
+    result
+}
 
-    out
+#[test]
+fn counting_allocator_detects_real_heap_allocations() {
+    let (v, count) = count_allocs(|| {
+        let mut buf = Vec::with_capacity(64);
+        buf.push(1.0_f64);
+        black_box(buf)
+    });
+    assert_eq!(v.len(), 1);
+    assert!(count >= 1, "counting allocator failed to observe Vec alloc");
 }
 
 #[test]
@@ -193,6 +246,409 @@ fn broomstick_hot_loops_perform_zero_heap_allocations() {
                 let _ = gek.predict_mean(&query).unwrap();
                 let _ = gek.predict_with_workspace(&query, &mut gek_ws).unwrap();
             }
+        },
+    );
+}
+
+#[test]
+fn zero_alloc_simd_elem_all_kernels_f64_and_f32() {
+    // Mix normal, edge, subnormal, negative-zero, and non-multiple-of-32/64 lengths.
+    let len = 131;
+    let signed64: Vec<f64> = (0..len)
+        .map(|i| match i {
+            3 => -0.0,
+            19 => 1e7,
+            47 => -800.0,
+            91 => f64::NAN,
+            113 => f64::INFINITY,
+            _ => (i as f64 - 64.0) * 0.37,
+        })
+        .collect();
+    let pos64: Vec<f64> = (0..len)
+        .map(|i| match i {
+            5 => f64::from_bits(1),
+            37 => 0.0,
+            73 => -1.0,
+            _ => 0.1 + (i as f64) * 0.55,
+        })
+        .collect();
+    let signed32: Vec<f32> = signed64.iter().map(|&x| x as f32).collect();
+    let pos32: Vec<f32> = pos64.iter().map(|&x| x as f32).collect();
+
+    let mut out64 = vec![0.0_f64; len];
+    let mut cos64 = vec![0.0_f64; len];
+    let mut out32 = vec![0.0_f32; len];
+    let mut cos32 = vec![0.0_f32; len];
+
+    assert_zero_allocs("simd::elem f64 (all 10 kernels, edges + odd tail)", || {
+        simd::elem::exp_into(black_box(&signed64), black_box(&mut out64)).unwrap();
+        simd::elem::expm1_into(black_box(&signed64), black_box(&mut out64)).unwrap();
+        simd::elem::ln_into(black_box(&pos64), black_box(&mut out64)).unwrap();
+        simd::elem::ln_1p_into(black_box(&pos64), black_box(&mut out64)).unwrap();
+        simd::elem::sin_cos_into(
+            black_box(&signed64),
+            black_box(&mut out64),
+            black_box(&mut cos64),
+        )
+        .unwrap();
+        simd::elem::tanh_into(black_box(&signed64), black_box(&mut out64)).unwrap();
+        simd::elem::sqrt_into(black_box(&pos64), black_box(&mut out64)).unwrap();
+        simd::elem::recip_sqrt_into(black_box(&pos64), black_box(&mut out64)).unwrap();
+        simd::elem::limexp_into(black_box(&pos64), black_box(&mut out64), 40.0).unwrap();
+        simd::elem::softplus_into(black_box(&signed64), black_box(&mut out64)).unwrap();
+    });
+
+    assert_zero_allocs("simd::elem f32 (all 10 kernels, edges + odd tail)", || {
+        simd::elem::exp_into(black_box(&signed32), black_box(&mut out32)).unwrap();
+        simd::elem::expm1_into(black_box(&signed32), black_box(&mut out32)).unwrap();
+        simd::elem::ln_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+        simd::elem::ln_1p_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+        simd::elem::sin_cos_into(
+            black_box(&signed32),
+            black_box(&mut out32),
+            black_box(&mut cos32),
+        )
+        .unwrap();
+        simd::elem::tanh_into(black_box(&signed32), black_box(&mut out32)).unwrap();
+        simd::elem::sqrt_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+        simd::elem::recip_sqrt_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+        simd::elem::limexp_into(black_box(&pos32), black_box(&mut out32), 40.0).unwrap();
+        simd::elem::softplus_into(black_box(&signed32), black_box(&mut out32)).unwrap();
+    });
+}
+
+#[test]
+fn zero_alloc_simd_transforms_scans_and_reductions() {
+    let len = 517;
+    let a64: Vec<f64> = (0..len).map(|i| (i as f64 * 0.03).sin()).collect();
+    let b64: Vec<f64> = (0..len).map(|i| (i as f64 * 0.05).cos()).collect();
+    let c64: Vec<f64> = (0..len).map(|i| (i as f64) * 1e-3).collect();
+    let mut out64 = vec![0.0_f64; len];
+
+    let a32: Vec<f32> = a64.iter().map(|&x| x as f32).collect();
+    let b32: Vec<f32> = b64.iter().map(|&x| x as f32).collect();
+    let c32: Vec<f32> = c64.iter().map(|&x| x as f32).collect();
+    let mut out32 = vec![0.0_f32; len];
+
+    assert_zero_allocs("simd transforms, scans & reductions (f64 + f32)", || {
+        simd::scale_into(&a64, &mut out64, 1.8).unwrap();
+        simd::divide_into(&a64, &mut out64, 2.5).unwrap();
+        simd::affine_into(&a64, &mut out64, 1.8, 32.0).unwrap();
+        simd::inverse_affine_into(&a64, &mut out64, 1.8, 32.0).unwrap();
+        simd::axpy_into(1.5, &a64, &mut out64).unwrap();
+        simd::axpby_into(1.5, &a64, -0.5, &b64, &mut out64).unwrap();
+        simd::fma_into(&a64, &b64, &c64, &mut out64).unwrap();
+        simd::abs_into(&a64, &mut out64).unwrap();
+        simd::clamp_into(&a64, &mut out64, -0.5, 0.5).unwrap();
+        simd::prefix_sum_into(&a64, &mut out64).unwrap();
+        black_box(simd::all_finite(&a64));
+        black_box(simd::min_max(&a64));
+        black_box(simd::max_abs(&a64));
+        black_box(simd::sum_blocked_neumaier(&a64));
+        black_box(simd::sum_abs(&a64));
+        black_box(simd::dot_blocked_neumaier(&a64, &b64).unwrap());
+        black_box(simd::norm_l2(&a64));
+
+        simd::scale_into(&a32, &mut out32, 1.8).unwrap();
+        simd::affine_into(&a32, &mut out32, 1.8, 32.0).unwrap();
+        simd::axpy_into(1.5_f32, &a32, &mut out32).unwrap();
+        simd::axpby_into(1.5_f32, &a32, -0.5_f32, &b32, &mut out32).unwrap();
+        simd::fma_into(&a32, &b32, &c32, &mut out32).unwrap();
+        simd::abs_into(&a32, &mut out32).unwrap();
+        simd::clamp_into(&a32, &mut out32, -0.5_f32, 0.5_f32).unwrap();
+        simd::prefix_sum_into(&a32, &mut out32).unwrap();
+        black_box(simd::all_finite(&a32));
+        black_box(simd::min_max(&a32));
+        black_box(simd::max_abs(&a32));
+        black_box(simd::sum_blocked_neumaier(&a32));
+        black_box(simd::sum_abs(&a32));
+        black_box(simd::dot_blocked_neumaier(&a32, &b32).unwrap());
+        black_box(simd::norm_l2(&a32));
+    });
+}
+
+#[test]
+fn zero_alloc_sum_dot2_and_online_stats() {
+    let a64: Vec<f64> = (0..1024).map(|i| (i as f64 * 0.01).sin()).collect();
+    let b64: Vec<f64> = (0..1024).map(|i| (i as f64 * 0.02).cos()).collect();
+    let a32: Vec<f32> = a64.iter().map(|&x| x as f32).collect();
+    let b32: Vec<f32> = b64.iter().map(|&x| x as f32).collect();
+
+    assert_zero_allocs("sum reductions, dot2 & online stats", || {
+        black_box(dot2(&a64, &b64).unwrap());
+        black_box(dot2(&a32, &b32).unwrap());
+        black_box(adaptive_dot(&a64, &b64).unwrap());
+        black_box(scaled_dot_with_norms(&a64, &b64).unwrap());
+        black_box(Neumaier::sum(a64.iter().copied()));
+        black_box(WideNeumaier::sum(a32.iter().copied()));
+        black_box(BlockedNeumaier::sum(a64.iter().copied()));
+        black_box(ExactSum::sum(a64.iter().copied()));
+
+        let stats: OnlineStats<f64> = a64.iter().copied().collect();
+        black_box(stats);
+
+        let mut cov = OnlineCovariance::<f64>::new();
+        for (&x, &y) in a64.iter().zip(&b64) {
+            cov.push(x, y);
+        }
+        black_box(cov);
+    });
+}
+
+#[test]
+fn zero_alloc_stats_qmc_distributions_and_acquisitions() {
+    // Initialize runtime-dimensional QMC generators once outside the hot loop.
+    let mut sobol = Sobol::with_scramble(8, 0x1234_5678).unwrap();
+    let mut owen = OwenSobol::new(8, 0xCAFE_BABE).unwrap();
+    let mut halton = Halton::new(8).unwrap();
+    let mut pt = [0.0_f64; 8];
+
+    let normal = Normal::new(0.0, 1.0).unwrap();
+    let student_t = StudentT::new(5.0).unwrap();
+    let gamma = Gamma::new(2.5, 1.5).unwrap();
+    let beta = Beta::new(2.0, 3.0).unwrap();
+
+    assert_zero_allocs("stats QMC streams, distributions & acquisitions", || {
+        let mut sobol_fixed = SobolFixed::<4>::with_scramble(42).unwrap();
+        let mut owen_fixed = OwenSobolFixed::<4>::new(42).unwrap();
+        let mut p2 = P2Quantile::new(0.95).unwrap();
+
+        for _ in 0..256 {
+            sobol.next_into(&mut pt).unwrap();
+            black_box(&pt);
+            owen.next_into(&mut pt).unwrap();
+            black_box(&pt);
+            halton.next_into(&mut pt).unwrap();
+            black_box(&pt);
+            black_box(sobol_fixed.next_point());
+            black_box(owen_fixed.next_point());
+            p2.update(pt[0]);
+        }
+        black_box(p2.estimate());
+
+        for &u in &[0.05_f64, 0.25, 0.5, 0.75, 0.95] {
+            let x = normal.quantile(u).unwrap();
+            black_box(normal.pdf(x));
+            black_box(normal.cdf(x));
+            black_box(student_t.cdf(x));
+            black_box(gamma.cdf(u + 0.5));
+            black_box(beta.cdf(u));
+        }
+
+        black_box(expected_improvement(1.2, 0.4, 1.0, 0.01, ObjectiveSense::Minimize).unwrap());
+        black_box(log_expected_improvement(1.2, 0.4, 1.0, 0.01, ObjectiveSense::Minimize).unwrap());
+        black_box(ucb(1.2, 0.4, 2.0, ObjectiveSense::Minimize).unwrap());
+    });
+}
+
+#[test]
+fn zero_alloc_interpolation_warm_queries_and_gp() {
+    let knots: Vec<f64> = (0..128).map(|i| i as f64).collect();
+    let samples: Vec<f64> = knots.iter().map(|x| (x * 0.1).sin()).collect();
+    let curve = Curve::new(
+        Axis::new(knots, Boundary::Clamp),
+        samples,
+        Interpolation::MonotoneCubic,
+    )
+    .unwrap();
+
+    let xs: Vec<f64> = (0..16).map(|i| i as f64).collect();
+    let ys: Vec<f64> = (0..16).map(|i| i as f64).collect();
+    let mut vals = Vec::with_capacity(256);
+    for &x in &xs {
+        for &y in &ys {
+            vals.push((x * 0.2).sin() * (y * 0.2).cos());
+        }
+    }
+    let bicubic = BicubicGrid::new(
+        [
+            Axis::new(xs.clone(), Boundary::Clamp),
+            Axis::new(ys.clone(), Boundary::Clamp),
+        ],
+        vals.clone(),
+    )
+    .unwrap();
+    let mono_grid = MonotoneBicubicGrid::new(
+        [
+            Axis::new(xs, Boundary::Clamp),
+            Axis::new(ys, Boundary::Clamp),
+        ],
+        vals,
+        false,
+    )
+    .unwrap();
+
+    let sites = [
+        [0.0_f64, 0.0, 0.0],
+        [1.0, 0.2, -0.5],
+        [-0.4, 0.9, 0.3],
+        [0.5, -0.7, 0.8],
+        [-0.8, -0.3, -0.6],
+        [0.3, 0.4, -0.2],
+    ];
+    let site_refs: Vec<&[f64]> = sites.iter().map(|s| s.as_slice()).collect();
+    let targets: Vec<f64> = sites
+        .iter()
+        .map(|s| s[0].sin() + s[1].cos() + 0.5 * s[2])
+        .collect();
+    let gp = GaussianProcess::fit(
+        &site_refs,
+        &targets,
+        GpKernel::Matern52 {
+            length_scale: 1.0,
+            variance: 1.0,
+        },
+        1e-8,
+    )
+    .unwrap();
+
+    assert_zero_allocs("interpolation Curve / Grids / GP predict", || {
+        let mut cursor = Cursor::default();
+        for i in 0..100 {
+            let x = 10.0 + (i as f64) * 0.25;
+            black_box(curve.sample(x).unwrap());
+            black_box(curve.sample_with_cursor(x, &mut cursor).unwrap());
+            black_box(curve.sample_with_slope_and_cursor(x, &mut cursor).unwrap());
+        }
+
+        for i in 0..32 {
+            let p = [1.5 + (i as f64) * 0.3, 2.2 + (i as f64) * 0.2];
+            black_box(bicubic.sample(p).unwrap());
+            black_box(bicubic.sample_with_gradient(p).unwrap());
+            black_box(mono_grid.sample(p).unwrap());
+            black_box(mono_grid.sample_with_gradient(p).unwrap());
+        }
+
+        for i in 0..64 {
+            let q = [-0.5 + (i as f64) * 0.02, 0.1, -0.2 + (i as f64) * 0.01];
+            black_box(gp.predict_mean(&q).unwrap());
+            black_box(gp.predict(&q).unwrap());
+        }
+    });
+}
+
+#[test]
+fn zero_alloc_differentiation_forward_and_warm_reverse_tape() {
+    // Pre-allocate an owned tape and adjoint buffer once, then warm-reuse via `reset()`.
+    let owned_tape = ReverseTape::<f64>::with_capacity(64);
+    let mut adj_vec = vec![0.0_f64; 64];
+
+    assert_zero_allocs(
+        "differentiation Dual / Jet / HyperDual / Taylor / ReverseTape",
+        || {
+            let x = Dual::variable(black_box(1.25_f64));
+            black_box((x.sin().exp() / (x * x + 1.0).sqrt()).into_parts());
+
+            black_box(gradient(
+                |[a, b, c, d]: [Jet<f64, 4>; 4]| (a * b + c).sin() + (d * d + 1.0).ln(),
+                [1.1, -0.5, 0.7, 2.3],
+            ));
+            black_box(hessian_forward(
+                |[a, b, c]: [HyperDual<f64>; 3]| {
+                    (a * b).exp() * c.sin() + (a * a + c * c + 1.0).ln()
+                },
+                [1.1, -0.5, 0.7],
+            ));
+
+            let t = Taylor::<f64, 5>::variable(0.75);
+            black_box((t.sin() * t.exp()).derivatives());
+
+            // 1. Pure stack-scratch ReverseTape (no heap at all).
+            let mut nodes = [TapeNode::empty(); 64];
+            let mut adj_stack = [0.0_f64; 64];
+            let scratch_tape = ReverseTape::from_scratch(&mut nodes);
+            for k in 0..16 {
+                scratch_tape.reset();
+                let a = scratch_tape.var(1.0 + (k as f64) * 0.05);
+                let b = scratch_tape.var(-0.4);
+                let y = (a * b).exp() + (a * a + b * b).sqrt().ln();
+                scratch_tape.backward_into(y, &mut adj_stack).unwrap();
+                black_box(adj_stack[0]);
+            }
+
+            // 2. Warm heap-backed ReverseTape reused across iterations via `reset()`.
+            let mut grad = [0.0_f64; 3];
+            for k in 0..16 {
+                owned_tape.reset();
+                let a = owned_tape.var(0.5 + (k as f64) * 0.02);
+                let b = owned_tape.var(1.2);
+                let c = owned_tape.var(-0.3);
+                let y = (a * b + c).sin() + (a * a + c * c + 1.0).ln();
+                owned_tape
+                    .gradient_into(&[a, b, c], y, &mut adj_vec, &mut grad)
+                    .unwrap();
+                black_box(grad);
+            }
+        },
+    );
+}
+
+#[test]
+fn zero_alloc_core_roots_quadrature_interval_and_complex() {
+    let a = Interval::<f64>::from_bounds(-1.25, 2.5).unwrap();
+    let b = Interval::<f64>::from_bounds(0.5, 1.5).unwrap();
+    let lhs = vec![a; 128];
+    let rhs = vec![b; 128];
+    let mut out = vec![Interval::empty(); 128];
+
+    assert_zero_allocs(
+        "core math/special/smooth, roots, fixed quad, interval & complex",
+        || {
+            // Core deterministic cross-ISA math & special functions
+            for i in 1..32 {
+                let x = (i as f64) * 0.25;
+                black_box(math::exp(x));
+                black_box(math::expm1(x));
+                black_box(math::ln(x));
+                black_box(math::ln_1p(x));
+                black_box(math::sin_cos(x));
+                black_box(math::tanh(x));
+                black_box(math::pow(x, 1.3));
+                black_box(math::atan2(x, 1.5));
+                black_box(special::erf(x));
+                black_box(special::erfc(x));
+                black_box(special::erfcx(x));
+                black_box(special::lgamma(x));
+                black_box(special::j0(x));
+                black_box(special::normal_cdf(x));
+                black_box(special::normal_inv_cdf(0.5));
+                black_box(faddeeva(ComplexF64::new(x, 0.5)));
+                black_box(cgamma(ComplexF64::new(x, 0.5)));
+                black_box(bessel_j(0.5, ComplexF64::new(x, 0.25)));
+                black_box(smooth::smooth_max(x, 1.0, 0.1));
+                black_box(smooth::smooth_exp_lim(x * 10.0, 40.0));
+                let _ = black_box(DoubleDouble::from(x).exp());
+            }
+            let _ = black_box(poly::cubic_roots(1.0_f64, -6.0, 11.0, -6.0));
+
+            // Roots
+            let f = |x: f64| x * x - 2.0;
+            let _ = black_box(roots::brent(1.0, 2.0, f).unwrap());
+            let _ = black_box(roots::toms748(1.0, 2.0, f).unwrap());
+            let _ = black_box(roots::bisect(1.0, 2.0, f).unwrap());
+            let _ = black_box(roots::newton(1.0, 2.0, 1.5, |x| (f(x), 2.0 * x)).unwrap());
+            let _ = black_box(roots::minimize_brent(-2.0_f64, 5.0, |x| (x - 1.3).powi(2)).unwrap());
+
+            // Fixed zero-alloc quadrature
+            let _ = black_box(gauss_legendre_15(0.0, 1.0, |x| 1.0 / (1.0 + x * x)).unwrap());
+            let _ = black_box(gauss_legendre_31(0.0, 1.0, |x| (-x * x).exp()).unwrap());
+            let _ = black_box(clenshaw_curtis(0.0_f64, 1.0, 16, |x: f64| x.sin()).unwrap());
+
+            // Interval arithmetic + batch hardware kernel + TaylorModel
+            let _ = black_box(a * b);
+            let _ = black_box(a + b);
+            interval::mul_into(&lhs, &rhs, &mut out).unwrap();
+            let dom = Interval::from_bounds(-0.25_f64, 0.25).unwrap();
+            let tm = interval::TaylorModel::<f64, 5>::variable(dom).unwrap();
+            let _ = black_box((tm * tm + tm).enclosure());
+
+            // Complex64 arithmetic & elementaries
+            let z1 = Complex64::new(0.25, -1.5);
+            let z2 = Complex64::new(3.75, 0.125);
+            let _ = black_box(z1 * z2);
+            let _ = black_box(z1 / z2);
+            let _ = black_box(z1.sin_cos());
+            let _ = black_box(z1.powc(z2));
         },
     );
 }

@@ -6,7 +6,7 @@ Built `#![no_std]`-first with `#![forbid(unsafe_code)]` across every crate excep
 
 ```toml
 [dependencies]
-broomstick = { git = "https://github.com/witchcraft-eda/broomstick.git" }
+broomstick = "0.3"
 ```
 
 Only `core` and `std` are enabled by default; add `features = ["full"]` for all modules or enable individual features. Disable default features (`default-features = false`) for `#![no_std]` usage (adding `alloc` for allocating APIs like `interpolation`, `quadrature`, `MatrixStorage`, `poly_roots`, `interval_newton_all`, `Sobol`, `sparse_coloring`, and `exact` for `#![no_std]` + `alloc` certified interval transcendentals).

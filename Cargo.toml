@@ -3,24 +3,24 @@ members = [".", "crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/witchcraft-eda/broomstick"
 
 [workspace.dependencies]
-broomstick-differentiation = { path = "crates/broomstick-differentiation", version = "0.2.0" }
-broomstick-core = { path = "crates/broomstick-core", version = "0.2.0" }
-broomstick-sum = { path = "crates/broomstick-sum", version = "0.2.0" }
-broomstick-complex = { path = "crates/broomstick-complex", version = "0.2.0" }
-broomstick-views = { path = "crates/broomstick-views", version = "0.2.0" }
-broomstick-interpolation = { path = "crates/broomstick-interpolation", version = "0.2.0" }
-broomstick-interval = { path = "crates/broomstick-interval", version = "0.2.0" }
-broomstick-quadrature = { path = "crates/broomstick-quadrature", version = "0.2.0" }
-broomstick-roots = { path = "crates/broomstick-roots", version = "0.2.0" }
-broomstick-simd = { path = "crates/broomstick-simd", version = "0.2.0" }
-broomstick-stats = { path = "crates/broomstick-stats", version = "0.2.0" }
+broomstick-differentiation = { path = "crates/broomstick-differentiation", version = "0.3.0" }
+broomstick-core = { path = "crates/broomstick-core", version = "0.3.0" }
+broomstick-sum = { path = "crates/broomstick-sum", version = "0.3.0" }
+broomstick-complex = { path = "crates/broomstick-complex", version = "0.3.0" }
+broomstick-views = { path = "crates/broomstick-views", version = "0.3.0" }
+broomstick-interpolation = { path = "crates/broomstick-interpolation", version = "0.3.0" }
+broomstick-interval = { path = "crates/broomstick-interval", version = "0.3.0" }
+broomstick-quadrature = { path = "crates/broomstick-quadrature", version = "0.3.0" }
+broomstick-roots = { path = "crates/broomstick-roots", version = "0.3.0" }
+broomstick-simd = { path = "crates/broomstick-simd", version = "0.3.0" }
+broomstick-stats = { path = "crates/broomstick-stats", version = "0.3.0" }
 num-traits = "0.2"
 serde = "1"
 serde_json = "1"

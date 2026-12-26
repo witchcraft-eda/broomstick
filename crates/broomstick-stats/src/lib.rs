@@ -10,22 +10,28 @@ extern crate alloc;
 extern crate std;
 
 pub mod confidence;
+pub mod discrete;
 mod distributions;
 pub mod extreme;
 #[cfg(feature = "alloc")]
 pub mod multivariate;
 pub mod order_stats;
+#[cfg(feature = "alloc")]
+pub mod pce;
 pub mod qmc;
 #[cfg(feature = "alloc")]
 pub mod rare_event;
+#[cfg(feature = "alloc")]
+pub mod sensitivity;
 
 pub use confidence::{
     ConfidenceInterval, agresti_coull_interval, clopper_pearson, sample_size_binomial_margin,
     sample_size_cpk, sample_size_zero_failures, wilson_interval,
 };
+pub use discrete::{Binomial, DiscreteDistribution, Geometric, NegativeBinomial, Poisson};
 pub use distributions::{
-    ChiSquared, ContinuousDistribution, Exponential, FDist, LogNormal, Normal, StudentT, Uniform,
-    Weibull,
+    Beta, Cauchy, ChiSquared, ContinuousDistribution, Exponential, FDist, Gamma, Laplace,
+    LogNormal, Normal, StudentT, Uniform, Weibull,
 };
 pub use extreme::{Gev, Gpd};
 #[cfg(feature = "alloc")]
@@ -42,9 +48,17 @@ pub use order_stats::{
 };
 pub use order_stats::{P2Quantile, quantile_sorted};
 #[cfg(feature = "alloc")]
+pub use pce::{PceBasis, PceModel, TruncationScheme};
+#[cfg(feature = "alloc")]
 pub use rare_event::{
     ImportanceSamplingOptions, LineSamplingOptions, RareEventReport, SubsetOptions,
     adaptive_importance_sampling, importance_sampling, line_sampling, subset_simulation,
+};
+#[cfg(feature = "alloc")]
+pub use sensitivity::{
+    MorrisOptions, MorrisReport, ParetoEntry, RegressionSensitivityReport, SobolOptions,
+    SobolSensitivityReport, morris_screening, sobol_indices, sobol_indices_from_samples,
+    src_coefficients, srrc_coefficients,
 };
 
 /// Errors produced by distribution constructors, quantile inversion, and QMC generators.

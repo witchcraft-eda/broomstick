@@ -14,6 +14,7 @@ use broomstick::stats::{
 
 const SPECIAL_TIER2_ORACLE: &str = include_str!("oracles/special_tier2_f64.tsv");
 const STATS_ORACLE: &str = include_str!("oracles/stats_f64.tsv");
+const STATS_PHASE4_ORACLE: &str = include_str!("oracles/stats_phase4_f64.tsv");
 
 fn ulp_distance_f64(actual: f64, expected: f64) -> u64 {
     if actual.is_nan() && expected.is_nan() {
@@ -436,4 +437,86 @@ fn gpd_gev_and_clopper_pearson_match_80_digit_oracles() {
     let cp7 = clopper_pearson(7, 20, 0.95).unwrap();
     assert!((cp7.lower - 0.153_909_204_784_541_15).abs() <= 1e-13);
     assert!((cp7.upper - 0.592_188_534_532_828_2).abs() <= 1e-13);
+}
+
+#[test]
+fn audit_phase4_distributions_against_140_digit_oracle() {
+    use broomstick::stats::{
+        Beta, Binomial, Cauchy, DiscreteDistribution, Gamma, Geometric, Laplace, NegativeBinomial,
+        Poisson,
+    };
+
+    let mut checked = 0_usize;
+
+    for line in STATS_PHASE4_ORACLE.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        let parts: Vec<&str> = line.split('\t').collect();
+        assert_eq!(parts.len(), 6, "malformed row: {line}");
+
+        let dist = parts[0];
+        let op = parts[1];
+        let p1 = f64::from_bits(u64::from_str_radix(parts[2], 16).unwrap());
+        let p2 = f64::from_bits(u64::from_str_radix(parts[3], 16).unwrap());
+        let arg = f64::from_bits(u64::from_str_radix(parts[4], 16).unwrap());
+        let expected = f64::from_bits(u64::from_str_radix(parts[5], 16).unwrap());
+
+        let actual = match (dist, op) {
+            ("beta", "ln_pdf") => Beta::new(p1, p2).unwrap().ln_pdf(arg),
+            ("beta", "pdf") => Beta::new(p1, p2).unwrap().pdf(arg),
+            ("beta", "cdf") => Beta::new(p1, p2).unwrap().cdf(arg),
+            ("beta", "sf") => Beta::new(p1, p2).unwrap().sf(arg),
+            ("beta", "quantile") => Beta::new(p1, p2).unwrap().quantile(arg).unwrap(),
+
+            ("gamma", "ln_pdf") => Gamma::new(p1, p2).unwrap().ln_pdf(arg),
+            ("gamma", "pdf") => Gamma::new(p1, p2).unwrap().pdf(arg),
+            ("gamma", "cdf") => Gamma::new(p1, p2).unwrap().cdf(arg),
+            ("gamma", "sf") => Gamma::new(p1, p2).unwrap().sf(arg),
+            ("gamma", "quantile") => Gamma::new(p1, p2).unwrap().quantile(arg).unwrap(),
+
+            ("cauchy", "ln_pdf") => Cauchy::new(p1, p2).unwrap().ln_pdf(arg),
+            ("cauchy", "pdf") => Cauchy::new(p1, p2).unwrap().pdf(arg),
+            ("cauchy", "cdf") => Cauchy::new(p1, p2).unwrap().cdf(arg),
+            ("cauchy", "sf") => Cauchy::new(p1, p2).unwrap().sf(arg),
+            ("cauchy", "quantile") => Cauchy::new(p1, p2).unwrap().quantile(arg).unwrap(),
+
+            ("laplace", "ln_pdf") => Laplace::new(p1, p2).unwrap().ln_pdf(arg),
+            ("laplace", "pdf") => Laplace::new(p1, p2).unwrap().pdf(arg),
+            ("laplace", "cdf") => Laplace::new(p1, p2).unwrap().cdf(arg),
+            ("laplace", "sf") => Laplace::new(p1, p2).unwrap().sf(arg),
+            ("laplace", "quantile") => Laplace::new(p1, p2).unwrap().quantile(arg).unwrap(),
+
+            ("binomial", "pmf") => Binomial::new(p1 as u64, p2).unwrap().pmf(arg as u64),
+            ("binomial", "cdf") => Binomial::new(p1 as u64, p2).unwrap().cdf(arg as u64),
+            ("binomial", "sf") => Binomial::new(p1 as u64, p2).unwrap().sf(arg as u64),
+
+            ("poisson", "pmf") => Poisson::new(p1).unwrap().pmf(arg as u64),
+            ("poisson", "cdf") => Poisson::new(p1).unwrap().cdf(arg as u64),
+            ("poisson", "sf") => Poisson::new(p1).unwrap().sf(arg as u64),
+
+            ("geometric", "pmf") => Geometric::new(p1).unwrap().pmf(arg as u64),
+            ("geometric", "cdf") => Geometric::new(p1).unwrap().cdf(arg as u64),
+            ("geometric", "sf") => Geometric::new(p1).unwrap().sf(arg as u64),
+
+            ("negbin", "pmf") => NegativeBinomial::new(p1, p2).unwrap().pmf(arg as u64),
+            ("negbin", "cdf") => NegativeBinomial::new(p1, p2).unwrap().cdf(arg as u64),
+            ("negbin", "sf") => NegativeBinomial::new(p1, p2).unwrap().sf(arg as u64),
+
+            other => panic!("unexpected phase4 oracle entry: {other:?}"),
+        };
+
+        let ulp = ulp_distance_f64(actual, expected);
+        assert!(
+            ulp <= 4,
+            "{dist}::{op}(p1={p1}, p2={p2}, arg={arg}): got {actual:e}, expected {expected:e}, ulp={ulp} > 4"
+        );
+        checked += 1;
+    }
+
+    assert!(
+        checked >= 340,
+        "expected >= 340 phase4 oracle checks, got {checked}"
+    );
 }

@@ -5,6 +5,7 @@ mod halton;
 mod lhs;
 mod sobol;
 mod sobol_table;
+mod stream;
 
 pub use halton::{Halton, MAX_HALTON_DIM};
 pub use lhs::lhs_into;
@@ -14,6 +15,7 @@ pub use lhs::lhs_samples;
 pub use sobol::Sobol;
 pub use sobol::{SobolFixed, owen_scramble_u32, sobol_direction_numbers};
 pub use sobol_table::MAX_SOBOL_DIM;
+pub use stream::{ChunkedSampleStream, StreamKind, counter_uniform};
 
 /// Deterministic SplitMix64 mixing step used for reproducible QMC scrambling and LHS seeds.
 #[inline]

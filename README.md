@@ -6,7 +6,7 @@ Built `#![no_std]`-first with `#![forbid(unsafe_code)]` across every crate excep
 
 ```toml
 [dependencies]
-broomstick = "0.3"
+broomstick = "0.4"
 ```
 
 Only `core` and `std` are enabled by default; add `features = ["full"]` for all modules or enable individual features. Disable default features (`default-features = false`) for `#![no_std]` usage (adding `alloc` for allocating APIs like `interpolation`, `quadrature`, `MatrixStorage`, `poly_roots`, `interval_newton_all`, `Sobol`, `sparse_coloring`, and `exact` for `#![no_std]` + `alloc` certified interval transcendentals).
@@ -21,7 +21,7 @@ Only `core` and `std` are enabled by default; add `features = ["full"]` for all 
 | `quadrature` | Sampled/curve integration, power-law spectra, zero-alloc fixed Gauss–Legendre (7/15/31) & Clenshaw–Curtis, adaptive GK15 with explicit breakpoints (`QAGP`), `tanh_sinh`, improper double-exponential integrators, adaptive 2D–8D `genz_malik`, 2D–12D `smolyak_clenshaw_curtis` sparse grids, and 1D–1024D Owen-scrambled Sobol `qmc_integrate` (`no_std` + `alloc`) |
 | `roots` | Brent, TOMS 748, bisection, safeguarded Newton & Halley, QR-safeguarded Type-I/Type-II `AndersonAccelerator` (`AA(m)`), safeguarded multi-D Broyden & GLL damped Newton, Keller pseudo-arclength `ContinuationStepper` (automatic fold traversal), certified 1D Interval Newton, Aberth–Ehrlich `poly_roots`, auto-bracketing, 1D minimization (`no_std`; multi-D solvers under `alloc`) |
 | `simd` | Bit-identical `aarch64` SVE/SVE2 + NEON, `x86_64` AVX-512F + AVX2+FMA, `wasm32` `simd128`, and portable transforms, `axpy`/`axpby`/`fma`/`abs`/`clamp`, compensated `prefix_sum_into`, and L1/L2/L∞/blocked-Neumaier reductions (`no_std`) |
-| `stats` | Continuous distributions (`Normal`, `StudentT`, `ChiSquared`, `FDist`, `LogNormal`, `Uniform`, `Exponential`, `Weibull`), EVT `Gpd`/`Gev` + POT PWM/MLE fitting, exact Clopper–Pearson/Wilson/Agresti–Coull binomial intervals & `Cpk` sample-size calculators, Multivariate Normal/Student-$t$ & Gaussian/Student-$t$ Copulas with `nearest_psd_correlation`, rare-event `6σ` Importance Sampling / Au–Beck Subset Simulation / Line Sampling, streaming `P2Quantile` / Spearman / Kendall / KS / Anderson–Darling tests, and deterministic QMC (`Sobol`, `Halton`, `lhs_into`) (`no_std` + optional `alloc`) |
+| `stats` | Continuous (`Normal`, `StudentT`, `ChiSquared`, `FDist`, `LogNormal`, `Uniform`, `Exponential`, `Weibull`, `Beta`, `Gamma`, `Cauchy`, `Laplace`), discrete (`Binomial`, `Poisson`, `Geometric`, `NegativeBinomial`), EVT `Gpd`/`Gev` + POT PWM/MLE fitting, exact Clopper–Pearson/Wilson/Agresti–Coull bounds & `Cpk` sample-size calculators, Multivariate Normal/Student-$t$ & Gaussian/Student-$t$ Copulas with `nearest_psd_correlation`, rare-event `6σ` Importance Sampling / Au–Beck Subset Simulation / Line Sampling, global sensitivity (`sobol_indices`, `src_coefficients`, `srrc_coefficients`, `morris_screening`), non-intrusive `PceModel`, streaming `P2Quantile` / Spearman / Kendall / KS / Anderson–Darling tests, and topology-independent deterministic QMC/MC streams (`Sobol`, `Halton`, `lhs_into`, `ChunkedSampleStream`) (`no_std` + optional `alloc`) |
 | `sum` | `Neumaier`, `WideNeumaier`, `BlockedNeumaier`, `ExactSum` (`DoubleDouble`), `dot2` (Ogita–Rump–Oishi), `ScaledSum`, `ProductAccumulator`, `ScaledDot`, mergeable extended-range `OnlineStats`/`OnlineCovariance` (`no_std`) |
 | `views` | Strided borrowed matrix/vector views (`split_quadrants`, reversals, negative strides) and checked owned `MatrixStorage` (`no_std`) |
 

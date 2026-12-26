@@ -2,11 +2,13 @@
 
 All notable changes to the Broomstick workspace are documented in this file.
 
-## [Unreleased]
+## [0.4.0]
 
 ### Added
-- **`broomstick-stats`** (Phase 3 · `BS11`):
+- **`broomstick-stats`** (Phase 3 · `BS11` & Phase 4 · `BS15`):
   - Added extreme-value tail distributions (`Gpd`, `Gev`) with smooth $\xi \to 0$ limits, cancellation-free `sf_quantile` down to $q = 10^{-12}$, and Peaks-Over-Threshold PWM (`fit_pot_pwm`) & Grimshaw profile MLE (`fit_pot_mle`) fitting (`PotFit`).
+  - Added continuous distributions (`Beta`, `Gamma`, `Cauchy`, `Laplace`) and `DiscreteDistribution` (`Binomial`, `Poisson`, `Geometric`, `NegativeBinomial`), all audited to `<= 4 ULP` against 140-digit reference oracles.
+  - Added global sensitivity & mismatch-contribution Pareto (`sensitivity`: Saltelli/Jansen `sobol_indices`, `sobol_indices_from_samples`, `src_coefficients`, `srrc_coefficients`, `morris_screening`), non-intrusive Polynomial Chaos Expansion (`pce`: `PceModel` with orthonormal `Hermite`/`Legendre` bases, `TotalDegree`/`HyperbolicCross` truncation, QR OLS + analytical LOO MSE, Gaussian-quadrature spectral projection, and exact analytical Sobol indices), and topology-independent chunked deterministic QMC/MC streams (`qmc::ChunkedSampleStream`).
   - Added exact binomial confidence intervals (`clopper_pearson`, `wilson_interval`, `agresti_coull_interval`) and sample-size calculators (`sample_size_zero_failures`, `sample_size_binomial_margin`, `sample_size_cpk`).
   - Added correlated multivariate & copula samplers (`MultivariateNormal`, `MultivariateStudentT`, `GaussianCopula`, `StudentTCopula`, `CorrelationFactor::{Cholesky, LowRankPca}`, `nearest_psd_correlation`, `spearman_to_pearson`, `kendall_to_pearson`, and zero-warm-alloc `sample_correlated_qmc_into`).
   - Added `6σ` rare-event yield engines (`importance_sampling`, `adaptive_importance_sampling`, Au–Beck `subset_simulation`, and `line_sampling`), plus streaming/exact order statistics & normality tests (`P2Quantile`, `quantile_sorted`, `quantile_unsorted`, `average_ranks`, `spearman_correlation`, `kendall_tau_b`, `ks_test_normal`, `anderson_darling_normal`).

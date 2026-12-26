@@ -6,16 +6,20 @@ confidence bounds, order statistics, and deterministic quasi-Monte Carlo (QMC)
 sequences with `#![forbid(unsafe_code)]`.
 
 ## Distributions & Extreme-Value Tails
-- `Normal`, `StudentT`, `ChiSquared`, `FDist`, `LogNormal`, `Uniform`, `Exponential`, `Weibull`, `Gpd`, and `Gev`
-- Exact PDF, log-PDF, CDF, upper-tail survival (`sf`), inverse CDF (`quantile`), high-sigma `sf_quantile`, analytical moments, and POT tail fitting (`fit_pot_pwm`, `fit_pot_mle`).
+- **Continuous**: `Normal`, `StudentT`, `ChiSquared`, `FDist`, `LogNormal`, `Uniform`, `Exponential`, `Weibull`, `Beta`, `Gamma`, `Cauchy`, `Laplace`, `Gpd`, and `Gev`
+- **Discrete**: `Binomial`, `Poisson`, `Geometric`, and `NegativeBinomial` (`DiscreteDistribution` trait with exact PMF, log-PMF, CDF, upper-tail `sf`, integer `quantile`, and moments)
+- Exact PDF/PMF, log-PDF/PMF, CDF, upper-tail survival (`sf`), inverse CDF (`quantile`), high-sigma `sf_quantile`, analytical moments, and POT tail fitting (`fit_pot_pwm`, `fit_pot_mle`).
 
-## Correlated Sampling, Rare-Event Yield & Order Statistics
+## Sensitivity, Polynomial Chaos, Correlated Sampling & Rare-Event Yield
+- **Global Sensitivity & Mismatch Pareto** (`alloc`): Saltelli/Jansen `sobol_indices` / `sobol_indices_from_samples` (`SobolSensitivityReport::ranked_pareto`), `src_coefficients`, `srrc_coefficients`, and `morris_screening`.
+- **Non-Intrusive Polynomial Chaos Expansion** (`alloc`): `PceModel` with orthonormal `Hermite` (Gaussian) and `Legendre` (Uniform) bases, `TotalDegree` & `HyperbolicCross` truncation, QR OLS with analytical LOO MSE, Gaussian-quadrature spectral projection, and exact analytical Sobol indices.
 - **Multivariate & Copulas** (`alloc`): `MultivariateNormal`, `MultivariateStudentT`, `GaussianCopula`, `StudentTCopula`, Cholesky / PCA factors, `nearest_psd_correlation`, and zero-warm-alloc `sample_correlated_qmc_into`.
 - **Rare-Event `5σ–6σ` Engines** (`alloc`): `importance_sampling` (single shift & Gaussian mixture), `adaptive_importance_sampling`, Au–Beck `subset_simulation`, and `line_sampling`.
 - **Confidence Bounds & Diagnostics**: exact `clopper_pearson`, `wilson_interval`, `agresti_coull_interval`, `sample_size_zero_failures`, `sample_size_cpk`, streaming `P2Quantile`, `spearman_correlation`, `kendall_tau_b`, `ks_test_normal`, and `anderson_darling_normal`.
 
-## Quasi-Monte Carlo Sequences
+## Quasi-Monte Carlo & Chunked Deterministic Streams
 - **Sobol** (`SobolFixed<D>` zero-alloc and `Sobol` under `alloc`) up to 1,024 dimensions using verified GF(2) primitive polynomials, Joe–Kuo direction numbers, Gray-code fast advance, and Owen-style nested uniform scrambling.
+- **Chunked Deterministic Streams**: `ChunkedSampleStream` (`StreamKind::CounterPrng` and `StreamKind::Sobol`) producing bit-identical samples regardless of distributed worker partitioning.
 - **Halton** up to 256 prime bases with optional Cranley–Patterson random shift.
 - **Latin Hypercube Sampling (LHS)** (`lhs_into` zero-alloc and `lhs_samples` under `alloc`).
 

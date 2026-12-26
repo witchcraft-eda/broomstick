@@ -84,3 +84,21 @@ pub(super) fn limexp_edge_f32(x: f32, x_max: f32) -> f32 {
 pub(super) fn softplus_edge_f32(x: f32) -> f32 {
     math::softplus_f32(x)
 }
+
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cold]
+#[inline(never)]
+pub(super) fn limexp_cold_f64(src: &[f64], dst: &mut [f64], x_max: f64) {
+    for (&s, d) in src.iter().zip(dst) {
+        *d = math::limexp_f64(s, x_max);
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[cold]
+#[inline(never)]
+pub(super) fn limexp_cold_f32(src: &[f32], dst: &mut [f32], x_max: f32) {
+    for (&s, d) in src.iter().zip(dst) {
+        *d = math::limexp_f32(s, x_max);
+    }
+}

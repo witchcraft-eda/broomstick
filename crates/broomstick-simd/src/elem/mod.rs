@@ -501,4 +501,131 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn simd_elem_bit_exact_across_unroll_and_tail_lengths_0_to_131() {
+        for len in 0..=131 {
+            let signed64: Vec<f64> = (0..len)
+                .map(|i| {
+                    let v = (i as f64 - 64.0) * 0.37;
+                    if i == 7 { -0.0 } else { v }
+                })
+                .collect();
+            let pos64: Vec<f64> = (0..len)
+                .map(|i| 0.05 + (i as f64) * 0.63 + ((i % 5) as f64) * 0.01)
+                .collect();
+            let mut s_out = vec![0.0_f64; len];
+            let mut p_out = vec![0.0_f64; len];
+            let mut s_cos = vec![0.0_f64; len];
+            let mut p_cos = vec![0.0_f64; len];
+
+            macro_rules! check_exact64 {
+                ($fn:ident, $inp:expr) => {
+                    backend::$fn($inp, &mut s_out);
+                    portable::$fn($inp, &mut p_out);
+                    for i in 0..len {
+                        assert_eq!(
+                            s_out[i].to_bits(),
+                            p_out[i].to_bits(),
+                            "{} f64 bit mismatch at len={len} i={i} x={:?}",
+                            stringify!($fn),
+                            $inp[i]
+                        );
+                    }
+                };
+            }
+
+            check_exact64!(exp_f64, &signed64);
+            check_exact64!(expm1_f64, &signed64);
+            check_exact64!(ln_f64, &pos64);
+            check_exact64!(ln_1p_f64, &pos64);
+            check_exact64!(tanh_f64, &signed64);
+            check_exact64!(sqrt_f64, &pos64);
+            check_exact64!(recip_sqrt_f64, &pos64);
+            check_exact64!(softplus_f64, &signed64);
+
+            backend::limexp_f64(&pos64, &mut s_out, 25.0);
+            portable::limexp_f64(&pos64, &mut p_out, 25.0);
+            for i in 0..len {
+                assert_eq!(
+                    s_out[i].to_bits(),
+                    p_out[i].to_bits(),
+                    "limexp_f64 bit mismatch at len={len} i={i}"
+                );
+            }
+
+            backend::sin_cos_f64(&signed64, &mut s_out, &mut s_cos);
+            portable::sin_cos_f64(&signed64, &mut p_out, &mut p_cos);
+            for i in 0..len {
+                assert_eq!(
+                    s_out[i].to_bits(),
+                    p_out[i].to_bits(),
+                    "sin_f64 len={len} i={i}"
+                );
+                assert_eq!(
+                    s_cos[i].to_bits(),
+                    p_cos[i].to_bits(),
+                    "cos_f64 len={len} i={i}"
+                );
+            }
+
+            // f32 across 0..=131 (exercises 64-wide 4-way ZMM, 16-wide 1-way ZMM, 8-wide AVX2, scalar)
+            let signed32: Vec<f32> = signed64.iter().map(|&x| x as f32).collect();
+            let pos32: Vec<f32> = pos64.iter().map(|&x| x as f32).collect();
+            let mut s32 = vec![0.0_f32; len];
+            let mut p32 = vec![0.0_f32; len];
+            let mut s32_cos = vec![0.0_f32; len];
+            let mut p32_cos = vec![0.0_f32; len];
+
+            macro_rules! check_exact32 {
+                ($fn:ident, $inp:expr) => {
+                    backend::$fn($inp, &mut s32);
+                    portable::$fn($inp, &mut p32);
+                    for i in 0..len {
+                        assert_eq!(
+                            s32[i].to_bits(),
+                            p32[i].to_bits(),
+                            "{} f32 bit mismatch at len={len} i={i} x={:?}",
+                            stringify!($fn),
+                            $inp[i]
+                        );
+                    }
+                };
+            }
+
+            check_exact32!(exp_f32, &signed32);
+            check_exact32!(expm1_f32, &signed32);
+            check_exact32!(ln_f32, &pos32);
+            check_exact32!(ln_1p_f32, &pos32);
+            check_exact32!(tanh_f32, &signed32);
+            check_exact32!(sqrt_f32, &pos32);
+            check_exact32!(recip_sqrt_f32, &pos32);
+            check_exact32!(softplus_f32, &signed32);
+
+            backend::limexp_f32(&pos32, &mut s32, 25.0);
+            portable::limexp_f32(&pos32, &mut p32, 25.0);
+            for i in 0..len {
+                assert_eq!(
+                    s32[i].to_bits(),
+                    p32[i].to_bits(),
+                    "limexp_f32 bit mismatch at len={len} i={i}"
+                );
+            }
+
+            backend::sin_cos_f32(&signed32, &mut s32, &mut s32_cos);
+            portable::sin_cos_f32(&signed32, &mut p32, &mut p32_cos);
+            for i in 0..len {
+                assert_eq!(
+                    s32[i].to_bits(),
+                    p32[i].to_bits(),
+                    "sin_f32 len={len} i={i}"
+                );
+                assert_eq!(
+                    s32_cos[i].to_bits(),
+                    p32_cos[i].to_bits(),
+                    "cos_f32 len={len} i={i}"
+                );
+            }
+        }
+    }
 }

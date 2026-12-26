@@ -5,6 +5,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use broomstick::core::poly;
+use broomstick::core::smooth::smooth_exp_lim;
 use broomstick::differentiation::{Dual, HyperDual, Jet, gradient, hessian_forward};
 use broomstick::interpolation::{
     Axis, BicubicGrid, Boundary, Cursor, Curve, GaussianProcess, GpKernel, GradientEnhancedGp,
@@ -196,6 +197,27 @@ fn slices() {
     measure("elem/exp_f32", LEN, || {
         simd::elem::exp_into(black_box(&single), black_box(&mut out32)).unwrap();
     });
+    measure("elem/exp_f32_scalar", LEN, || {
+        for (&x, y) in black_box(&single).iter().zip(black_box(&mut out32)) {
+            *y = x.exp();
+        }
+    });
+    measure("elem/expm1_f64", LEN, || {
+        simd::elem::expm1_into(black_box(&input), black_box(&mut out)).unwrap();
+    });
+    measure("elem/expm1_f64_scalar", LEN, || {
+        for (&x, y) in black_box(&input).iter().zip(black_box(&mut out)) {
+            *y = x.exp_m1();
+        }
+    });
+    measure("elem/expm1_f32", LEN, || {
+        simd::elem::expm1_into(black_box(&single), black_box(&mut out32)).unwrap();
+    });
+    measure("elem/expm1_f32_scalar", LEN, || {
+        for (&x, y) in black_box(&single).iter().zip(black_box(&mut out32)) {
+            *y = x.exp_m1();
+        }
+    });
     measure("elem/ln_f64", LEN, || {
         simd::elem::ln_into(black_box(&pos64), black_box(&mut out)).unwrap();
     });
@@ -206,6 +228,27 @@ fn slices() {
     });
     measure("elem/ln_f32", LEN, || {
         simd::elem::ln_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+    });
+    measure("elem/ln_f32_scalar", LEN, || {
+        for (&x, y) in black_box(&pos32).iter().zip(black_box(&mut out32)) {
+            *y = x.ln();
+        }
+    });
+    measure("elem/ln_1p_f64", LEN, || {
+        simd::elem::ln_1p_into(black_box(&pos64), black_box(&mut out)).unwrap();
+    });
+    measure("elem/ln_1p_f64_scalar", LEN, || {
+        for (&x, y) in black_box(&pos64).iter().zip(black_box(&mut out)) {
+            *y = x.ln_1p();
+        }
+    });
+    measure("elem/ln_1p_f32", LEN, || {
+        simd::elem::ln_1p_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+    });
+    measure("elem/ln_1p_f32_scalar", LEN, || {
+        for (&x, y) in black_box(&pos32).iter().zip(black_box(&mut out32)) {
+            *y = x.ln_1p();
+        }
     });
     measure("elem/sin_cos_f64", LEN, || {
         simd::elem::sin_cos_into(
@@ -234,6 +277,15 @@ fn slices() {
         )
         .unwrap();
     });
+    measure("elem/sin_cos_f32_scalar", LEN, || {
+        for ((&x, s), c) in black_box(&single)
+            .iter()
+            .zip(black_box(&mut out32))
+            .zip(black_box(&mut cos32))
+        {
+            (*s, *c) = x.sin_cos();
+        }
+    });
     measure("elem/tanh_f64", LEN, || {
         simd::elem::tanh_into(black_box(&input), black_box(&mut out)).unwrap();
     });
@@ -242,11 +294,72 @@ fn slices() {
             *y = x.tanh();
         }
     });
+    measure("elem/tanh_f32", LEN, || {
+        simd::elem::tanh_into(black_box(&single), black_box(&mut out32)).unwrap();
+    });
+    measure("elem/tanh_f32_scalar", LEN, || {
+        for (&x, y) in black_box(&single).iter().zip(black_box(&mut out32)) {
+            *y = x.tanh();
+        }
+    });
+    measure("elem/sqrt_f64", LEN, || {
+        simd::elem::sqrt_into(black_box(&pos64), black_box(&mut out)).unwrap();
+    });
+    measure("elem/sqrt_f64_scalar", LEN, || {
+        for (&x, y) in black_box(&pos64).iter().zip(black_box(&mut out)) {
+            *y = black_box(x).sqrt();
+        }
+    });
+    measure("elem/sqrt_f32", LEN, || {
+        simd::elem::sqrt_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+    });
+    measure("elem/sqrt_f32_scalar", LEN, || {
+        for (&x, y) in black_box(&pos32).iter().zip(black_box(&mut out32)) {
+            *y = black_box(x).sqrt();
+        }
+    });
+    measure("elem/recip_sqrt_f64", LEN, || {
+        simd::elem::recip_sqrt_into(black_box(&pos64), black_box(&mut out)).unwrap();
+    });
+    measure("elem/recip_sqrt_f64_scalar", LEN, || {
+        for (&x, y) in black_box(&pos64).iter().zip(black_box(&mut out)) {
+            *y = 1.0 / black_box(x).sqrt();
+        }
+    });
+    measure("elem/recip_sqrt_f32", LEN, || {
+        simd::elem::recip_sqrt_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+    });
+    measure("elem/recip_sqrt_f32_scalar", LEN, || {
+        for (&x, y) in black_box(&pos32).iter().zip(black_box(&mut out32)) {
+            *y = 1.0 / black_box(x).sqrt();
+        }
+    });
     measure("elem/limexp_f64", LEN, || {
         simd::elem::limexp_into(black_box(&pos64), black_box(&mut out), 40.0).unwrap();
     });
+    measure("elem/limexp_f64_scalar", LEN, || {
+        for (&x, y) in black_box(&pos64).iter().zip(black_box(&mut out)) {
+            *y = smooth_exp_lim(x, 40.0);
+        }
+    });
+    measure("elem/limexp_f32", LEN, || {
+        simd::elem::limexp_into(black_box(&pos32), black_box(&mut out32), 40.0).unwrap();
+    });
     measure("elem/softplus_f64", LEN, || {
         simd::elem::softplus_into(black_box(&input), black_box(&mut out)).unwrap();
+    });
+    measure("elem/softplus_f64_scalar", LEN, || {
+        for (&x, y) in black_box(&input).iter().zip(black_box(&mut out)) {
+            *y = x.max(0.0) + (-x.abs()).exp().ln_1p();
+        }
+    });
+    measure("elem/softplus_f32", LEN, || {
+        simd::elem::softplus_into(black_box(&single), black_box(&mut out32)).unwrap();
+    });
+    measure("elem/softplus_f32_scalar", LEN, || {
+        for (&x, y) in black_box(&single).iter().zip(black_box(&mut out32)) {
+            *y = x.max(0.0) + (-x.abs()).exp().ln_1p();
+        }
     });
 
     for &n in &[64usize, 1024, 65536] {
@@ -433,6 +546,7 @@ fn qmc_and_gek() {
     const DIM: usize = 8;
     const N_GP: usize = 64;
     const N_GEK: usize = 32;
+    const DIM_4D: usize = 4;
 
     let mut sobol = Sobol::new(32).unwrap();
     let mut sobol_scr = Sobol::with_scramble(32, 0x1234_5678).unwrap();
@@ -464,6 +578,28 @@ fn qmc_and_gek() {
         for _ in 0..256 {
             owen.next_into(black_box(&mut pt32)).unwrap();
             black_box(&pt32);
+        }
+    });
+
+    let mut sobol8 = Sobol::new(8).unwrap();
+    let mut owen8 = OwenSobol::new(8, 0xBEEF_CAFE_u64).unwrap();
+    let mut pt8 = [0.0_f64; 8];
+
+    measure("stats/sobol_8d", LEN, || {
+        sobol8.seek(0);
+
+        for _ in 0..LEN {
+            sobol8.next_into(black_box(&mut pt8)).unwrap();
+            black_box(&pt8);
+        }
+    });
+
+    measure("stats/owen_sobol_8d", LEN, || {
+        owen8.seek(0);
+
+        for _ in 0..LEN {
+            owen8.next_into(black_box(&mut pt8)).unwrap();
+            black_box(&pt8);
         }
     });
 
@@ -536,6 +672,53 @@ fn qmc_and_gek() {
     measure("gek/predict_8d_32n", 1, || {
         gek.predict(black_box(&query)).unwrap()
     });
+
+    // 4D Gradient-Enhanced Kriging (32 sites -> 160x160 block Cholesky system).
+    let mut seq4 = Sobol::new(DIM_4D).unwrap();
+    seq4.seek(1);
+
+    let mut site_buf4 = Vec::with_capacity(N_GEK);
+    let mut values4 = Vec::with_capacity(N_GEK);
+    let mut grad_buf4 = Vec::with_capacity(N_GEK);
+
+    for _ in 0..N_GEK {
+        let mut p = [0.0_f64; DIM_4D];
+        seq4.next_into(&mut p).unwrap();
+        let x: [f64; DIM_4D] = std::array::from_fn(|d| 2.0 * p[d] - 1.0);
+        let y = x[0].sin() * x[1].cos() + 0.5 * (x[2] * x[3]).exp();
+        let g = [
+            x[0].cos() * x[1].cos(),
+            -x[0].sin() * x[1].sin(),
+            0.5 * x[3] * (x[2] * x[3]).exp(),
+            0.5 * x[2] * (x[2] * x[3]).exp(),
+        ];
+        site_buf4.push(x);
+        values4.push(y);
+        grad_buf4.push(g);
+    }
+
+    let site_refs4: Vec<&[f64]> = site_buf4.iter().map(|p| p.as_slice()).collect();
+    let grad_refs4: Vec<&[f64]> = grad_buf4.iter().map(|g| g.as_slice()).collect();
+    let gek4 = GradientEnhancedGp::fit(
+        &site_refs4,
+        &values4,
+        &grad_refs4,
+        GpKernel::Matern52 {
+            length_scale: 1.2,
+            variance: 1.0,
+        },
+        1e-8,
+        1e-8,
+    )
+    .unwrap();
+    let query4 = [0.15_f64, -0.35, 0.42, -0.18];
+
+    measure("gp/gek_predict_4d_32", 1, || {
+        gek4.predict(black_box(&query4)).unwrap()
+    });
+    measure("gp/gek_predict_grad_4d_32", 1, || {
+        gek4.predict_with_gradient(black_box(&query4)).unwrap()
+    });
 }
 
 fn main() {
@@ -559,7 +742,6 @@ fn main() {
     intervals();
     quadrature();
     searches();
-
     if json_mode {
         let git_sha = std::process::Command::new("git")
             .args(["rev-parse", "--short", "HEAD"])

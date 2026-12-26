@@ -49,8 +49,9 @@ Every numerical guarantee in Broomstick is backed by committed mathematical proo
   - **C99 Annex G Complex Conformance (`tests/c99_annex_g.rs`):** Full `f32`/`f64` Annex G.5/G.6 edge tables, branch cuts, signed zeros, and `1e±308` scaling.
   - **IEEE 1788.1 (ITF1788) & 4-Rounding-Mode Hardware Suite (`tests/interval_ieee1788.rs`):** Actively switches `FPCR`/`MXCSR` across `RNE`, `RTP`, `RTN`, `RTZ`, and `FTZ`/`DAZ`, verifying 100-digit enclosures, Taylor Models, batch kernels, decimal round-trips, and panic-unwind restoration.
   - **QUADPACK, BBJ, Genz & TOMS 748 Suites (`tests/quadpack_toms748.rs`):** Singular, spike, oscillatory, improper, and 2D–6D Genz integrals plus all 15 Alefeld–Potra–Shi problems, Wilkinson's `W_20`, and clustered/even-multiplicity roots.
+  - **Cross-ISA `1M`-Vector Bit-Exact Determinism (`tests/cross_isa_determinism.rs`):** Verified bit-for-bit (`to_bits()`) between `broomstick-core::math` and `broomstick-simd::elem` across Apple Silicon ARM64 NEON, AMD Zen 5 `x86_64` AVX-512F (4-way ZMM ILP) & AVX2+FMA (both Linux and Windows MSVC) with golden SHA-256 digest `1d01dc24e12aef027bffd0d088ef70d9e8e62a9758834d9b44a5590a8a935edb`.
+  - **Zero-Allocation Hot Loops (`tests/zero_alloc_hot_loops.rs`):** Thread-local counting `GlobalAlloc` regression suite enforcing `alloc_count == 0` post-init across all 20 `simd::elem` kernels (`f64` + `f32`), SIMD transforms/scans/reductions, `dot2`/compensated sums, `Sobol`/`OwenSobol`/`Halton` QMC streams, distributions/acquisitions, `Curve`/`BicubicGrid`/`MonotoneBicubicGrid`, `GaussianProcess`/`GradientEnhancedGp` predictions (stack fast path & reusable `GpWorkspace`), forward & warm-reused `ReverseTape` AD, `core::math`/`special`/`smooth`/`DoubleDouble`, roots, fixed quadrature, intervals/`TaylorModel`, and `Complex64`.
   - **Miri Strict Provenance, Kani & Fuzzing:** `MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test` verified across `broomstick-views`, `broomstick-simd` (portable), `broomstick-core`, `broomstick-sum`, `broomstick-complex`, `broomstick-differentiation`, `broomstick-interpolation`, `broomstick-quadrature`, `broomstick-roots`, and `broomstick-stats`; 17 `#[cfg(kani)]` formal harnesses across `core`, `interval`, `views`, and `roots` plus 10 `cargo-fuzz` targets under `fuzz/` (`interval_decimal`, `aaa_rational`, `pot_mle`, `continuation`, `gek`, `ticks`, `marching_squares`, `chebfun`, `hmc`, `complex_special`) driven by `scripts/verify_formal.py`.
-  - **Zero-Allocation Hot Loops (`tests/zero_alloc_hot_loops.rs`):** Global counting-allocator regression suite enforcing `alloc_count == 0` across post-init `simd::elem`, `dot2`, `Sobol`/`OwenSobol`, and `GaussianProcess`/`GradientEnhancedGp` predictions.
 
 ## Benchmarks (`aarch64-macos`, `cargo bench --features full --bench numerics [-- --json]`)
 
@@ -73,6 +74,48 @@ Every numerical guarantee in Broomstick is backed by committed mathematical proo
 | `diff/dual_elem` / `diff/jet_grad4` | `7.77` / `15.77 ns/call` | Zero-alloc forward-mode AD |
 | `roots/newton` / `roots/brent` / `roots/toms748` | `31.7` / `76.1` / `170.6 ns` | Bracketed root finding |
 | `quadrature/gk15` / `quadrature/tanh_sinh` | `633 ns` / `3.70 µs` | Adaptive finite quadrature |
+
+## Benchmarks (`x86_64-linux` AMD Zen 5 `Ryzen 7 9800X3D`, `cargo bench --features full --bench numerics`)
+
+Verified with golden `1M`-vector cross-ISA SHA-256 `1d01dc24e12aef027bffd0d088ef70d9e8e62a9758834d9b44a5590a8a935edb` (`<= 1 ULP`, bit-identical across AVX-512F, AVX2+FMA, NEON, and scalar `broomstick-core::math`; 4096 items/batch unless noted).
+
+### `broomstick-simd::elem` — Before (1-Way ZMM) vs. After (4-Way ZMM ILP) vs. Scalar `libm`
+
+| Kernel (`4096` items) | Before 1-Way (`ns/item`) | After 4-Way (`ns/item`) | Scalar `libm` (`ns/item`) | Speedup vs. Scalar |
+| :--- | ---: | ---: | ---: | ---: |
+| `elem/exp_f64` | `0.356` | `0.307` | `2.337` | **7.61×** (`1.16×` vs. 1-way) |
+| `elem/exp_f32` | `0.138` | `0.114` | `1.113` | **9.76×** (`1.21×` vs. 1-way) |
+| `elem/expm1_f64` | `0.418` | `0.393` | `2.734` | **6.96×** (`1.06×` vs. 1-way) |
+| `elem/expm1_f32` | `0.198` | `0.159` | `3.658` | **23.0×** (`1.25×` vs. 1-way) |
+| `elem/ln_f64` | `0.488` | `0.398` | `1.974` | **4.96×** (`1.23×` vs. 1-way) |
+| `elem/ln_f32` | `0.178` | `0.140` | `1.309` | **9.35×** (`1.27×` vs. 1-way) |
+| `elem/ln_1p_f64` | `0.690` | `0.570` | `3.868` | **6.79×** (`1.21×` vs. 1-way) |
+| `elem/ln_1p_f32` | `0.275` | `0.229` | `4.671` | **20.4×** (`1.20×` vs. 1-way) |
+| `elem/sin_cos_f64` | `0.549` | `0.450` | `7.699` | **17.1×** (`1.22×` vs. 1-way) |
+| `elem/sin_cos_f32` | `0.230` | `0.161` | `1.952` | **12.1×** (`1.43×` vs. 1-way) |
+| `elem/tanh_f64` | `0.661` | `0.386` | `5.894` | **15.3×** (`1.71×` vs. 1-way) |
+| `elem/tanh_f32` | `0.283` | `0.167` | `6.641` | **39.8×** (`1.69×` vs. 1-way) |
+| `elem/sqrt_f64` | `0.200` | `0.195` | `1.787` | **9.16×** (`0 ULP` IEEE) |
+| `elem/sqrt_f32` | `0.058` | `0.058` | `0.985` | **17.0×** (`0 ULP` IEEE) |
+| `elem/recip_sqrt_f64` | `0.318` | `0.319` | `2.422` | **7.59×** (refined `<= 1 ULP`) |
+| `elem/recip_sqrt_f32` | `0.118` | `0.110` | `1.629` | **14.8×** (refined `<= 1 ULP`) |
+| `elem/limexp_f64` | `0.550` | `0.405` | `2.348` | **5.80×** (`1.36×` vs. 1-way) |
+| `elem/limexp_f32` | `0.192` | `0.133` | — | **1.44×** vs. 1-way |
+| `elem/softplus_f64` | `1.441` | `0.960` | `7.049` | **7.34×** (`1.50×` vs. 1-way) |
+| `elem/softplus_f32` | `0.633` | `0.367` | `7.150` | **19.5×** (`1.72×` vs. 1-way) |
+
+### Zen 5 Reductions, `dot2`, Sobol QMC & GEK (`-C target-cpu=native`)
+
+| Benchmark | Throughput / Latency | Notes |
+| :--- | ---: | :--- |
+| `simd/min_max_f64` / `min_max_f32` | `0.031` / `0.018 ns/item` | 2×-unrolled ZMM `VMIN`/`VMAX` |
+| `simd/max_abs_f64` / `max_abs_f32` | `0.030` / `0.013 ns/item` | 2×-unrolled ZMM `L∞` scan |
+| `sum/simd_blocked` vs. `sum/neumaier` | `0.159` vs. `0.907 ns/item` | 5.7× speedup via ZMM Neumaier pipeline |
+| `simd/dot_f64` / `simd/dot_f32` | `0.163` / `0.163 ns/item` | 4-lane compensated ZMM dot product |
+| `simd/sum_abs_f64` / `norm_l2_f64` (1024) | `0.177` / `0.173 ns/item` | Single-pass optimistic ZMM `L1`/`L2` |
+| `sum/dot2_f64` / `sum/dot2_f32` | `0.964` / `0.996 ns/item` | Ogita–Rump–Oishi `~106-bit`/`~48-bit` `Dot2` (`2.56 ns/item` default target-cpu) |
+| `stats/sobol_8d` / `stats/owen_sobol_8d` | `6.77` / `24.86 ns/pt` | Zero-alloc 8D Gray-code Sobol & 53-bit Owen-Sobol (`next_into`) |
+| `gp/gek_predict_4d_32` / `predict_grad` | `5.27` / `13.32 µs/call` | 4D Matérn-5/2 GEK (32 sites, 160×160 block Cholesky) |
 
 ## License
 

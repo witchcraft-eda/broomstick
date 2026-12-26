@@ -26,6 +26,7 @@ mod chebyshev;
 mod complex;
 mod cubic;
 mod curve;
+pub mod gp;
 mod grid;
 mod logarithmic;
 mod monotone_nd;
@@ -42,6 +43,10 @@ pub use chebyshev::ChebyshevCurve;
 pub use complex::{ComplexCurve, ComplexInterpolation};
 pub use cubic::{clamp_hermite_slopes, hermite, makima_slopes, pchip_slopes};
 pub use curve::{Curve, Segment};
+pub use gp::{
+    GaussianProcess, GpFitOptions, GpKernel, GpLmlGradient, GpPrediction, GpPredictionWithGradient,
+    GradientEnhancedGp,
+};
 pub use grid::Grid;
 pub use logarithmic::{LogCurve, LogScale, log_linear, log_log, log_ratio};
 pub use monotone_nd::{
@@ -51,7 +56,7 @@ pub use monotone_nd::{
 pub use rational::ComplexAaaApproximant;
 pub use rational::{AaaApproximant, AaaOptions, PoleResidue, PoleResidueModel, StabilityPolicy};
 pub use spline::SplineBoundary;
-pub use surrogate::{GaussianProcess, GpKernel, GpPrediction, RbfInterpolator, RbfKernel};
+pub use surrogate::{RbfInterpolator, RbfKernel};
 #[cfg(feature = "complex")]
 pub use vector_aaa::{
     MatrixPoleResidueModel, PassivityMode, PassivityReport, VectorAaaApproximant,

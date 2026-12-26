@@ -9,8 +9,11 @@ barycentric rational approximation (`AaaApproximant`, `ComplexAaaApproximant`,
 shared-pole extraction, Froissart cleanup, LHP stability filtering, and convex
 passivity verification/enforcement), parametric B-splines and rational NURBS
 (`BSplineCurve`, `BSplineSurface`, `NurbsCurve`), scattered-data polyharmonic
-RBF (`RbfInterpolator`) and Gaussian Process / Kriging (`GaussianProcess`)
-surrogates, logarithmic (`LogCurve`) and complex (`ComplexCurve`) curves, root
+RBF (`RbfInterpolator`), Gaussian Process (`GaussianProcess`) and
+Gradient-Enhanced Kriging (`GradientEnhancedGp` in `gp` with ARD RBF,
+Matérn-3/2, Matérn-5/2 kernels, analytical LML gradients, and bounded L-BFGS
+MLE fitting) surrogates, logarithmic (`LogCurve`) and complex (`ComplexCurve`)
+curves, root
 crossings, multilinear $N$-D grids (`Grid`), 2D bicubic surfaces
 (`BicubicGrid`), shape-preserving 2D/3D/4D monotone Hermite tables
 (`MonotoneBicubicGrid`, `MonotoneTricubicGrid`, `MonotoneQuadricubicGrid`), and

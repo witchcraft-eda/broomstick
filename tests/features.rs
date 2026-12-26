@@ -611,4 +611,121 @@ fn phase3_and_phase4_types_round_trip_and_validate_serde() {
         )
         .is_err()
     );
+
+    // Phase-5 GP & GEK validated serde round-trip + corruption rejection:
+    let gp_pts: [&[f64]; 4] = [&[-0.6, -0.4], &[0.7, -0.5], &[-0.3, 0.8], &[0.5, 0.6]];
+    let gp_vals = [0.4, 0.9, -0.2, 0.7];
+    let gp_grads: [&[f64]; 4] = [&[0.3, -0.2], &[-0.4, 0.5], &[0.2, 0.1], &[-0.1, -0.3]];
+    let ard_m52 = broomstick::interpolation::GpKernel::ArdMatern52 {
+        length_scales: vec![1.1, 1.4],
+        variance: 1.2,
+    };
+    let gp =
+        broomstick::interpolation::GaussianProcess::fit(&gp_pts, &gp_vals, ard_m52.clone(), 1e-6)
+            .unwrap();
+    let gp_json = serde_json::to_string(&gp).unwrap();
+    let gp_back: broomstick::interpolation::GaussianProcess =
+        serde_json::from_str(&gp_json).unwrap();
+    assert!(
+        (gp_back.predict_mean(&[0.1, 0.2]).unwrap() - gp.predict_mean(&[0.1, 0.2]).unwrap()).abs()
+            <= 1e-14
+    );
+    let mut corrupt_gp: serde_json::Value = serde_json::from_str(&gp_json).unwrap();
+    corrupt_gp["chol_l"] = serde_json::json!(vec![0.0_f64; 16]);
+    assert!(
+        serde_json::from_value::<broomstick::interpolation::GaussianProcess>(corrupt_gp).is_err()
+    );
+
+    let gek = broomstick::interpolation::GradientEnhancedGp::fit(
+        &gp_pts, &gp_vals, &gp_grads, ard_m52, 1e-6, 1e-6,
+    )
+    .unwrap();
+    let gek_json = serde_json::to_string(&gek).unwrap();
+    let gek_back: broomstick::interpolation::GradientEnhancedGp =
+        serde_json::from_str(&gek_json).unwrap();
+    assert!(
+        (gek_back.predict_mean(&[0.1, 0.2]).unwrap() - gek.predict_mean(&[0.1, 0.2]).unwrap())
+            .abs()
+            <= 1e-14
+    );
+    let mut corrupt_gek: serde_json::Value = serde_json::from_str(&gek_json).unwrap();
+    corrupt_gek["alpha"] = serde_json::json!([1.0]);
+    assert!(
+        serde_json::from_value::<broomstick::interpolation::GradientEnhancedGp>(corrupt_gek)
+            .is_err()
+    );
+}
+
+#[cfg(all(
+    feature = "interpolation",
+    feature = "differentiation",
+    feature = "stats"
+))]
+#[test]
+fn gp_lml_gradient_matches_reverse_tape_and_chains_with_log_ei() {
+    use broomstick::differentiation::ReverseTape;
+    use broomstick::interpolation::gp::{GaussianProcess, GpKernel};
+    use broomstick::stats::acquisition::{ObjectiveSense, log_expected_improvement};
+
+    // 2-point 2D GP: verify analytical LML gradient against exact ReverseTape AD.
+    let p0 = [0.0_f64, 0.0];
+    let p1 = [0.8_f64, -0.5];
+    let pts: [&[f64]; 2] = [&p0, &p1];
+    let ys = [0.25_f64, 1.35];
+    let (var, l0, l1, noise) = (1.4_f64, 0.9_f64, 1.3_f64, 0.05_f64);
+
+    let gp = GaussianProcess::fit(
+        &pts,
+        &ys,
+        GpKernel::ArdSquaredExponential {
+            length_scales: vec![l0, l1],
+            variance: var,
+        },
+        noise,
+    )
+    .unwrap();
+    let ana = gp.log_marginal_likelihood_gradient();
+
+    // Record exact 2x2 GP log marginal likelihood in log-hyperparameters via ReverseTape.
+    let tape = ReverseTape::<f64>::new();
+    let log_var = tape.var(var.ln());
+    let log_l0 = tape.var(l0.ln());
+    let log_l1 = tape.var(l1.ln());
+    let log_n = tape.var(noise.ln());
+
+    let v = log_var.exp();
+    let ell0 = log_l0.exp();
+    let ell1 = log_l1.exp();
+    let nv = log_n.exp();
+
+    let mean_y = f64::midpoint(ys[0], ys[1]);
+    let y0 = ys[0] - mean_y;
+    let y1 = ys[1] - mean_y;
+
+    let d0 = tape.constant(p0[0] - p1[0]) / ell0;
+    let d1 = tape.constant(p0[1] - p1[1]) / ell1;
+    let r2 = d0 * d0 + d1 * d1;
+    let k01 = v * (tape.constant(-0.5) * r2).exp();
+    let a = v + nv;
+    let det = a * a - k01 * k01;
+    let quad = (a * tape.constant(y0 * y0 + y1 * y1) - tape.constant(2.0 * y0 * y1) * k01) / det;
+    let lml =
+        tape.constant(-0.5) * (quad + det.ln() + tape.constant(2.0 * core::f64::consts::TAU.ln()));
+
+    let mut adjoints = vec![0.0_f64; tape.len()];
+    tape.backward_into(lml, &mut adjoints).unwrap();
+
+    assert!((ana.d_log_variance - adjoints[log_var.id()]).abs() < 1e-12);
+    assert!((ana.d_log_length_scales[0] - adjoints[log_l0.id()]).abs() < 1e-12);
+    assert!((ana.d_log_length_scales[1] - adjoints[log_l1.id()]).abs() < 1e-12);
+    assert!((ana.d_log_noise_variance - adjoints[log_n.id()]).abs() < 1e-12);
+
+    // Chain GP predictive gradients with LogEI gradients cleanly.
+    let pg = gp.predict_with_gradient(&[0.3, -0.1]).unwrap();
+    let lei =
+        log_expected_improvement(pg.mean, pg.std_dev, 1.35, 0.0, ObjectiveSense::Maximize).unwrap();
+    let mut grad_x = [0.0_f64; 2];
+    lei.chain_grad(&pg.mean_grad, &pg.std_dev_grad(), &mut grad_x)
+        .unwrap();
+    assert!(grad_x.iter().all(|g| g.is_finite()));
 }

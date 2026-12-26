@@ -15,6 +15,7 @@ sequences with `#![forbid(unsafe_code)]`.
 - **Non-Intrusive Polynomial Chaos Expansion** (`alloc`): `PceModel` with orthonormal `Hermite` (Gaussian) and `Legendre` (Uniform) bases, `TotalDegree` & `HyperbolicCross` truncation, QR OLS with analytical LOO MSE, Gaussian-quadrature spectral projection, and exact analytical Sobol indices.
 - **Multivariate & Copulas** (`alloc`): `MultivariateNormal`, `MultivariateStudentT`, `GaussianCopula`, `StudentTCopula`, Cholesky / PCA factors, `nearest_psd_correlation`, and zero-warm-alloc `sample_correlated_qmc_into`.
 - **Rare-Event `5σ–6σ` Engines** (`alloc`): `importance_sampling` (single shift & Gaussian mixture), `adaptive_importance_sampling`, Au–Beck `subset_simulation`, and `line_sampling`.
+- **Bayesian Optimization & Active-Learning Acquisition** (`acquisition`): `#![no_std]` `expected_improvement`, underflow-safe `log_expected_improvement`, `probability_of_improvement`, `ucb`, `echard_u`, `bichon_eff` / `bichon_eff_scaled` with exact gradients; under `alloc`, `constrained_expected_improvement` / `log_constrained_expected_improvement`, exact 2D/3D `ehvi_2d` / `ehvi_3d`, QMC `qnehvi`, `ak_mcs_status`, `select_ak_mcs_batch`, and `ak_ss_select_level`.
 - **Confidence Bounds & Diagnostics**: exact `clopper_pearson`, `wilson_interval`, `agresti_coull_interval`, `sample_size_zero_failures`, `sample_size_cpk`, streaming `P2Quantile`, `spearman_correlation`, `kendall_tau_b`, `ks_test_normal`, and `anderson_darling_normal`.
 
 ## Quasi-Monte Carlo & Chunked Deterministic Streams

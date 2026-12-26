@@ -9,6 +9,7 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+pub mod acquisition;
 pub mod confidence;
 pub mod discrete;
 mod distributions;
@@ -24,6 +25,18 @@ pub mod rare_event;
 #[cfg(feature = "alloc")]
 pub mod sensitivity;
 
+pub use acquisition::{
+    AcquisitionValue, ConstraintSense, ConstraintSpec, ObjectiveSense, bichon_eff,
+    bichon_eff_scaled, echard_u, expected_improvement, log_expected_improvement,
+    probability_of_improvement, ucb,
+};
+#[cfg(feature = "alloc")]
+pub use acquisition::{
+    ActiveLearningCriterion, AkMcsStatus, AkSsLevelSelection, ConstrainedAcquisitionValue,
+    EhviValue, ak_mcs_status, ak_ss_select_level, constrained_expected_improvement, ehvi_2d,
+    ehvi_3d, hypervolume_2d, hypervolume_3d, log_constrained_expected_improvement, qnehvi,
+    select_ak_mcs_batch,
+};
 pub use confidence::{
     ConfidenceInterval, agresti_coull_interval, clopper_pearson, sample_size_binomial_margin,
     sample_size_cpk, sample_size_zero_failures, wilson_interval,

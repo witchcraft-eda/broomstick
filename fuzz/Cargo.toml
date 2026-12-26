@@ -38,3 +38,24 @@ path = "fuzz_targets/continuation.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "gek"
+path = "fuzz_targets/gek.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ticks"
+path = "fuzz_targets/ticks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "marching_squares"
+path = "fuzz_targets/marching_squares.rs"
+test = false
+doc = false
+bench = false

@@ -36,6 +36,9 @@ FUZZ_TARGETS: list[str] = [
     "aaa_rational",
     "pot_mle",
     "continuation",
+    "gek",
+    "ticks",
+    "marching_squares",
 ]
 
 

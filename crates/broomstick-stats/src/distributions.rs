@@ -1393,10 +1393,24 @@ const _: f64 = FRAC_1_SQRT_2;
 
 /// Beta distribution $\mathrm{Beta}(\alpha, \beta)$ on $[0, 1]$ ($\alpha > 0, \beta > 0$).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Beta {
     alpha: f64,
     beta: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Beta {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            alpha: f64,
+            beta: f64,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.alpha, raw.beta).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Beta {
@@ -1571,10 +1585,24 @@ impl ContinuousDistribution for Beta {
 /// Gamma distribution $\mathrm{Gamma}(k, \beta)$ parameterized by shape $k > 0$
 /// and rate $\beta > 0$ (scale $\theta = 1/\beta$).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Gamma {
     shape: f64,
     rate: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Gamma {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            shape: f64,
+            rate: f64,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.shape, raw.rate).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Gamma {
@@ -1734,10 +1762,24 @@ impl ContinuousDistribution for Gamma {
 
 /// Cauchy (Lorentz) distribution $\mathrm{Cauchy}(x_0, \gamma)$ ($\gamma > 0$).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Cauchy {
     location: f64,
     scale: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Cauchy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            location: f64,
+            scale: f64,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.location, raw.scale).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Cauchy {
@@ -1912,10 +1954,24 @@ impl ContinuousDistribution for Cauchy {
 
 /// Laplace (double exponential) distribution $\mathrm{Laplace}(\mu, b)$ ($b > 0$).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Laplace {
     location: f64,
     scale: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Laplace {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            location: f64,
+            scale: f64,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.location, raw.scale).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Laplace {

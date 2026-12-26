@@ -34,6 +34,175 @@ pub struct TaylorModel<F: EnclosureScalar, const N: usize> {
     remainder: Interval<F>,
 }
 
+#[cfg(feature = "serde")]
+mod taylor_serde {
+    use core::fmt;
+    use core::marker::PhantomData;
+
+    use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+    use serde::ser::{SerializeSeq, SerializeStruct};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{EnclosureScalar, Interval, TaylorModel};
+
+    struct ArrayRef<'a, F, const N: usize>(&'a [F; N]);
+
+    impl<F: Serialize, const N: usize> Serialize for ArrayRef<'_, F, N> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut seq = serializer.serialize_seq(Some(N))?;
+
+            for item in self.0 {
+                seq.serialize_element(item)?;
+            }
+
+            seq.end()
+        }
+    }
+
+    struct ArrayOwned<F, const N: usize>([F; N]);
+
+    impl<'de, F: Deserialize<'de> + Copy, const N: usize> Deserialize<'de> for ArrayOwned<F, N> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ArrayVisitor<F, const N: usize>(PhantomData<F>);
+
+            impl<'de, F: Deserialize<'de> + Copy, const N: usize> Visitor<'de> for ArrayVisitor<F, N> {
+                type Value = [F; N];
+
+                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    write!(formatter, "an array of {N} coefficients")
+                }
+
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    let mut slots: [Option<F>; N] = [None; N];
+
+                    for (index, slot) in slots.iter_mut().enumerate() {
+                        let Some(val) = seq.next_element()? else {
+                            return Err(serde::de::Error::invalid_length(index, &self));
+                        };
+                        *slot = Some(val);
+                    }
+
+                    if seq.next_element::<IgnoredAny>()?.is_some() {
+                        return Err(serde::de::Error::invalid_length(N + 1, &self));
+                    }
+
+                    Ok(slots.map(|slot| slot.expect("every slot populated above")))
+                }
+            }
+
+            deserializer
+                .deserialize_seq(ArrayVisitor::<F, N>(PhantomData))
+                .map(Self)
+        }
+    }
+
+    impl<F, const N: usize> Serialize for TaylorModel<F, N>
+    where
+        F: EnclosureScalar + Serialize,
+    {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut state = serializer.serialize_struct("TaylorModel", 2)?;
+            state.serialize_field("coeffs", &ArrayRef(&self.coeffs))?;
+            state.serialize_field("remainder", &self.remainder)?;
+            state.end()
+        }
+    }
+
+    impl<'de, F, const N: usize> Deserialize<'de> for TaylorModel<F, N>
+    where
+        F: EnclosureScalar + Deserialize<'de>,
+    {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            enum Field {
+                Coeffs,
+                Remainder,
+            }
+
+            impl<'de> Deserialize<'de> for Field {
+                fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                    struct FieldVisitor;
+
+                    impl Visitor<'_> for FieldVisitor {
+                        type Value = Field;
+
+                        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                            formatter.write_str("`coeffs` or `remainder`")
+                        }
+
+                        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Field, E> {
+                            match value {
+                                "coeffs" => Ok(Field::Coeffs),
+                                "remainder" => Ok(Field::Remainder),
+                                _ => Err(serde::de::Error::unknown_field(
+                                    value,
+                                    &["coeffs", "remainder"],
+                                )),
+                            }
+                        }
+                    }
+
+                    deserializer.deserialize_identifier(FieldVisitor)
+                }
+            }
+
+            struct TmVisitor<F, const N: usize>(PhantomData<F>);
+
+            impl<'de, F, const N: usize> Visitor<'de> for TmVisitor<F, N>
+            where
+                F: EnclosureScalar + Deserialize<'de>,
+            {
+                type Value = TaylorModel<F, N>;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.write_str("struct TaylorModel")
+                }
+
+                fn visit_map<V: MapAccess<'de>>(self, mut map: V) -> Result<Self::Value, V::Error> {
+                    let mut coeffs: Option<ArrayOwned<F, N>> = None;
+                    let mut remainder: Option<Interval<F>> = None;
+
+                    while let Some(key) = map.next_key()? {
+                        match key {
+                            Field::Coeffs => {
+                                if coeffs.is_some() {
+                                    return Err(serde::de::Error::duplicate_field("coeffs"));
+                                }
+                                coeffs = Some(map.next_value()?);
+                            }
+                            Field::Remainder => {
+                                if remainder.is_some() {
+                                    return Err(serde::de::Error::duplicate_field("remainder"));
+                                }
+                                remainder = Some(map.next_value()?);
+                            }
+                        }
+                    }
+
+                    let coeffs = coeffs
+                        .ok_or_else(|| serde::de::Error::missing_field("coeffs"))?
+                        .0;
+                    let remainder =
+                        remainder.ok_or_else(|| serde::de::Error::missing_field("remainder"))?;
+
+                    if coeffs.iter().any(|&c| Interval::point(c).is_err()) {
+                        return Err(serde::de::Error::custom(
+                            "TaylorModel contains non-finite polynomial coefficient",
+                        ));
+                    }
+
+                    Ok(TaylorModel { coeffs, remainder })
+                }
+            }
+
+            deserializer.deserialize_struct(
+                "TaylorModel",
+                &["coeffs", "remainder"],
+                TmVisitor::<F, N>(PhantomData),
+            )
+        }
+    }
+}
+
 /// Exact monomial enclosure $T_k = \{ t^k : t \in [-1, 1] \}$:
 /// `[1, 1]` for `k == 0`, `[0, 1]` for even `k >= 2`, `[-1, 1]` for odd `k`.
 #[inline]

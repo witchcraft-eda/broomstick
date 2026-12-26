@@ -1,21 +1,24 @@
 Linear, PCHIP, Modified Akima, C² cubic splines, Chebyshev barycentric curves,
-AAA rational approximants, B-splines / NURBS, scattered-data RBF & Gaussian
-Process surrogates, log/complex curves, shape-preserving 2D/3D monotone Hermite
+AAA and multi-port Vector AAA rational approximants (with passivity checking &
+convex enforcement), B-splines / NURBS, scattered-data RBF & Gaussian Process
+surrogates, log/complex curves, shape-preserving 2D/3D/4D monotone Hermite
 tables, and Smolyak sparse-grid Chebyshev surfaces.
 
 Enable `interpolation`. A `Curve` validates samples once, supports root
 crossings, and accelerates monotone batches with `sample_many_into`;
 `ChebyshevCurve` offers `O(N)` barycentric evaluation, analytic derivatives,
 and exact Clenshaw–Curtis integration; `rational::AaaApproximant` (and
-`ComplexAaaApproximant` with `complex`) implements Nakatsukasa–Sète–Trefethen
-AAA barycentric rational fitting with Lawson minimax refinement, pole-residue
-extraction, Froissart cleanup, and LHP stability filtering; `BSplineCurve` /
-`BSplineSurface` / `NurbsCurve` provide Cox–de Boor evaluation, analytic
-derivatives, knot insertion, and QR least-squares fitting; `RbfInterpolator`
-and `GaussianProcess` provide scattered-data surrogates with predictive
-variance and analytical LOOCV; `BicubicGrid`, `MonotoneBicubicGrid`,
-`MonotoneTricubicGrid`, and `SparseChebyshevGrid` provide smooth and
-shape-preserving 2D–8D tables with analytical gradients.
+`ComplexAaaApproximant`, `VectorAaaApproximant`, `MatrixPoleResidueModel` with
+`complex`) implements Nakatsukasa–Sète–Trefethen scalar and shared-pole
+multi-port AAA barycentric rational fitting with Lawson minimax refinement,
+pole-residue extraction, Froissart cleanup, LHP stability filtering, and convex
+passivity verification/enforcement; `BSplineCurve` / `BSplineSurface` /
+`NurbsCurve` provide Cox–de Boor evaluation, analytic derivatives, knot
+insertion, and QR least-squares fitting; `RbfInterpolator` and
+`GaussianProcess` provide scattered-data surrogates with predictive variance
+and analytical LOOCV; `BicubicGrid`, `MonotoneBicubicGrid`,
+`MonotoneTricubicGrid`, `MonotoneQuadricubicGrid`, and `SparseChebyshevGrid`
+provide smooth and shape-preserving 2D–8D tables with analytical gradients.
 
 ```rust
 use broomstick::interpolation::{

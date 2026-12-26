@@ -94,10 +94,24 @@ fn discrete_quantile_search(
 
 /// Binomial distribution $\mathrm{Bin}(n, p)$ over $k \in \{0, 1, \dots, n\}$.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Binomial {
     n: u64,
     p: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Binomial {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            n: u64,
+            p: f64,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.n, raw.p).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Binomial {
@@ -258,9 +272,22 @@ impl DiscreteDistribution for Binomial {
 
 /// Poisson distribution $\mathrm{Pois}(\lambda)$ over $k \in \{0, 1, 2, \dots\}$.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Poisson {
     lambda: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Poisson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            lambda: f64,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.lambda).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Poisson {
@@ -365,9 +392,22 @@ impl DiscreteDistribution for Poisson {
 /// Geometric distribution over failure counts $k \in \{0, 1, 2, \dots\}$ before
 /// the first success: $P(X = k) = (1 - p)^k p$ ($p \in (0, 1]$).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Geometric {
     p: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Geometric {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            p: f64,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.p).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Geometric {
@@ -499,10 +539,24 @@ impl DiscreteDistribution for Geometric {
 ///
 /// $$P(X = k) = \frac{\Gamma(k + r)}{\Gamma(k + 1)\Gamma(r)} p^r (1 - p)^k.$$
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct NegativeBinomial {
     r: f64,
     p: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for NegativeBinomial {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            r: f64,
+            p: f64,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.r, raw.p).map_err(serde::de::Error::custom)
+    }
 }
 
 impl NegativeBinomial {

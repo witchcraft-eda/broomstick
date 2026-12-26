@@ -25,30 +25,35 @@ use broomstick_core::{Arithmetic as _, Elementary as _, Float as _};
 
 use super::Error;
 
+#[cfg(feature = "complex")]
+pub use super::vector_aaa::{
+    MatrixPoleResidueModel, PassivityMode, PassivityReport, VectorAaaApproximant,
+};
+
 /// Internal lightweight complex scalar so real AAA can extract complex-conjugate
 /// pole pairs even when the `complex` crate feature is disabled.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct C64 {
-    re: f64,
-    im: f64,
+pub(crate) struct C64 {
+    pub(crate) re: f64,
+    pub(crate) im: f64,
 }
 
 impl C64 {
-    const ZERO: Self = Self { re: 0.0, im: 0.0 };
-    const ONE: Self = Self { re: 1.0, im: 0.0 };
+    pub(crate) const ZERO: Self = Self { re: 0.0, im: 0.0 };
+    pub(crate) const ONE: Self = Self { re: 1.0, im: 0.0 };
 
     #[inline]
-    const fn new(re: f64, im: f64) -> Self {
+    pub(crate) const fn new(re: f64, im: f64) -> Self {
         Self { re, im }
     }
 
     #[inline]
-    const fn from_re(re: f64) -> Self {
+    pub(crate) const fn from_re(re: f64) -> Self {
         Self { re, im: 0.0 }
     }
 
     #[inline]
-    fn conj(self) -> Self {
+    pub(crate) fn conj(self) -> Self {
         Self {
             re: self.re,
             im: -self.im,
@@ -56,12 +61,12 @@ impl C64 {
     }
 
     #[inline]
-    fn abs_sq(self) -> f64 {
+    pub(crate) fn abs_sq(self) -> f64 {
         self.re * self.re + self.im * self.im
     }
 
     #[inline]
-    fn abs(self) -> f64 {
+    pub(crate) fn abs(self) -> f64 {
         let a = self.re.abs();
         let b = self.im.abs();
         let m = a.max(b);
@@ -76,27 +81,27 @@ impl C64 {
     }
 
     #[inline]
-    fn is_finite(self) -> bool {
+    pub(crate) fn is_finite(self) -> bool {
         self.re.is_finite() && self.im.is_finite()
     }
 
     #[inline]
-    fn add(self, rhs: Self) -> Self {
+    pub(crate) fn add(self, rhs: Self) -> Self {
         Self::new(self.re + rhs.re, self.im + rhs.im)
     }
 
     #[inline]
-    fn sub(self, rhs: Self) -> Self {
+    pub(crate) fn sub(self, rhs: Self) -> Self {
         Self::new(self.re - rhs.re, self.im - rhs.im)
     }
 
     #[inline]
-    fn neg(self) -> Self {
+    pub(crate) fn neg(self) -> Self {
         Self::new(-self.re, -self.im)
     }
 
     #[inline]
-    fn mul(self, rhs: Self) -> Self {
+    pub(crate) fn mul(self, rhs: Self) -> Self {
         Self::new(
             self.re * rhs.re - self.im * rhs.im,
             self.re * rhs.im + self.im * rhs.re,
@@ -104,12 +109,12 @@ impl C64 {
     }
 
     #[inline]
-    fn scale(self, s: f64) -> Self {
+    pub(crate) fn scale(self, s: f64) -> Self {
         Self::new(self.re * s, self.im * s)
     }
 
     #[inline]
-    fn div(self, rhs: Self) -> Self {
+    pub(crate) fn div(self, rhs: Self) -> Self {
         let ar = rhs.re.abs();
         let ai = rhs.im.abs();
 
@@ -271,7 +276,7 @@ pub enum StabilityPolicy {
 /// Partial-fraction / pole-residue rational macromodel
 /// $$H(s) = d + \sum_{k=1}^{K} \frac{r_k}{s - p_k}.$$
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct PoleResidueModel {
     /// Simple poles and residues `(p_k, r_k)`.
     pub poles_residues: Vec<PoleResidue>,
@@ -279,6 +284,40 @@ pub struct PoleResidueModel {
     pub d_re: f64,
     /// Imaginary part of the direct feedthrough constant $d$.
     pub d_im: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for PoleResidueModel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawPoleResidueModel {
+            poles_residues: Vec<PoleResidue>,
+            d_re: f64,
+            d_im: f64,
+        }
+
+        let raw = RawPoleResidueModel::deserialize(deserializer)?;
+
+        if !raw.d_re.is_finite()
+            || !raw.d_im.is_finite()
+            || raw.poles_residues.iter().any(|pr| {
+                !pr.pole_re.is_finite()
+                    || !pr.pole_im.is_finite()
+                    || !pr.res_re.is_finite()
+                    || !pr.res_im.is_finite()
+            })
+        {
+            return Err(serde::de::Error::custom(
+                "PoleResidueModel contains non-finite entries",
+            ));
+        }
+
+        Ok(Self {
+            poles_residues: raw.poles_residues,
+            d_re: raw.d_re,
+            d_im: raw.d_im,
+        })
+    }
 }
 
 impl PoleResidueModel {
@@ -323,7 +362,7 @@ impl PoleResidueModel {
 /// computed via thin Householder QR (when `m > n`) followed by one-sided Jacobi SVD.
 /// Avoids squaring $\kappa(A)$ and achieves full binary64 precision even on exact
 /// rank-deficient rational Loewner matrices.
-fn smallest_right_singular_vector(m: usize, n: usize, a_in: &[C64]) -> Vec<C64> {
+pub(crate) fn smallest_right_singular_vector(m: usize, n: usize, a_in: &[C64]) -> Vec<C64> {
     if n == 0 {
         return Vec::new();
     }
@@ -1050,7 +1089,7 @@ fn extract_poles_residues_c64(nodes: &[C64], num_w: &[C64], den_w: &[C64]) -> Ve
 /// (where $\sum \tilde{\beta}_j = 1$) via one Householder reflection mapping $\mathbf{1}$
 /// to $\sqrt{m} e_1$, returning the exact $m - 1$ eigenvalues of the deflated $(m - 1) \times (m - 1)$
 /// trailing block.
-fn solve_barycentric_zero_matrix(s: &[C64], b: &[C64], sum_b: C64) -> Vec<C64> {
+pub(crate) fn solve_barycentric_zero_matrix(s: &[C64], b: &[C64], sum_b: C64) -> Vec<C64> {
     let m = s.len();
     let k = m - 1;
     let mut mat = vec![C64::ZERO; m * m];
@@ -1594,12 +1633,54 @@ fn build_stable_pole_residue_model(
 /// Real-valued AAA barycentric rational approximant
 /// $$r(x) = \frac{\sum_{j=1}^m \frac{\alpha_j}{x - s_j}}{\sum_{j=1}^m \frac{\beta_j}{x - s_j}}.$$
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct AaaApproximant {
     nodes: Vec<f64>,
     num_weights: Vec<f64>,
     den_weights: Vec<f64>,
     max_error: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for AaaApproximant {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawAaa {
+            nodes: Vec<f64>,
+            num_weights: Vec<f64>,
+            den_weights: Vec<f64>,
+            max_error: f64,
+        }
+
+        let raw = RawAaa::deserialize(deserializer)?;
+
+        if raw.nodes.is_empty()
+            || raw.num_weights.len() != raw.nodes.len()
+            || raw.den_weights.len() != raw.nodes.len()
+        {
+            return Err(serde::de::Error::custom(
+                "AaaApproximant requires matching non-empty support and weight lengths",
+            ));
+        }
+
+        if !raw.max_error.is_finite()
+            || raw.max_error < 0.0
+            || !raw.nodes.iter().all(|v| v.is_finite())
+            || !raw.num_weights.iter().all(|v| v.is_finite())
+            || !raw.den_weights.iter().all(|v| v.is_finite())
+        {
+            return Err(serde::de::Error::custom(
+                "AaaApproximant contains non-finite values",
+            ));
+        }
+
+        Ok(Self {
+            nodes: raw.nodes,
+            num_weights: raw.num_weights,
+            den_weights: raw.den_weights,
+            max_error: raw.max_error,
+        })
+    }
 }
 
 impl AaaApproximant {
@@ -1819,12 +1900,56 @@ impl AaaApproximant {
 /// S-parameter, admittance, and transfer-function macromodeling $H(s)$.
 #[cfg(feature = "complex")]
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ComplexAaaApproximant {
     nodes: Vec<Complex64>,
     num_weights: Vec<Complex64>,
     den_weights: Vec<Complex64>,
     max_error: f64,
+}
+
+#[cfg(all(feature = "complex", feature = "serde"))]
+impl<'de> serde::Deserialize<'de> for ComplexAaaApproximant {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawComplexAaa {
+            nodes: Vec<Complex64>,
+            num_weights: Vec<Complex64>,
+            den_weights: Vec<Complex64>,
+            max_error: f64,
+        }
+
+        let raw = RawComplexAaa::deserialize(deserializer)?;
+
+        if raw.nodes.is_empty()
+            || raw.num_weights.len() != raw.nodes.len()
+            || raw.den_weights.len() != raw.nodes.len()
+        {
+            return Err(serde::de::Error::custom(
+                "ComplexAaaApproximant requires matching non-empty support and weight lengths",
+            ));
+        }
+
+        let all_finite = |s: &[Complex64]| s.iter().all(|c| c.re.is_finite() && c.im.is_finite());
+
+        if !raw.max_error.is_finite()
+            || raw.max_error < 0.0
+            || !all_finite(&raw.nodes)
+            || !all_finite(&raw.num_weights)
+            || !all_finite(&raw.den_weights)
+        {
+            return Err(serde::de::Error::custom(
+                "ComplexAaaApproximant contains non-finite values",
+            ));
+        }
+
+        Ok(Self {
+            nodes: raw.nodes,
+            num_weights: raw.num_weights,
+            den_weights: raw.den_weights,
+            max_error: raw.max_error,
+        })
+    }
 }
 
 #[cfg(feature = "complex")]

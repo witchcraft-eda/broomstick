@@ -32,6 +32,8 @@ mod monotone_nd;
 pub mod rational;
 mod spline;
 mod surrogate;
+#[cfg(feature = "complex")]
+mod vector_aaa;
 
 pub use bicubic::BicubicGrid;
 pub use bspline::{BSplineCurve, BSplineSurface, NurbsCurve};
@@ -42,12 +44,18 @@ pub use cubic::{clamp_hermite_slopes, hermite, makima_slopes, pchip_slopes};
 pub use curve::{Curve, Segment};
 pub use grid::Grid;
 pub use logarithmic::{LogCurve, LogScale, log_linear, log_log, log_ratio};
-pub use monotone_nd::{MonotoneBicubicGrid, MonotoneTricubicGrid, SparseChebyshevGrid};
+pub use monotone_nd::{
+    MonotoneBicubicGrid, MonotoneQuadricubicGrid, MonotoneTricubicGrid, SparseChebyshevGrid,
+};
 #[cfg(feature = "complex")]
 pub use rational::ComplexAaaApproximant;
 pub use rational::{AaaApproximant, AaaOptions, PoleResidue, PoleResidueModel, StabilityPolicy};
 pub use spline::SplineBoundary;
 pub use surrogate::{GaussianProcess, GpKernel, GpPrediction, RbfInterpolator, RbfKernel};
+#[cfg(feature = "complex")]
+pub use vector_aaa::{
+    MatrixPoleResidueModel, PassivityMode, PassivityReport, VectorAaaApproximant,
+};
 
 /// An invalid table or a failed lookup. Axis and sample indices start at zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

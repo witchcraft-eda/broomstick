@@ -320,6 +320,7 @@ fn stats_distributions_and_qmc_are_exposed_under_stats_feature() {
 #[cfg(all(feature = "interval", feature = "serde"))]
 #[test]
 fn root_serde_feature_enables_interval_serialization() {
+    use broomstick::interval::TaylorModel;
     use broomstick::prelude::Interval;
 
     let x = Interval::from_bounds(1.0_f64, 2.5).unwrap();
@@ -327,4 +328,287 @@ fn root_serde_feature_enables_interval_serialization() {
     let decoded: Interval<f64> = serde_json::from_str(&json).unwrap();
 
     assert_eq!(decoded, x);
+
+    let tm = TaylorModel::<f64, 4>::variable(x).unwrap();
+    let tm_json = serde_json::to_string(&tm).unwrap();
+    let tm_back: TaylorModel<f64, 4> = serde_json::from_str(&tm_json).unwrap();
+
+    assert_eq!(tm_back, tm);
+    assert!(
+        serde_json::from_str::<TaylorModel<f64, 4>>(
+            r#"{"coeffs":[1.0,2.0],"remainder":{"lower":0.0,"upper":0.0}}"#
+        )
+        .is_err()
+    );
+}
+
+#[cfg(all(
+    feature = "interpolation",
+    feature = "complex",
+    feature = "stats",
+    feature = "interval",
+    feature = "alloc",
+    feature = "serde"
+))]
+#[test]
+fn phase3_and_phase4_types_round_trip_and_validate_serde() {
+    use broomstick::Complex64;
+    use broomstick::interpolation::{
+        AaaApproximant, AaaOptions, Axis, Boundary, ComplexAaaApproximant, MatrixPoleResidueModel,
+        MonotoneBicubicGrid, MonotoneQuadricubicGrid, MonotoneTricubicGrid, PassivityMode,
+        PoleResidueModel, SparseChebyshevGrid, StabilityPolicy, VectorAaaApproximant,
+    };
+    use broomstick::interval::{Interval, MultiTaylorModel};
+    use broomstick::stats::discrete::{Binomial, Geometric, NegativeBinomial, Poisson};
+    use broomstick::stats::extreme::{Gev, Gpd};
+    use broomstick::stats::multivariate::{
+        GaussianCopula, MultivariateNormal, MultivariateStudentT, StudentTCopula,
+    };
+    use broomstick::stats::pce::{PceBasis, PceModel, TruncationScheme};
+    use broomstick::stats::{Beta, Cauchy, Gamma, Laplace};
+
+    // Interpolation Phase-3/4 types:
+    let xs: Vec<f64> = (0..30).map(|i| -1.0 + 2.0 * (i as f64) / 29.0).collect();
+    let ys: Vec<f64> = xs.iter().map(|&x| 1.0 / (1.0 + x * x)).collect();
+    let aaa = AaaApproximant::fit(&xs, &ys, AaaOptions::default()).unwrap();
+    let aaa_back: AaaApproximant =
+        serde_json::from_str(&serde_json::to_string(&aaa).unwrap()).unwrap();
+    assert!((aaa_back.eval(0.37).unwrap() - aaa.eval(0.37).unwrap()).abs() <= 1e-14);
+    assert!(
+        serde_json::from_str::<AaaApproximant>(
+            r#"{"nodes":[1.0],"num_weights":[1.0,2.0],"den_weights":[1.0],"max_error":0.0}"#
+        )
+        .is_err()
+    );
+
+    let zs: Vec<Complex64> = (0..30)
+        .map(|i| Complex64::new(0.0, -3.0 + 6.0 * (i as f64) / 29.0))
+        .collect();
+    let fs: Vec<Complex64> = zs
+        .iter()
+        .map(|&s| Complex64::from(1.0) / (s + Complex64::from(1.5)))
+        .collect();
+    let caaa = ComplexAaaApproximant::fit(&zs, &fs, AaaOptions::default()).unwrap();
+    let caaa_back: ComplexAaaApproximant =
+        serde_json::from_str(&serde_json::to_string(&caaa).unwrap()).unwrap();
+    let q_c = Complex64::new(0.0, 1.25);
+    assert!(
+        (caaa_back.eval(q_c).unwrap() - caaa.eval(q_c).unwrap())
+            .re
+            .abs()
+            <= 1e-14
+    );
+    assert!(
+        (caaa_back.eval(q_c).unwrap() - caaa.eval(q_c).unwrap())
+            .im
+            .abs()
+            <= 1e-14
+    );
+
+    let prm = caaa
+        .to_stable_pole_residue_model(&zs, &fs, StabilityPolicy::MirrorToLhp)
+        .unwrap();
+    let prm_back: PoleResidueModel =
+        serde_json::from_str(&serde_json::to_string(&prm).unwrap()).unwrap();
+    assert!(
+        (prm_back.eval_complex(q_c) - prm.eval_complex(q_c))
+            .re
+            .abs()
+            <= 1e-14
+    );
+
+    let mut hs = Vec::with_capacity(zs.len() * 4);
+
+    for &s in &zs {
+        let a = Complex64::from(0.5) / (s + Complex64::from(1.0));
+        let b = Complex64::from(0.2) / (s + Complex64::from(2.0));
+        hs.extend_from_slice(&[a, b, b, a]);
+    }
+
+    let vaaa = VectorAaaApproximant::fit(2, 2, &zs, &hs, AaaOptions::default()).unwrap();
+    let vaaa_back: VectorAaaApproximant =
+        serde_json::from_str(&serde_json::to_string(&vaaa).unwrap()).unwrap();
+    for (a, b) in vaaa_back
+        .eval(q_c)
+        .unwrap()
+        .iter()
+        .zip(vaaa.eval(q_c).unwrap().iter())
+    {
+        assert!((a.re - b.re).abs() <= 1e-14 && (a.im - b.im).abs() <= 1e-14);
+    }
+
+    let mprm = vaaa
+        .to_matrix_pole_residue_model(&zs, &hs, StabilityPolicy::MirrorToLhp)
+        .unwrap();
+    let mprm_back: MatrixPoleResidueModel =
+        serde_json::from_str(&serde_json::to_string(&mprm).unwrap()).unwrap();
+    for (a, b) in mprm_back
+        .eval(q_c)
+        .unwrap()
+        .iter()
+        .zip(mprm.eval(q_c).unwrap().iter())
+    {
+        assert!((a.re - b.re).abs() <= 1e-14 && (a.im - b.im).abs() <= 1e-14);
+    }
+    assert!(
+        mprm_back
+            .check_passivity(&[0.5, 2.0], PassivityMode::Scattering)
+            .unwrap()
+            .is_passive
+    );
+
+    let g2 = MonotoneBicubicGrid::new(
+        [
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+        ],
+        vec![0.0, 1.0, 2.0, 4.0],
+        true,
+    )
+    .unwrap();
+    let _: MonotoneBicubicGrid =
+        serde_json::from_str(&serde_json::to_string(&g2).unwrap()).unwrap();
+
+    let g3 = MonotoneTricubicGrid::new(
+        [
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+        ],
+        vec![0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0],
+        true,
+    )
+    .unwrap();
+    let _: MonotoneTricubicGrid =
+        serde_json::from_str(&serde_json::to_string(&g3).unwrap()).unwrap();
+
+    let g4 = MonotoneQuadricubicGrid::new(
+        [
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+        ],
+        (0..16).map(|i| i as f64).collect(),
+        true,
+    )
+    .unwrap();
+    let _: MonotoneQuadricubicGrid =
+        serde_json::from_str(&serde_json::to_string(&g4).unwrap()).unwrap();
+
+    let sg = SparseChebyshevGrid::from_fn(&[(0.0, 1.0), (0.0, 1.0)], 3, |p| p[0] * p[1]).unwrap();
+    let _: SparseChebyshevGrid =
+        serde_json::from_str(&serde_json::to_string(&sg).unwrap()).unwrap();
+
+    // Stats Phase-3/4 types:
+    let gpd = Gpd::new(1.0, 0.5, 0.2).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Gpd>(&serde_json::to_string(&gpd).unwrap()).unwrap(),
+        gpd
+    );
+    assert!(serde_json::from_str::<Gpd>(r#"{"location":0.0,"scale":-1.0,"shape":0.0}"#).is_err());
+
+    let gev = Gev::new(0.0, 1.2, -0.1).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Gev>(&serde_json::to_string(&gev).unwrap()).unwrap(),
+        gev
+    );
+
+    let mvn = MultivariateNormal::from_covariance(vec![0.0, 1.0], &[1.0, 0.3, 0.3, 1.0]).unwrap();
+    let mvn_back: MultivariateNormal =
+        serde_json::from_str(&serde_json::to_string(&mvn).unwrap()).unwrap();
+    assert!(
+        (mvn_back.ln_pdf(&[0.2, 0.8]).unwrap() - mvn.ln_pdf(&[0.2, 0.8]).unwrap()).abs() <= 1e-14
+    );
+
+    let mvt = MultivariateStudentT::new(vec![0.0, 1.0], &[1.0, 0.2, 0.2, 1.0], 5.0).unwrap();
+    let mvt_back: MultivariateStudentT =
+        serde_json::from_str(&serde_json::to_string(&mvt).unwrap()).unwrap();
+    assert!(
+        (mvt_back.ln_pdf(&[0.2, 0.8]).unwrap() - mvt.ln_pdf(&[0.2, 0.8]).unwrap()).abs() <= 1e-14
+    );
+
+    let gcop = GaussianCopula::from_correlation(&[1.0, 0.4, 0.4, 1.0], 2).unwrap();
+    let gcop_back: GaussianCopula =
+        serde_json::from_str(&serde_json::to_string(&gcop).unwrap()).unwrap();
+    assert_eq!(gcop_back.dim(), 2);
+
+    let tcop = StudentTCopula::from_correlation(&[1.0, 0.4, 0.4, 1.0], 2, 4.0).unwrap();
+    let tcop_back: StudentTCopula =
+        serde_json::from_str(&serde_json::to_string(&tcop).unwrap()).unwrap();
+    assert_eq!(tcop_back.dim(), 2);
+    assert_eq!(tcop_back.df(), 4.0);
+
+    let pce = PceModel::fit_projection(
+        &[PceBasis::Hermite, PceBasis::Legendre],
+        TruncationScheme::TotalDegree(2),
+        3,
+        |x| 1.0 + 2.0 * x[0] + 0.5 * x[1] * x[1],
+    )
+    .unwrap();
+    let pce_back: PceModel = serde_json::from_str(&serde_json::to_string(&pce).unwrap()).unwrap();
+    assert!(
+        (pce_back.eval(&[0.4, -0.3]).unwrap() - pce.eval(&[0.4, -0.3]).unwrap()).abs() <= 1e-14
+    );
+
+    let beta = Beta::new(2.0, 5.0).unwrap();
+    let gamma = Gamma::new(3.0, 1.5).unwrap();
+    let cauchy = Cauchy::new(0.0, 1.0).unwrap();
+    let laplace = Laplace::new(0.0, 2.0).unwrap();
+    let bin = Binomial::new(10, 0.4).unwrap();
+    let pois = Poisson::new(3.5).unwrap();
+    let geom = Geometric::new(0.25).unwrap();
+    let nb = NegativeBinomial::new(4.0, 0.5).unwrap();
+
+    assert_eq!(
+        serde_json::from_str::<Beta>(&serde_json::to_string(&beta).unwrap()).unwrap(),
+        beta
+    );
+    assert_eq!(
+        serde_json::from_str::<Gamma>(&serde_json::to_string(&gamma).unwrap()).unwrap(),
+        gamma
+    );
+    assert_eq!(
+        serde_json::from_str::<Cauchy>(&serde_json::to_string(&cauchy).unwrap()).unwrap(),
+        cauchy
+    );
+    assert_eq!(
+        serde_json::from_str::<Laplace>(&serde_json::to_string(&laplace).unwrap()).unwrap(),
+        laplace
+    );
+    assert_eq!(
+        serde_json::from_str::<Binomial>(&serde_json::to_string(&bin).unwrap()).unwrap(),
+        bin
+    );
+    assert_eq!(
+        serde_json::from_str::<Poisson>(&serde_json::to_string(&pois).unwrap()).unwrap(),
+        pois
+    );
+    assert_eq!(
+        serde_json::from_str::<Geometric>(&serde_json::to_string(&geom).unwrap()).unwrap(),
+        geom
+    );
+    assert_eq!(
+        serde_json::from_str::<NegativeBinomial>(&serde_json::to_string(&nb).unwrap()).unwrap(),
+        nb
+    );
+    assert!(serde_json::from_str::<Beta>(r#"{"alpha":-1.0,"beta":2.0}"#).is_err());
+    assert!(serde_json::from_str::<Binomial>(r#"{"n":10,"p":1.5}"#).is_err());
+
+    // Interval MultiTaylorModel:
+    let [x0, x1] = MultiTaylorModel::<f64, 2, 3>::variables([
+        Interval::from_bounds(0.5, 1.5).unwrap(),
+        Interval::from_bounds(-1.0, 2.0).unwrap(),
+    ])
+    .unwrap();
+    let mtm = &(&x0 * &x0) + &(&x0 * &x1);
+    let mtm_json = serde_json::to_string(&mtm).unwrap();
+    let mtm_back: MultiTaylorModel<f64, 2, 3> = serde_json::from_str(&mtm_json).unwrap();
+    assert_eq!(mtm_back, mtm);
+    assert!(
+        serde_json::from_str::<MultiTaylorModel<f64, 2, 3>>(
+            r#"{"coeffs":[1.0,2.0],"remainder":{"lower":0.0,"upper":0.0}}"#
+        )
+        .is_err()
+    );
 }

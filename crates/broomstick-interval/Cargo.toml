@@ -19,7 +19,7 @@ all-features = true
 
 [features]
 default = ["std", "exact"]
-alloc = []
+alloc = ["serde?/alloc"]
 std = ["alloc", "broomstick-views/std", "thiserror/std"]
 exact = [
     "alloc",

@@ -1,13 +1,16 @@
-//! Shape-preserving 2D/3D monotone Hermite tables ([`MonotoneBicubicGrid`],
-//! [`MonotoneTricubicGrid`]) and compressed Smolyak sparse-grid Chebyshev
-//! interpolation ([`SparseChebyshevGrid`]) for 2D–8D smooth parametric surfaces.
+//! Shape-preserving 2D/3D/4D monotone Hermite tables ([`MonotoneBicubicGrid`],
+//! [`MonotoneTricubicGrid`], [`MonotoneQuadricubicGrid`]) and compressed Smolyak
+//! sparse-grid Chebyshev interpolation ([`SparseChebyshevGrid`]) for 2D–8D smooth
+//! parametric surfaces.
 //!
-//! - [`MonotoneBicubicGrid`] and [`MonotoneTricubicGrid`] enforce **Carlson–Fritsch /
-//!   Bernstein–Bézier** monotonicity and cell-range convex-hull bounds on all partial
-//!   and mixed cross-derivatives, guaranteeing **$C^1$ smoothness**, **exact analytical
+//! - [`MonotoneBicubicGrid`], [`MonotoneTricubicGrid`], and
+//!   [`MonotoneQuadricubicGrid`] enforce **Carlson–Fritsch / Bernstein–Bézier**
+//!   monotonicity and cell-range convex-hull bounds on all partial and mixed
+//!   cross-derivatives, guaranteeing **$C^1$ smoothness**, **exact analytical
 //!   gradients**, **zero overshoot/undershoot** on monotone data, and optional
-//!   **strict positivity** ($f \ge 0$ everywhere) — ideal for Verilog-A `table_model`,
-//!   `.lib` NLDM/CCS timing tables, and compact-model lookup tables.
+//!   **strict positivity** ($f \ge 0$ everywhere) — ideal for Verilog-A
+//!   `table_model`, `.lib` NLDM/CCS timing tables, and 4D foundry `gm/Id` LUTs
+//!   $(L, V_{gs}, V_{ds}, V_{sb})$.
 //! - [`SparseChebyshevGrid`] uses the exact Smolyak combination technique over nested
 //!   1D Chebyshev–Gauss–Lobatto grids to interpolate 2D–8D smooth surfaces (e.g. PVT
 //!   corners $V_{DD} \times T \times L \times W$) with dramatically fewer evaluations
@@ -366,13 +369,58 @@ fn compute_monotone_2d_derivatives(
 /// (Carlson–Fritsch / Bernstein–Bézier clamped), with exact analytical gradients
 /// and optional strict positivity enforcement ($f \ge 0$ everywhere).
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MonotoneBicubicGrid {
     data: Data<2>,
     fx: Vec<f64>,
     fy: Vec<f64>,
     fxy: Vec<f64>,
     enforce_positivity: bool,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for MonotoneBicubicGrid {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawMonotone2d {
+            data: Data<2>,
+            fx: Vec<f64>,
+            fy: Vec<f64>,
+            fxy: Vec<f64>,
+            enforce_positivity: bool,
+        }
+
+        let raw = RawMonotone2d::deserialize(deserializer)?;
+        validate(&raw.data).map_err(serde::de::Error::custom)?;
+
+        if raw.enforce_positivity && raw.data.values.iter().any(|&v| v < 0.0) {
+            return Err(serde::de::Error::custom(
+                "MonotoneBicubicGrid with enforce_positivity contains negative sample",
+            ));
+        }
+
+        let expected = raw.data.values.len();
+
+        if raw.fx.len() != expected
+            || raw.fy.len() != expected
+            || raw.fxy.len() != expected
+            || !raw.fx.iter().all(|v| v.is_finite())
+            || !raw.fy.iter().all(|v| v.is_finite())
+            || !raw.fxy.iter().all(|v| v.is_finite())
+        {
+            return Err(serde::de::Error::custom(
+                "MonotoneBicubicGrid derivative tables are invalid or non-finite",
+            ));
+        }
+
+        Ok(Self {
+            data: raw.data,
+            fx: raw.fx,
+            fy: raw.fy,
+            fxy: raw.fxy,
+            enforce_positivity: raw.enforce_positivity,
+        })
+    }
 }
 
 impl MonotoneBicubicGrid {
@@ -609,7 +657,7 @@ impl MonotoneBicubicGrid {
 /// Flattened sample layout uses axis 2 varying fastest:
 /// `idx(i, j, k) = (i * ny + j) * nz + k`.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MonotoneTricubicGrid {
     data: Data<3>,
     fx: Vec<f64>,
@@ -619,6 +667,54 @@ pub struct MonotoneTricubicGrid {
     fxz: Vec<f64>,
     fyz: Vec<f64>,
     enforce_positivity: bool,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for MonotoneTricubicGrid {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawMonotone3d {
+            data: Data<3>,
+            fx: Vec<f64>,
+            fy: Vec<f64>,
+            fz: Vec<f64>,
+            fxy: Vec<f64>,
+            fxz: Vec<f64>,
+            fyz: Vec<f64>,
+            enforce_positivity: bool,
+        }
+
+        let raw = RawMonotone3d::deserialize(deserializer)?;
+        validate(&raw.data).map_err(serde::de::Error::custom)?;
+
+        if raw.enforce_positivity && raw.data.values.iter().any(|&v| v < 0.0) {
+            return Err(serde::de::Error::custom(
+                "MonotoneTricubicGrid with enforce_positivity contains negative sample",
+            ));
+        }
+
+        let expected = raw.data.values.len();
+        let all_valid = [&raw.fx, &raw.fy, &raw.fz, &raw.fxy, &raw.fxz, &raw.fyz]
+            .iter()
+            .all(|buf| buf.len() == expected && buf.iter().all(|v| v.is_finite()));
+
+        if !all_valid {
+            return Err(serde::de::Error::custom(
+                "MonotoneTricubicGrid derivative tables are invalid or non-finite",
+            ));
+        }
+
+        Ok(Self {
+            data: raw.data,
+            fx: raw.fx,
+            fy: raw.fy,
+            fz: raw.fz,
+            fxy: raw.fxy,
+            fxz: raw.fxz,
+            fyz: raw.fyz,
+            enforce_positivity: raw.enforce_positivity,
+        })
+    }
 }
 
 impl MonotoneTricubicGrid {
@@ -979,6 +1075,659 @@ impl MonotoneTricubicGrid {
     }
 }
 
+/// Evaluate one 4D corner's 11 non-zero Hermite terms (value, 4 first partials,
+/// and 6 face mixed partials) against the four axes' `(value_weight, slope_weight)`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn eval_corner_4d(
+    t: &[f64; 11],
+    w0: f64,
+    s0: f64,
+    w1: f64,
+    s1: f64,
+    w2: f64,
+    s2: f64,
+    w3: f64,
+    s3: f64,
+) -> f64 {
+    let w23 = w2 * w3;
+    let w123 = w1 * w23;
+    let w023 = w0 * w23;
+    let w01 = w0 * w1;
+
+    t[0] * (w0 * w123)
+        + t[1] * (s0 * w123)
+        + t[2] * (s1 * w023)
+        + t[3] * (w01 * s2 * w3)
+        + t[4] * (w01 * w2 * s3)
+        + t[5] * (s0 * s1 * w23)
+        + t[6] * (s0 * w1 * s2 * w3)
+        + t[7] * (s0 * w1 * w2 * s3)
+        + t[8] * (w0 * s1 * s2 * w3)
+        + t[9] * (w0 * s1 * w2 * s3)
+        + t[10] * (w01 * s2 * s3)
+}
+
+/// Strictly shape-preserving $C^1$ 4D monotone quadricubic Hermite lookup table
+/// with exact analytical gradients `[∂f/∂x0, ∂f/∂x1, ∂f/∂x2, ∂f/∂x3]` and
+/// optional strict positivity enforcement ($f \ge 0$ everywhere) — designed for
+/// 4D foundry `gm/Id` device LUTs $(L, V_{gs}, V_{ds}, V_{sb})$ and Verilog-A
+/// `$table_model` evaluation.
+///
+/// Flattened sample layout uses axis 3 varying fastest:
+/// `idx(i0, i1, i2, i3) = ((i0 * n1 + i1) * n2 + i2) * n3 + i3`.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct MonotoneQuadricubicGrid {
+    data: Data<4>,
+    f0: Vec<f64>,
+    f1: Vec<f64>,
+    f2: Vec<f64>,
+    f3: Vec<f64>,
+    f01: Vec<f64>,
+    f02: Vec<f64>,
+    f03: Vec<f64>,
+    f12: Vec<f64>,
+    f13: Vec<f64>,
+    f23: Vec<f64>,
+    enforce_positivity: bool,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for MonotoneQuadricubicGrid {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawMonotone4d {
+            data: Data<4>,
+            f0: Vec<f64>,
+            f1: Vec<f64>,
+            f2: Vec<f64>,
+            f3: Vec<f64>,
+            f01: Vec<f64>,
+            f02: Vec<f64>,
+            f03: Vec<f64>,
+            f12: Vec<f64>,
+            f13: Vec<f64>,
+            f23: Vec<f64>,
+            enforce_positivity: bool,
+        }
+
+        let raw = RawMonotone4d::deserialize(deserializer)?;
+        validate(&raw.data).map_err(serde::de::Error::custom)?;
+
+        if raw.enforce_positivity && raw.data.values.iter().any(|&v| v < 0.0) {
+            return Err(serde::de::Error::custom(
+                "MonotoneQuadricubicGrid with enforce_positivity contains negative sample",
+            ));
+        }
+
+        let expected = raw.data.values.len();
+        let all_valid = [
+            &raw.f0, &raw.f1, &raw.f2, &raw.f3, &raw.f01, &raw.f02, &raw.f03, &raw.f12, &raw.f13,
+            &raw.f23,
+        ]
+        .iter()
+        .all(|buf| buf.len() == expected && buf.iter().all(|v| v.is_finite()));
+
+        if !all_valid {
+            return Err(serde::de::Error::custom(
+                "MonotoneQuadricubicGrid derivative tables are invalid or non-finite",
+            ));
+        }
+
+        Ok(Self {
+            data: raw.data,
+            f0: raw.f0,
+            f1: raw.f1,
+            f2: raw.f2,
+            f3: raw.f3,
+            f01: raw.f01,
+            f02: raw.f02,
+            f03: raw.f03,
+            f12: raw.f12,
+            f13: raw.f13,
+            f23: raw.f23,
+            enforce_positivity: raw.enforce_positivity,
+        })
+    }
+}
+
+impl MonotoneQuadricubicGrid {
+    /// Construct a shape-preserving 4D monotone quadricubic Hermite table.
+    ///
+    /// Computes Bernstein-monotone 1st partials `(f0, f1, f2, f3)` along all 4
+    /// axes and face-clamped 2nd mixed partials `(f01, f02, f03, f12, f13, f23)`
+    /// across all 6 coordinate planes (with 3rd/4th mixed partials set to `0`
+    /// for oscillation-free shape preservation and fast zero-allocation lookup).
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid axes, mismatched sample counts, non-finite values, open
+    /// periodic seams, or negative samples when `enforce_positivity` is `true`.
+    pub fn new(axes: [Axis; 4], values: Vec<f64>, enforce_positivity: bool) -> Result<Self, Error> {
+        let data = Data { axes, values };
+        validate(&data)?;
+
+        if enforce_positivity && let Some(index) = data.values.iter().position(|&v| v < 0.0) {
+            return Err(Error::NonFiniteSample { index });
+        }
+
+        let n0 = data.count(0);
+        let n1 = data.count(1);
+        let n2 = data.count(2);
+        let n3 = data.count(3);
+        let total = n0 * n1 * n2 * n3;
+        let idx = |i0: usize, i1: usize, i2: usize, i3: usize| ((i0 * n1 + i1) * n2 + i2) * n3 + i3;
+
+        let p0 = data.boundary(0) == Boundary::Periodic;
+        let p1 = data.boundary(1) == Boundary::Periodic;
+        let p2 = data.boundary(2) == Boundary::Periodic;
+        let p3 = data.boundary(3) == Boundary::Periodic;
+
+        let mut f0 = vec![0.0_f64; total];
+        let mut f1 = vec![0.0_f64; total];
+        let mut f2 = vec![0.0_f64; total];
+        let mut f3 = vec![0.0_f64; total];
+        let mut f01 = vec![0.0_f64; total];
+        let mut f02 = vec![0.0_f64; total];
+        let mut f03 = vec![0.0_f64; total];
+        let mut f12 = vec![0.0_f64; total];
+        let mut f13 = vec![0.0_f64; total];
+        let mut f23 = vec![0.0_f64; total];
+
+        // 1st partials along axes 0, 1, 2, 3.
+        for i1 in 0..n1 {
+            for i2 in 0..n2 {
+                for i3 in 0..n3 {
+                    let mut col = pchip_1d(
+                        n0,
+                        |i| data.knot(0, i),
+                        |i| data.value(idx(i, i1, i2, i3)),
+                        p0,
+                    )?;
+                    enforce_bernstein_edge_slopes(
+                        |i| data.knot(0, i),
+                        |i| data.value(idx(i, i1, i2, i3)),
+                        n0,
+                        &mut col,
+                        enforce_positivity,
+                    );
+
+                    for (i0, &s) in col.iter().enumerate() {
+                        f0[idx(i0, i1, i2, i3)] = s;
+                    }
+                }
+            }
+        }
+
+        for i0 in 0..n0 {
+            for i2 in 0..n2 {
+                for i3 in 0..n3 {
+                    let mut col = pchip_1d(
+                        n1,
+                        |j| data.knot(1, j),
+                        |j| data.value(idx(i0, j, i2, i3)),
+                        p1,
+                    )?;
+                    enforce_bernstein_edge_slopes(
+                        |j| data.knot(1, j),
+                        |j| data.value(idx(i0, j, i2, i3)),
+                        n1,
+                        &mut col,
+                        enforce_positivity,
+                    );
+
+                    for (i1, &s) in col.iter().enumerate() {
+                        f1[idx(i0, i1, i2, i3)] = s;
+                    }
+                }
+            }
+        }
+
+        for i0 in 0..n0 {
+            for i1 in 0..n1 {
+                for i3 in 0..n3 {
+                    let mut col = pchip_1d(
+                        n2,
+                        |k| data.knot(2, k),
+                        |k| data.value(idx(i0, i1, k, i3)),
+                        p2,
+                    )?;
+                    enforce_bernstein_edge_slopes(
+                        |k| data.knot(2, k),
+                        |k| data.value(idx(i0, i1, k, i3)),
+                        n2,
+                        &mut col,
+                        enforce_positivity,
+                    );
+
+                    for (i2, &s) in col.iter().enumerate() {
+                        f2[idx(i0, i1, i2, i3)] = s;
+                    }
+                }
+            }
+        }
+
+        for i0 in 0..n0 {
+            for i1 in 0..n1 {
+                for i2 in 0..n2 {
+                    let mut col = pchip_1d(
+                        n3,
+                        |l| data.knot(3, l),
+                        |l| data.value(idx(i0, i1, i2, l)),
+                        p3,
+                    )?;
+                    enforce_bernstein_edge_slopes(
+                        |l| data.knot(3, l),
+                        |l| data.value(idx(i0, i1, i2, l)),
+                        n3,
+                        &mut col,
+                        enforce_positivity,
+                    );
+
+                    for (i3, &s) in col.iter().enumerate() {
+                        f3[idx(i0, i1, i2, i3)] = s;
+                    }
+                }
+            }
+        }
+
+        // Face-clamped 2nd mixed partials on all 6 coordinate planes.
+        for i2 in 0..n2 {
+            for i3 in 0..n3 {
+                let slice = compute_monotone_2d_derivatives(
+                    n0,
+                    n1,
+                    |i| data.knot(0, i),
+                    |j| data.knot(1, j),
+                    |i, j| data.value(idx(i, j, i2, i3)),
+                    p0,
+                    p1,
+                    enforce_positivity,
+                )?
+                .fxy;
+
+                for i0 in 0..n0 {
+                    for i1 in 0..n1 {
+                        f01[idx(i0, i1, i2, i3)] = slice[i0 * n1 + i1];
+                    }
+                }
+            }
+        }
+
+        for i1 in 0..n1 {
+            for i3 in 0..n3 {
+                let slice = compute_monotone_2d_derivatives(
+                    n0,
+                    n2,
+                    |i| data.knot(0, i),
+                    |k| data.knot(2, k),
+                    |i, k| data.value(idx(i, i1, k, i3)),
+                    p0,
+                    p2,
+                    enforce_positivity,
+                )?
+                .fxy;
+
+                for i0 in 0..n0 {
+                    for i2 in 0..n2 {
+                        f02[idx(i0, i1, i2, i3)] = slice[i0 * n2 + i2];
+                    }
+                }
+            }
+        }
+
+        for i1 in 0..n1 {
+            for i2 in 0..n2 {
+                let slice = compute_monotone_2d_derivatives(
+                    n0,
+                    n3,
+                    |i| data.knot(0, i),
+                    |l| data.knot(3, l),
+                    |i, l| data.value(idx(i, i1, i2, l)),
+                    p0,
+                    p3,
+                    enforce_positivity,
+                )?
+                .fxy;
+
+                for i0 in 0..n0 {
+                    for i3 in 0..n3 {
+                        f03[idx(i0, i1, i2, i3)] = slice[i0 * n3 + i3];
+                    }
+                }
+            }
+        }
+
+        for i0 in 0..n0 {
+            for i3 in 0..n3 {
+                let slice = compute_monotone_2d_derivatives(
+                    n1,
+                    n2,
+                    |j| data.knot(1, j),
+                    |k| data.knot(2, k),
+                    |j, k| data.value(idx(i0, j, k, i3)),
+                    p1,
+                    p2,
+                    enforce_positivity,
+                )?
+                .fxy;
+
+                for i1 in 0..n1 {
+                    for i2 in 0..n2 {
+                        f12[idx(i0, i1, i2, i3)] = slice[i1 * n2 + i2];
+                    }
+                }
+            }
+        }
+
+        for i0 in 0..n0 {
+            for i2 in 0..n2 {
+                let slice = compute_monotone_2d_derivatives(
+                    n1,
+                    n3,
+                    |j| data.knot(1, j),
+                    |l| data.knot(3, l),
+                    |j, l| data.value(idx(i0, j, i2, l)),
+                    p1,
+                    p3,
+                    enforce_positivity,
+                )?
+                .fxy;
+
+                for i1 in 0..n1 {
+                    for i3 in 0..n3 {
+                        f13[idx(i0, i1, i2, i3)] = slice[i1 * n3 + i3];
+                    }
+                }
+            }
+        }
+
+        for i0 in 0..n0 {
+            for i1 in 0..n1 {
+                let slice = compute_monotone_2d_derivatives(
+                    n2,
+                    n3,
+                    |k| data.knot(2, k),
+                    |l| data.knot(3, l),
+                    |k, l| data.value(idx(i0, i1, k, l)),
+                    p2,
+                    p3,
+                    enforce_positivity,
+                )?
+                .fxy;
+
+                for i2 in 0..n2 {
+                    for i3 in 0..n3 {
+                        f23[idx(i0, i1, i2, i3)] = slice[i2 * n3 + i3];
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            data,
+            f0,
+            f1,
+            f2,
+            f3,
+            f01,
+            f02,
+            f03,
+            f12,
+            f13,
+            f23,
+            enforce_positivity,
+        })
+    }
+
+    /// Borrow underlying 4D sample data.
+    #[inline]
+    #[must_use]
+    pub const fn data(&self) -> &Data<4> {
+        &self.data
+    }
+
+    /// Whether positivity clamping was enabled at construction.
+    #[inline]
+    #[must_use]
+    pub const fn enforces_positivity(&self) -> bool {
+        self.enforce_positivity
+    }
+
+    /// Inclusive `(min, max)` knot range for each axis.
+    #[inline]
+    #[must_use]
+    pub fn domains(&self) -> [(f64, f64); 4] {
+        [
+            (
+                self.data.knot(0, 0),
+                self.data.knot(0, self.data.count(0) - 1),
+            ),
+            (
+                self.data.knot(1, 0),
+                self.data.knot(1, self.data.count(1) - 1),
+            ),
+            (
+                self.data.knot(2, 0),
+                self.data.knot(2, self.data.count(2) - 1),
+            ),
+            (
+                self.data.knot(3, 0),
+                self.data.knot(3, self.data.count(3) - 1),
+            ),
+        ]
+    }
+
+    /// Interpolate the 4D table value at `[x0, x1, x2, x3]` with zero heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
+    #[inline]
+    pub fn sample(&self, point: [f64; 4]) -> Result<f64, Error> {
+        self.sample_with_cursor(point, &mut Cursor::default())
+    }
+
+    /// Interpolate at `[x0, x1, x2, x3]`, reusing a 4D cell cursor.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
+    #[inline]
+    pub fn sample_with_cursor(
+        &self,
+        point: [f64; 4],
+        cursor: &mut Cursor<4>,
+    ) -> Result<f64, Error> {
+        let (val, _) = self.evaluate::<false>(point, cursor)?;
+        finite(val)
+    }
+
+    /// Evaluate `(value, [∂f/∂x0, ∂f/∂x1, ∂f/∂x2, ∂f/∂x3])` analytically at `[x0, x1, x2, x3]`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
+    #[inline]
+    pub fn sample_with_gradient(&self, point: [f64; 4]) -> Result<(f64, [f64; 4]), Error> {
+        self.sample_with_gradient_and_cursor(point, &mut Cursor::default())
+    }
+
+    /// Evaluate `(value, [∂f/∂x0, ∂f/∂x1, ∂f/∂x2, ∂f/∂x3])` analytically, reusing a 4D cursor.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
+    #[inline]
+    pub fn sample_with_gradient_and_cursor(
+        &self,
+        point: [f64; 4],
+        cursor: &mut Cursor<4>,
+    ) -> Result<(f64, [f64; 4]), Error> {
+        let (val, grad) = self.evaluate::<true>(point, cursor)?;
+
+        if grad.iter().any(|g| !g.is_finite()) {
+            return Err(Error::NonFinite);
+        }
+
+        Ok((finite(val)?, grad))
+    }
+
+    #[inline]
+    fn evaluate<const GRAD: bool>(
+        &self,
+        point: [f64; 4],
+        cursor: &mut Cursor<4>,
+    ) -> Result<(f64, [f64; 4]), Error> {
+        let c0 = locate(&self.data, 0, point[0], &mut cursor.0[0])?;
+        let c1 = locate(&self.data, 1, point[1], &mut cursor.0[1])?;
+        let c2 = locate(&self.data, 2, point[2], &mut cursor.0[2])?;
+        let c3 = locate(&self.data, 3, point[3], &mut cursor.0[3])?;
+
+        let n1 = self.data.count(1);
+        let n2 = self.data.count(2);
+        let n3 = self.data.count(3);
+
+        let h0 = c0.h;
+        let h1 = c1.h;
+        let h2 = c2.h;
+        let h3 = c3.h;
+
+        let (u0, r0) = c0.unit_pair();
+        let (u1, r1) = c1.unit_pair();
+        let (u2, r2) = c2.unit_pair();
+        let (u3, r3) = c3.unit_pair();
+
+        let hb0 = hermite_basis(u0, r0);
+        let hb1 = hermite_basis(u1, r1);
+        let hb2 = hermite_basis(u2, r2);
+        let hb3 = hermite_basis(u3, r3);
+
+        let dhb0 = hermite_basis_deriv(u0, r0);
+        let dhb1 = hermite_basis_deriv(u1, r1);
+        let dhb2 = hermite_basis_deriv(u2, r2);
+        let dhb3 = hermite_basis_deriv(u3, r3);
+
+        let need_g0 = GRAD || c0.extension_offset().is_some();
+        let need_g1 = GRAD || c1.extension_offset().is_some();
+        let need_g2 = GRAD || c2.extension_offset().is_some();
+        let need_g3 = GRAD || c3.extension_offset().is_some();
+
+        let mut acc_val = 0.0_f64;
+        let mut acc_d0 = 0.0_f64;
+        let mut acc_d1 = 0.0_f64;
+        let mut acc_d2 = 0.0_f64;
+        let mut acc_d3 = 0.0_f64;
+
+        for b0 in 0..2 {
+            let i0 = c0.i + b0;
+            let w0 = hb0[b0];
+            let s0 = hb0[2 + b0];
+            let dw0 = dhb0[b0];
+            let ds0 = dhb0[2 + b0];
+
+            for b1 in 0..2 {
+                let i1 = c1.i + b1;
+                let w1 = hb1[b1];
+                let s1 = hb1[2 + b1];
+                let dw1 = dhb1[b1];
+                let ds1 = dhb1[2 + b1];
+
+                for b2 in 0..2 {
+                    let i2 = c2.i + b2;
+                    let w2 = hb2[b2];
+                    let s2 = hb2[2 + b2];
+                    let dw2 = dhb2[b2];
+                    let ds2 = dhb2[2 + b2];
+
+                    for b3 in 0..2 {
+                        let i3 = c3.i + b3;
+                        let w3 = hb3[b3];
+                        let s3 = hb3[2 + b3];
+                        let dw3 = dhb3[b3];
+                        let ds3 = dhb3[2 + b3];
+
+                        let flat = ((i0 * n1 + i1) * n2 + i2) * n3 + i3;
+                        let t = [
+                            self.data.value(flat),
+                            h0 * self.f0[flat],
+                            h1 * self.f1[flat],
+                            h2 * self.f2[flat],
+                            h3 * self.f3[flat],
+                            h0 * h1 * self.f01[flat],
+                            h0 * h2 * self.f02[flat],
+                            h0 * h3 * self.f03[flat],
+                            h1 * h2 * self.f12[flat],
+                            h1 * h3 * self.f13[flat],
+                            h2 * h3 * self.f23[flat],
+                        ];
+
+                        acc_val += eval_corner_4d(&t, w0, s0, w1, s1, w2, s2, w3, s3);
+
+                        if need_g0 {
+                            acc_d0 += eval_corner_4d(&t, dw0, ds0, w1, s1, w2, s2, w3, s3);
+                        }
+
+                        if need_g1 {
+                            acc_d1 += eval_corner_4d(&t, w0, s0, dw1, ds1, w2, s2, w3, s3);
+                        }
+
+                        if need_g2 {
+                            acc_d2 += eval_corner_4d(&t, w0, s0, w1, s1, dw2, ds2, w3, s3);
+                        }
+
+                        if need_g3 {
+                            acc_d3 += eval_corner_4d(&t, w0, s0, w1, s1, w2, s2, dw3, ds3);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut g0 = acc_d0 / h0;
+        let mut g1 = acc_d1 / h1;
+        let mut g2 = acc_d2 / h2;
+        let mut g3 = acc_d3 / h3;
+
+        if let Some(d) = c0.extension_offset() {
+            acc_val = d.mul_add(g0, acc_val);
+        }
+
+        if let Some(d) = c1.extension_offset() {
+            acc_val = d.mul_add(g1, acc_val);
+        }
+
+        if let Some(d) = c2.extension_offset() {
+            acc_val = d.mul_add(g2, acc_val);
+        }
+
+        if let Some(d) = c3.extension_offset() {
+            acc_val = d.mul_add(g3, acc_val);
+        }
+
+        if c0.clamped {
+            g0 = 0.0;
+        }
+
+        if c1.clamped {
+            g1 = 0.0;
+        }
+
+        if c2.clamped {
+            g2 = 0.0;
+        }
+
+        if c3.clamped {
+            g3 = 0.0;
+        }
+
+        let _ = self.enforce_positivity;
+
+        Ok((acc_val, [g0, g1, g2, g3]))
+    }
+}
+
 /// Number of nested Chebyshev–Gauss–Lobatto nodes at 1D Smolyak level `level >= 1`:
 /// $m(1) = 1$, $m(l) = 2^{l - 1} + 1$ for $l \ge 2$.
 #[inline]
@@ -1125,13 +1874,87 @@ struct SmolyakSubgrid {
 /// sample evaluations, providing spectral accuracy with far fewer samples than
 /// a full tensor grid plus exact analytical gradients (`sample_with_gradient`).
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct SparseChebyshevGrid {
     dim: usize,
     level: usize,
     domains: Vec<(f64, f64)>,
     node_values: Vec<f64>,
     subgrids: Vec<SmolyakSubgrid>,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for SparseChebyshevGrid {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawSparseGrid {
+            dim: usize,
+            level: usize,
+            domains: Vec<(f64, f64)>,
+            node_values: Vec<f64>,
+            subgrids: Vec<SmolyakSubgrid>,
+        }
+
+        let raw = RawSparseGrid::deserialize(deserializer)?;
+
+        if raw.dim == 0
+            || raw.dim > 8
+            || raw.level == 0
+            || raw.level > 8
+            || raw.domains.len() != raw.dim
+            || raw.node_values.is_empty()
+            || raw.subgrids.is_empty()
+        {
+            return Err(serde::de::Error::custom(
+                "SparseChebyshevGrid has invalid dimension, level, or empty tables",
+            ));
+        }
+
+        for &(a, b) in &raw.domains {
+            if !a.is_finite() || !b.is_finite() || b <= a || !(b - a).is_finite() {
+                return Err(serde::de::Error::custom(
+                    "SparseChebyshevGrid contains invalid domain bounds",
+                ));
+            }
+        }
+
+        if !raw.node_values.iter().all(|v| v.is_finite()) {
+            return Err(serde::de::Error::custom(
+                "SparseChebyshevGrid contains non-finite node values",
+            ));
+        }
+
+        let n_vals = raw.node_values.len();
+
+        for sg in &raw.subgrids {
+            if !sg.coeff.is_finite()
+                || sg.levels.len() != raw.dim
+                || sg.levels.iter().any(|&l| l == 0 || l > raw.level)
+            {
+                return Err(serde::de::Error::custom(
+                    "SparseChebyshevGrid contains invalid subgrid levels or weight",
+                ));
+            }
+
+            let expected_pts: usize = sg.levels.iter().map(|&l| cgl_count(l)).product();
+
+            if sg.value_indices.len() != expected_pts
+                || sg.value_indices.iter().any(|&idx| idx >= n_vals)
+            {
+                return Err(serde::de::Error::custom(
+                    "SparseChebyshevGrid subgrid value indices out of bounds",
+                ));
+            }
+        }
+
+        Ok(Self {
+            dim: raw.dim,
+            level: raw.level,
+            domains: raw.domains,
+            node_values: raw.node_values,
+            subgrids: raw.subgrids,
+        })
+    }
 }
 
 impl SparseChebyshevGrid {
@@ -1612,5 +2435,162 @@ mod tests {
                 grad[axis]
             );
         }
+    }
+
+    #[test]
+    fn monotone_quadricubic_4d_gm_id_table_preserves_shape_positivity_and_exact_4d_partials() {
+        // Foundry 4D MOSFET I_ds(L, V_gs, V_ds, V_sb) >= 0 LUT:
+        // Strictly decreasing in L and V_sb (body effect), strictly increasing in V_gs and V_ds.
+        let ls = vec![0.18, 0.35, 0.70, 1.40];
+        let vgs_ax = vec![0.0, 0.35, 0.55, 0.85, 1.20];
+        let vds_ax = vec![0.0, 0.08, 0.30, 0.75, 1.20];
+        let vsb_ax = vec![0.0, 0.25, 0.60];
+
+        let mut ids = Vec::with_capacity(ls.len() * vgs_ax.len() * vds_ax.len() * vsb_ax.len());
+
+        for &l in &ls {
+            for &vg in &vgs_ax {
+                for &vd in &vds_ax {
+                    for &vsb in &vsb_ax {
+                        let vth = 0.35_f64 + 0.12 * vsb;
+                        let vov = (vg - vth).max(0.0);
+                        let val = (vov * vov / l) * (vd / (vd + 0.15));
+                        ids.push(val);
+                    }
+                }
+            }
+        }
+
+        let grid = MonotoneQuadricubicGrid::new(
+            [
+                Axis::new(ls, Boundary::Clamp),
+                Axis::new(vgs_ax, Boundary::Clamp),
+                Axis::new(vds_ax, Boundary::Clamp),
+                Axis::new(vsb_ax, Boundary::Clamp),
+            ],
+            ids,
+            true,
+        )
+        .unwrap();
+
+        assert!(grid.enforces_positivity());
+
+        // Verify strict positivity, monotonicity signs, and exact 4D partial derivatives
+        // against central finite differences across interior test points.
+        let h = 1e-6;
+        let mut cursor = Cursor::default();
+
+        for pt in [
+            [0.26, 0.70, 0.45, 0.15],
+            [0.52, 1.02, 0.90, 0.40],
+            [1.05, 0.48, 0.18, 0.10],
+            [0.40, 0.20, 0.50, 0.30],
+        ] {
+            let (v, g) = grid
+                .sample_with_gradient_and_cursor(pt, &mut cursor)
+                .unwrap();
+            let v_only = grid.sample(pt).unwrap();
+
+            assert!((v - v_only).abs() <= 1e-14);
+            assert!(v >= -1e-15, "positivity violated at {pt:?}: v={v}");
+            assert!(g[0] <= 1e-12, "dI/dL > 0 at {pt:?}: {}", g[0]);
+            assert!(g[1] >= -1e-12, "dI/dVgs < 0 at {pt:?}: {}", g[1]);
+            assert!(g[2] >= -1e-12, "dI/dVds < 0 at {pt:?}: {}", g[2]);
+            assert!(g[3] <= 1e-12, "dI/dVsb > 0 at {pt:?}: {}", g[3]);
+
+            for axis in 0..4 {
+                let mut pp = pt;
+                let mut pm = pt;
+                pp[axis] += h;
+                pm[axis] -= h;
+                let fd = (grid.sample(pp).unwrap() - grid.sample(pm).unwrap()) / (2.0 * h);
+
+                assert!(
+                    (g[axis] - fd).abs() < 1e-7 * g[axis].abs().max(1.0),
+                    "4D axis={axis} pt={pt:?}: grad={}, fd={fd}",
+                    g[axis]
+                );
+            }
+        }
+
+        // Dense 1D sweeps along Vgs and Vds verify zero overshoot / monotonicity.
+        let mut prev = -1.0_f64;
+
+        for k in 0..=50 {
+            let vg = 1.2 * (k as f64) / 50.0;
+            let val = grid.sample([0.45, vg, 0.60, 0.20]).unwrap();
+            assert!(val >= -1e-15);
+            assert!(val >= prev - 1e-13, "Vgs overshoot at vg={vg}");
+            prev = val;
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn phase3_and_4_grids_round_trip_and_reject_corrupt_serde_payloads() {
+        let g2 = MonotoneBicubicGrid::new(
+            [
+                Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+                Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            ],
+            vec![0.0, 1.0, 2.0, 4.0],
+            true,
+        )
+        .unwrap();
+        let json2 = serde_json::to_string(&g2).unwrap();
+        let back2: MonotoneBicubicGrid = serde_json::from_str(&json2).unwrap();
+        assert!(
+            (g2.sample([0.4, 0.7]).unwrap() - back2.sample([0.4, 0.7]).unwrap()).abs() <= 1e-15
+        );
+
+        let g3 = MonotoneTricubicGrid::new(
+            [
+                Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+                Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+                Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            ],
+            vec![0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0],
+            true,
+        )
+        .unwrap();
+        let back3: MonotoneTricubicGrid =
+            serde_json::from_str(&serde_json::to_string(&g3).unwrap()).unwrap();
+        assert!(
+            (g3.sample([0.3, 0.6, 0.2]).unwrap() - back3.sample([0.3, 0.6, 0.2]).unwrap()).abs()
+                <= 1e-15
+        );
+
+        let g4 = MonotoneQuadricubicGrid::new(
+            [
+                Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+                Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+                Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+                Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            ],
+            (0..16).map(|i| i as f64).collect(),
+            true,
+        )
+        .unwrap();
+        let back4: MonotoneQuadricubicGrid =
+            serde_json::from_str(&serde_json::to_string(&g4).unwrap()).unwrap();
+        assert!(
+            (g4.sample([0.2, 0.4, 0.6, 0.8]).unwrap()
+                - back4.sample([0.2, 0.4, 0.6, 0.8]).unwrap())
+            .abs()
+                <= 1e-15
+        );
+
+        let sg =
+            SparseChebyshevGrid::from_fn(&[(0.0, 1.0), (0.0, 1.0)], 3, |p| p[0] + p[1]).unwrap();
+        let back_sg: SparseChebyshevGrid =
+            serde_json::from_str(&serde_json::to_string(&sg).unwrap()).unwrap();
+        assert!(
+            (sg.sample(&[0.3, 0.7]).unwrap() - back_sg.sample(&[0.3, 0.7]).unwrap()).abs() <= 1e-15
+        );
+
+        // Corrupt payload (truncated derivative buffer) must be rejected on deserialize.
+        let mut corrupt: serde_json::Value = serde_json::from_str(&json2).unwrap();
+        corrupt["fxy"] = serde_json::json!([0.0]);
+        assert!(serde_json::from_value::<MonotoneBicubicGrid>(corrupt).is_err());
     }
 }

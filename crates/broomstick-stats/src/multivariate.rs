@@ -293,7 +293,7 @@ pub fn nearest_psd_correlation(
 /// normal variables $\mathbf{z}$ to correlated zero-mean vector $B \mathbf{z}$
 /// with covariance $B B^\top$.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum CorrelationFactor {
     /// Exact full-rank lower Cholesky factor $L \in \mathbb{R}^{d \times d}$ (`L L^T = Sigma`).
     Cholesky {
@@ -311,6 +311,62 @@ pub enum CorrelationFactor {
         /// Row-major `d × r` factor matrix.
         basis: Vec<f64>,
     },
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for CorrelationFactor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        enum RawFactor {
+            Cholesky {
+                dim: usize,
+                lower: Vec<f64>,
+            },
+            LowRankPca {
+                dim: usize,
+                rank: usize,
+                basis: Vec<f64>,
+            },
+        }
+
+        match RawFactor::deserialize(deserializer)? {
+            RawFactor::Cholesky { dim, lower } => {
+                let expected = dim
+                    .checked_mul(dim)
+                    .ok_or_else(|| serde::de::Error::custom("dimension overflow"))?;
+
+                if dim == 0
+                    || lower.len() != expected
+                    || !lower.iter().all(|v| v.is_finite())
+                    || (0..dim).any(|i| lower[i * dim + i] <= 0.0)
+                {
+                    return Err(serde::de::Error::custom(
+                        "invalid Cholesky CorrelationFactor",
+                    ));
+                }
+
+                Ok(Self::Cholesky { dim, lower })
+            }
+            RawFactor::LowRankPca { dim, rank, basis } => {
+                let expected = dim
+                    .checked_mul(rank)
+                    .ok_or_else(|| serde::de::Error::custom("dimension overflow"))?;
+
+                if dim == 0
+                    || rank == 0
+                    || rank > dim
+                    || basis.len() != expected
+                    || !basis.iter().all(|v| v.is_finite())
+                {
+                    return Err(serde::de::Error::custom(
+                        "invalid LowRankPca CorrelationFactor",
+                    ));
+                }
+
+                Ok(Self::LowRankPca { dim, rank, basis })
+            }
+        }
+    }
 }
 
 impl CorrelationFactor {
@@ -442,11 +498,48 @@ impl CorrelationFactor {
 /// Multivariate Normal distribution $\mathcal{N}(\boldsymbol{\mu}, \boldsymbol{\Sigma})$
 /// backed by an exact Cholesky or rank-reduced PCA correlation factor.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MultivariateNormal {
     mean: Vec<f64>,
     factor: CorrelationFactor,
     log_det_half: Option<f64>,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for MultivariateNormal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawMvn {
+            mean: Vec<f64>,
+            factor: CorrelationFactor,
+            log_det_half: Option<f64>,
+        }
+
+        let raw = RawMvn::deserialize(deserializer)?;
+
+        if raw.mean.is_empty()
+            || raw.mean.len() != raw.factor.dim()
+            || !raw.mean.iter().all(|v| v.is_finite())
+        {
+            return Err(serde::de::Error::custom(
+                "MultivariateNormal mean dimension mismatch or non-finite entry",
+            ));
+        }
+
+        if let Some(ld) = raw.log_det_half
+            && !ld.is_finite()
+        {
+            return Err(serde::de::Error::custom(
+                "MultivariateNormal log_det_half must be finite",
+            ));
+        }
+
+        Ok(Self {
+            mean: raw.mean,
+            factor: raw.factor,
+            log_det_half: raw.log_det_half,
+        })
+    }
 }
 
 impl MultivariateNormal {
@@ -648,12 +741,53 @@ impl MultivariateNormal {
 /// Multivariate Student-$t$ distribution $t_\nu(\boldsymbol{\mu}, \boldsymbol{\Sigma})$
 /// with positive degrees of freedom $\nu > 0$.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MultivariateStudentT {
     mean: Vec<f64>,
     factor: CorrelationFactor,
     df: f64,
     log_det_half: Option<f64>,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for MultivariateStudentT {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawMvt {
+            mean: Vec<f64>,
+            factor: CorrelationFactor,
+            df: f64,
+            log_det_half: Option<f64>,
+        }
+
+        let raw = RawMvt::deserialize(deserializer)?;
+
+        if !raw.df.is_finite()
+            || raw.df <= 0.0
+            || raw.mean.is_empty()
+            || raw.mean.len() != raw.factor.dim()
+            || !raw.mean.iter().all(|v| v.is_finite())
+        {
+            return Err(serde::de::Error::custom(
+                "invalid MultivariateStudentT parameters",
+            ));
+        }
+
+        if let Some(ld) = raw.log_det_half
+            && !ld.is_finite()
+        {
+            return Err(serde::de::Error::custom(
+                "MultivariateStudentT log_det_half must be finite",
+            ));
+        }
+
+        Ok(Self {
+            mean: raw.mean,
+            factor: raw.factor,
+            df: raw.df,
+            log_det_half: raw.log_det_half,
+        })
+    }
 }
 
 impl MultivariateStudentT {
@@ -912,10 +1046,34 @@ impl GaussianCopula {
 
 /// Student-$t$ copula exhibiting symmetric upper and lower tail dependence.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct StudentTCopula {
     factor: CorrelationFactor,
     df: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for StudentTCopula {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawCopula {
+            factor: CorrelationFactor,
+            df: f64,
+        }
+
+        let raw = RawCopula::deserialize(deserializer)?;
+
+        if !raw.df.is_finite() || raw.df <= 0.0 {
+            return Err(serde::de::Error::custom(
+                "StudentTCopula requires positive finite df",
+            ));
+        }
+
+        Ok(Self {
+            factor: raw.factor,
+            df: raw.df,
+        })
+    }
 }
 
 impl StudentTCopula {

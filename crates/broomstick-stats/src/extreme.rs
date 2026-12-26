@@ -44,11 +44,26 @@ fn expm1_scaled_over_xi(xi: f64, s: f64) -> f64 {
 /// when $\xi < 0$. Reduces smoothly to $\operatorname{Exponential}(\mu, \sigma)$
 /// as $\xi \to 0$.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Gpd {
     location: f64,
     scale: f64,
     shape: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Gpd {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawGpd {
+            location: f64,
+            scale: f64,
+            shape: f64,
+        }
+
+        let raw = RawGpd::deserialize(deserializer)?;
+        Self::new(raw.location, raw.scale, raw.shape).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Gpd {
@@ -260,11 +275,26 @@ impl ContinuousDistribution for Gpd {
 /// unifying Gumbel ($\xi = 0$), Fréchet ($\xi > 0$), and Weibull ($\xi < 0$)
 /// block-maxima families.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Gev {
     location: f64,
     scale: f64,
     shape: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Gev {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawGev {
+            location: f64,
+            scale: f64,
+            shape: f64,
+        }
+
+        let raw = RawGev::deserialize(deserializer)?;
+        Self::new(raw.location, raw.scale, raw.shape).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Gev {

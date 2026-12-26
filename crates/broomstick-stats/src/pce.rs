@@ -248,13 +248,76 @@ fn gauss_quad_1d(basis: PceBasis, m: usize) -> (Vec<f64>, Vec<f64>) {
 /// Fitted non-intrusive Polynomial Chaos Expansion surrogate:
 /// $$Y(\boldsymbol{\xi}) \approx \sum_{\alpha \in \mathcal{A}} c_\alpha \prod_{j=0}^{d-1} \psi_{\alpha_j}^{(j)}(\xi_j).$$
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct PceModel {
     bases: Vec<PceBasis>,
     multi_indices: Vec<Vec<u16>>,
     coeffs: Vec<f64>,
     max_degree: usize,
     loocv_mse: Option<f64>,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for PceModel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct RawPce {
+            bases: Vec<PceBasis>,
+            multi_indices: Vec<Vec<u16>>,
+            coeffs: Vec<f64>,
+            max_degree: usize,
+            loocv_mse: Option<f64>,
+        }
+
+        let raw = RawPce::deserialize(deserializer)?;
+        let d = raw.bases.len();
+
+        if d == 0
+            || raw.multi_indices.is_empty()
+            || raw.multi_indices.len() != raw.coeffs.len()
+            || !raw.coeffs.iter().all(|v| v.is_finite())
+        {
+            return Err(serde::de::Error::custom(
+                "PceModel has empty or mismatched bases/multi_indices/coeffs",
+            ));
+        }
+
+        let mut observed_max = 0_usize;
+
+        for alpha in &raw.multi_indices {
+            if alpha.len() != d {
+                return Err(serde::de::Error::custom(
+                    "PceModel multi-index length does not match dimension",
+                ));
+            }
+
+            for &deg in alpha {
+                observed_max = observed_max.max(deg as usize);
+            }
+        }
+
+        if raw.max_degree < observed_max {
+            return Err(serde::de::Error::custom(
+                "PceModel max_degree is smaller than stored multi-index degree",
+            ));
+        }
+
+        if let Some(mse) = raw.loocv_mse
+            && (!mse.is_finite() || mse < 0.0)
+        {
+            return Err(serde::de::Error::custom(
+                "PceModel loocv_mse must be finite and non-negative",
+            ));
+        }
+
+        Ok(Self {
+            bases: raw.bases,
+            multi_indices: raw.multi_indices,
+            coeffs: raw.coeffs,
+            max_degree: raw.max_degree,
+            loocv_mse: raw.loocv_mse,
+        })
+    }
 }
 
 impl PceModel {

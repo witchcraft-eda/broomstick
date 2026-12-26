@@ -9,9 +9,11 @@ use broomstick_core::{Arithmetic as _, Elementary as _, Float as _};
 
 use crate::Error;
 
+#[cfg(feature = "complex")]
+use super::linalg::eval_barycentric_c64;
 use super::linalg::{
-    eval_barycentric_c64, extract_poles_residues_c64, smallest_right_singular_vector,
-    solve_complex_ls,
+    IncrementalQr, eval_barycentric_value_c64, extract_poles_residues_c64,
+    smallest_right_singular_vector, solve_complex_ls,
 };
 use super::{AaaOptions, C64, PoleResidue, PoleResidueModel, StabilityPolicy};
 
@@ -65,6 +67,8 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
 
     // Deduplicate support selection by index into z/f.
     let mut is_support = vec![false; n];
+    let mut test_idx: Vec<usize> = (0..n).collect();
+    let mut dup_idx: Vec<usize> = Vec::new();
     let mut support_idx: Vec<usize> = Vec::with_capacity(max_m);
 
     // Initial constant approximant = mean(f).
@@ -77,44 +81,70 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
 
     let mut nodes: Vec<C64> = Vec::with_capacity(max_m);
     let mut f_sup: Vec<C64> = Vec::with_capacity(max_m);
+    // Incremental Cauchy columns: cauchy_cols[c][i] = 1 / (z[i] - nodes[c]) for z[i] != nodes[c].
+    let mut cauchy_cols: Vec<Vec<C64>> = Vec::with_capacity(max_m);
+    let mut num_buf = vec![C64::ZERO; n];
+    let mut den_buf = vec![C64::ZERO; n];
+    let mut qr = IncrementalQr::new(max_m, n);
+    let mut qr_valid = false;
+
     let mut weights: Vec<C64> = Vec::new();
     let mut max_err = f64::INFINITY;
 
     for _step in 0..max_m {
-        // Select non-support sample with largest residual |f_i - r(z_i)|.
-        let mut best_i = None;
+        // Select non-support sample with largest residual |f_i - r(z_i)|,
+        // breaking exact ties by smallest original sample index for determinism.
+        let mut best_pos = None;
+        let mut best_orig = usize::MAX;
         let mut best_err = -1.0_f64;
 
-        for i in 0..n {
-            if is_support[i] {
-                continue;
-            }
+        for (pos, &ti) in test_idx.iter().enumerate() {
+            let err = f[ti].sub(r_vals[ti]).abs();
 
-            let err = f[i].sub(r_vals[i]).abs();
-
-            if err > best_err {
+            if err > best_err || (err == best_err && ti < best_orig) {
                 best_err = err;
-                best_i = Some(i);
+                best_pos = Some(pos);
+                best_orig = ti;
             }
         }
 
-        let Some(pick) = best_i else {
+        let Some(pick_pos) = best_pos else {
             break;
         };
 
+        let pick = test_idx.swap_remove(pick_pos);
+        is_support[pick] = true;
+
         // Also skip duplicate z coordinates if any exist.
         if nodes.iter().any(|&s| s.sub(z[pick]).abs() == 0.0) {
-            is_support[pick] = true;
+            dup_idx.push(pick);
+
+            if qr_valid {
+                qr_valid = qr.downdate_row(pick_pos);
+            }
+
             continue;
         }
 
-        is_support[pick] = true;
         support_idx.push(pick);
         nodes.push(z[pick]);
         f_sup.push(f[pick]);
 
+        // Append one Cauchy column of O(N) reciprocals for the new support node.
+        let s_new = z[pick];
+        let mut c_col = vec![C64::ZERO; n];
+
+        for i in 0..n {
+            let diff = z[i].sub(s_new);
+
+            if diff.abs() != 0.0 {
+                c_col[i] = C64::ONE.div(diff);
+            }
+        }
+
+        cauchy_cols.push(c_col);
+
         let m = nodes.len();
-        let test_idx: Vec<usize> = (0..n).filter(|&i| !is_support[i]).collect();
 
         if test_idx.is_empty() {
             weights = vec![C64::ONE; m];
@@ -122,35 +152,77 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
             break;
         }
 
-        // Build (M - m) × m Loewner matrix A_{ij} = (f_i - f_{s_j}) / (z_i - s_j).
         let rows = test_idx.len();
-        let mut loewner = vec![C64::ZERO; rows * m];
 
-        for (r, &ti) in test_idx.iter().enumerate() {
-            for c in 0..m {
-                loewner[r * m + c] = f[ti].sub(f_sup[c]).div(z[ti].sub(nodes[c]));
+        if rows < m {
+            let mut loewner = vec![C64::ZERO; rows * m];
+
+            for (r, &ti) in test_idx.iter().enumerate() {
+                for c in 0..m {
+                    loewner[r * m + c] = f[ti].sub(f_sup[c]).mul(cauchy_cols[c][ti]);
+                }
+            }
+
+            weights = smallest_right_singular_vector(rows, m, &loewner);
+            qr_valid = false;
+        } else if m == 1 {
+            let f0 = f_sup[0];
+            let cc0 = &cauchy_cols[0];
+            let mut col0 = Vec::with_capacity(rows);
+
+            for &ti in &test_idx {
+                col0.push(f[ti].sub(f0).mul(cc0[ti]));
+            }
+
+            qr_valid = qr.init_first_col(col0);
+            weights = vec![C64::ONE];
+        } else {
+            if qr_valid {
+                qr_valid = qr.downdate_row(pick_pos);
+            }
+
+            if qr_valid {
+                let fm = f_sup[m - 1];
+                let ccm = &cauchy_cols[m - 1];
+                let mut col_new = Vec::with_capacity(rows);
+
+                for &ti in &test_idx {
+                    col_new.push(f[ti].sub(fm).mul(ccm[ti]));
+                }
+
+                qr_valid = qr.append_column(col_new);
+                weights = qr.smallest_right_singular_vector();
+            } else {
+                qr.rebuild_from_cauchy(&test_idx, f, &f_sup, &cauchy_cols);
+                qr_valid = true;
+                weights = qr.smallest_right_singular_vector();
             }
         }
 
-        weights = smallest_right_singular_vector(rows, m, &loewner);
+        // Evaluate r(z_i) on all test points directly from precomputed Cauchy columns (0 divisions).
+        num_buf[..rows].fill(C64::ZERO);
+        den_buf[..rows].fill(C64::ZERO);
 
-        // Evaluate r(z_i) on all test points and compute max error.
+        for c in 0..m {
+            let wc = weights[c];
+            let nwc = wc.mul(f_sup[c]);
+            let cc = &cauchy_cols[c];
+
+            for (r, &ti) in test_idx.iter().enumerate() {
+                let cij = cc[ti];
+                den_buf[r] = den_buf[r].add(wc.mul(cij));
+                num_buf[r] = num_buf[r].add(nwc.mul(cij));
+            }
+        }
+
         max_err = 0.0_f64;
 
-        for &ti in &test_idx {
-            let mut num = C64::ZERO;
-            let mut den = C64::ZERO;
-
-            for c in 0..m {
-                let term = weights[c].div(z[ti].sub(nodes[c]));
-                den = den.add(term);
-                num = num.add(term.mul(f_sup[c]));
-            }
-
+        for (r, &ti) in test_idx.iter().enumerate() {
+            let den = den_buf[r];
             let val = if den.abs() == 0.0 {
                 f[ti]
             } else {
-                num.div(den)
+                num_buf[r].div(den)
             };
             r_vals[ti] = val;
             let err = f[ti].sub(val).abs();
@@ -160,9 +232,7 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
             }
         }
 
-        for &si in &support_idx {
-            r_vals[si] = f[si];
-        }
+        r_vals[pick] = f[pick];
 
         if max_err <= tol_abs {
             break;
@@ -221,29 +291,32 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
             let mut cand_support_idx = support_idx.clone();
             let mut cand_nodes = nodes.clone();
             let mut cand_f_sup = f_sup.clone();
+            let mut cand_col_idx: Vec<usize> = (0..cauchy_cols.len()).collect();
 
             bad_support.sort_unstable_by(|a, b| b.cmp(a));
 
-            for idx in bad_support {
+            for &idx in &bad_support {
                 let orig = cand_support_idx.remove(idx);
                 cand_is_support[orig] = false;
                 cand_nodes.remove(idx);
                 cand_f_sup.remove(idx);
+                cand_col_idx.remove(idx);
             }
 
             let m = cand_nodes.len();
-            let test_idx: Vec<usize> = (0..n).filter(|&i| !cand_is_support[i]).collect();
+            let cand_test_idx: Vec<usize> = (0..n).filter(|&i| !cand_is_support[i]).collect();
 
-            if test_idx.is_empty() || m == 0 {
+            if cand_test_idx.is_empty() || m == 0 {
                 break;
             }
 
-            let rows = test_idx.len();
+            let rows = cand_test_idx.len();
             let mut loewner = vec![C64::ZERO; rows * m];
 
-            for (r, &ti) in test_idx.iter().enumerate() {
+            for (r, &ti) in cand_test_idx.iter().enumerate() {
                 for c in 0..m {
-                    loewner[r * m + c] = f[ti].sub(cand_f_sup[c]).div(z[ti].sub(cand_nodes[c]));
+                    let cij = cauchy_cols[cand_col_idx[c]][ti];
+                    loewner[r * m + c] = f[ti].sub(cand_f_sup[c]).mul(cij);
                 }
             }
 
@@ -254,11 +327,27 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
                 .map(|(&w, &fv)| w.mul(fv))
                 .collect();
 
+            // Value-only residual evaluation using precomputed Cauchy columns (0 Cauchy divisions).
+            num_buf[..rows].fill(C64::ZERO);
+            den_buf[..rows].fill(C64::ZERO);
+
+            for c in 0..m {
+                let cc = &cauchy_cols[cand_col_idx[c]];
+                let nw = cand_num_w[c];
+                let dw = cand_den_w[c];
+
+                for (r, &ti) in cand_test_idx.iter().enumerate() {
+                    let cij = cc[ti];
+                    num_buf[r] = num_buf[r].add(nw.mul(cij));
+                    den_buf[r] = den_buf[r].add(dw.mul(cij));
+                }
+            }
+
             let mut cand_err = 0.0_f64;
 
-            for i in 0..n {
-                let (v, _) = eval_barycentric_c64(&cand_nodes, &cand_num_w, &cand_den_w, z[i]);
-                let e = f[i].sub(v).abs();
+            for (r, &ti) in cand_test_idx.iter().enumerate() {
+                let v = num_buf[r].div(den_buf[r]);
+                let e = f[ti].sub(v).abs();
 
                 if !e.is_finite() {
                     cand_err = f64::INFINITY;
@@ -267,6 +356,43 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
 
                 if e > cand_err {
                     cand_err = e;
+                }
+            }
+
+            if cand_err.is_finite() {
+                for (k, &si) in cand_support_idx.iter().enumerate() {
+                    let v = if cand_den_w[k].abs() == 0.0 {
+                        C64::new(f64::NAN, f64::NAN)
+                    } else {
+                        cand_num_w[k].div(cand_den_w[k])
+                    };
+                    let e = f[si].sub(v).abs();
+
+                    if !e.is_finite() {
+                        cand_err = f64::INFINITY;
+                        break;
+                    }
+
+                    if e > cand_err {
+                        cand_err = e;
+                    }
+                }
+            }
+
+            if cand_err.is_finite() {
+                for &di in &dup_idx {
+                    let v =
+                        eval_barycentric_value_c64(&cand_nodes, &cand_num_w, &cand_den_w, z[di]);
+                    let e = f[di].sub(v).abs();
+
+                    if !e.is_finite() {
+                        cand_err = f64::INFINITY;
+                        break;
+                    }
+
+                    if e > cand_err {
+                        cand_err = e;
+                    }
                 }
             }
 
@@ -279,6 +405,10 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
                 den_w = cand_den_w;
                 num_w = cand_num_w;
                 max_err = cand_err;
+
+                for idx in bad_support {
+                    cauchy_cols.remove(idx);
+                }
             } else {
                 break;
             }
@@ -289,16 +419,18 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
     // relaxes num_w independently of den_w * f_sup to drive down L_inf error.
     if options.lawson_iters > 0 && nodes.len() >= 2 && n > 2 * nodes.len() {
         let m = nodes.len();
-        let test_idx: Vec<usize> = (0..n).filter(|&i| !is_support[i]).collect();
-        let rows = test_idx.len();
+        let lawson_test_idx: Vec<usize> = (0..n).filter(|&i| !is_support[i]).collect();
+        let rows = lawson_test_idx.len();
 
         if rows >= 2 * m {
-            // Precompute unweighted Cauchy matrix C[r, j] = 1 / (z_r - s_j).
+            // Gather row-major Cauchy submatrix C[r, c] from precomputed Cauchy columns (0 divisions).
             let mut cauchy = vec![C64::ZERO; rows * m];
 
-            for (r, &ti) in test_idx.iter().enumerate() {
+            for (r, &ti) in lawson_test_idx.iter().enumerate() {
+                let row_off = r * m;
+
                 for c in 0..m {
-                    cauchy[r * m + c] = C64::ONE.div(z[ti].sub(nodes[c]));
+                    cauchy[row_off + c] = cauchy_cols[c][ti];
                 }
             }
 
@@ -310,14 +442,16 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
 
             for _iter in 0..options.lawson_iters {
                 // Build weighted linearized matrix W^{1/2} [ C, -diag(f) * C ] * [alpha; beta] ≈ 0.
-                for (r, &ti) in test_idx.iter().enumerate() {
+                for (r, &ti) in lawson_test_idx.iter().enumerate() {
                     let sw = d_weights[r].sqrt();
                     let fr = f[ti];
+                    let c_row = &cauchy[r * m..(r + 1) * m];
+                    let m_row = &mut mat[r * (2 * m)..(r + 1) * (2 * m)];
 
                     for c in 0..m {
-                        let cr = cauchy[r * m + c].scale(sw);
-                        mat[r * (2 * m) + c] = cr;
-                        mat[r * (2 * m) + (m + c)] = fr.mul(cr).neg();
+                        let cr = c_row[c].scale(sw);
+                        m_row[c] = cr;
+                        m_row[m + c] = fr.mul(cr).neg();
                     }
                 }
 
@@ -325,12 +459,22 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
                 let cand_num = &sol[0..m];
                 let cand_den = &sol[m..(2 * m)];
 
-                // Evaluate candidate error on all sample points and update IRLS weights.
+                // Value-only residual evaluation via precomputed Cauchy matrix (0 Cauchy divisions).
                 let mut cand_linf = 0.0_f64;
                 let mut sum_dw = 0.0_f64;
 
-                for (r, &ti) in test_idx.iter().enumerate() {
-                    let (v, _) = eval_barycentric_c64(&nodes, cand_num, cand_den, z[ti]);
+                for (r, &ti) in lawson_test_idx.iter().enumerate() {
+                    let c_row = &cauchy[r * m..(r + 1) * m];
+                    let mut num = C64::ZERO;
+                    let mut den = C64::ZERO;
+
+                    for c in 0..m {
+                        let cij = c_row[c];
+                        num = num.add(cand_num[c].mul(cij));
+                        den = den.add(cand_den[c].mul(cij));
+                    }
+
+                    let v = num.div(den);
                     let err = f[ti].sub(v).abs();
 
                     if !err.is_finite() {
@@ -350,9 +494,13 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
                     break;
                 }
 
-                // Also check support nodes since Lawson relaxes exact interpolation.
-                for &si in &support_idx {
-                    let (v, _) = eval_barycentric_c64(&nodes, cand_num, cand_den, z[si]);
+                // Check support nodes via exact barycentric limit r(s_k) = alpha_k / beta_k.
+                for (k, &si) in support_idx.iter().enumerate() {
+                    let v = if cand_den[k].abs() == 0.0 {
+                        C64::new(f64::NAN, f64::NAN)
+                    } else {
+                        cand_num[k].div(cand_den[k])
+                    };
                     let err = f[si].sub(v).abs();
 
                     if !err.is_finite() {
@@ -365,7 +513,7 @@ fn fit_aaa_core(z: &[C64], f: &[C64], options: AaaOptions) -> Result<AaaCore, Er
                     }
                 }
 
-                if cand_linf < best_linf {
+                if cand_linf.is_finite() && cand_linf < best_linf {
                     best_linf = cand_linf;
                     best_num.copy_from_slice(cand_num);
                     best_den.copy_from_slice(cand_den);
@@ -871,13 +1019,60 @@ impl ComplexAaaApproximant {
         self.max_error
     }
 
-    /// Evaluate $r(z)$ at complex coordinate `z`.
+    /// Evaluate $r(z)$ at complex coordinate `z` with zero heap allocation.
     ///
     /// # Errors
     ///
     /// Rejects non-finite inputs or pole hits.
     pub fn eval(&self, z: Complex64) -> Result<Complex64, Error> {
-        self.eval_with_derivative(z).map(|(v, _)| v)
+        let zc = C64::new(z.re, z.im);
+
+        if !zc.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        let m = self.nodes.len();
+
+        for k in 0..m {
+            let sk = C64::new(self.nodes[k].re, self.nodes[k].im);
+
+            if zc.sub(sk).abs() == 0.0 {
+                let dw = C64::new(self.den_weights[k].re, self.den_weights[k].im);
+
+                if dw.abs() == 0.0 {
+                    return Err(Error::NonFinite);
+                }
+
+                let nw = C64::new(self.num_weights[k].re, self.num_weights[k].im);
+                let val = nw.div(dw);
+
+                return if val.is_finite() {
+                    Ok(Complex64::new(val.re, val.im))
+                } else {
+                    Err(Error::NonFinite)
+                };
+            }
+        }
+
+        let mut num = C64::ZERO;
+        let mut den = C64::ZERO;
+
+        for j in 0..m {
+            let sj = C64::new(self.nodes[j].re, self.nodes[j].im);
+            let nw = C64::new(self.num_weights[j].re, self.num_weights[j].im);
+            let dw = C64::new(self.den_weights[j].re, self.den_weights[j].im);
+            let inv = C64::ONE.div(zc.sub(sj));
+            num = num.add(nw.mul(inv));
+            den = den.add(dw.mul(inv));
+        }
+
+        let val = num.div(den);
+
+        if val.is_finite() {
+            Ok(Complex64::new(val.re, val.im))
+        } else {
+            Err(Error::NonFinite)
+        }
     }
 
     /// Evaluate `(r(z), r'(z))` analytically at complex coordinate `z`.

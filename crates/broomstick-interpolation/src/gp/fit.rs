@@ -9,10 +9,12 @@ use crate::Error;
 
 use super::GpFitOptions;
 
-/// Cholesky decomposition $A = L L^\top$ for an `n × n` SPD matrix stored row-major.
-pub(crate) fn cholesky_lower(n: usize, a: &[f64]) -> Result<Vec<f64>, Error> {
-    let mut l = vec![0.0_f64; n * n];
-
+/// Cholesky decomposition $A = L L^\top$ for an `n × n` SPD matrix stored row-major,
+/// writing into pre-allocated buffer `l` (`len >= n * n`).
+///
+/// Only the lower triangle (`j <= i`) of `l` is written; callers reusing `l` should
+/// ensure the strict upper triangle is zeroed once at allocation.
+pub(super) fn cholesky_lower_into(n: usize, a: &[f64], l: &mut [f64]) -> Result<(), Error> {
     for i in 0..n {
         let row_i = i * n;
 
@@ -55,12 +57,30 @@ pub(crate) fn cholesky_lower(n: usize, a: &[f64]) -> Result<Vec<f64>, Error> {
         }
     }
 
+    Ok(())
+}
+
+/// Cholesky decomposition $A = L L^\top$ for an `n × n` SPD matrix stored row-major.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn cholesky_lower(n: usize, a: &[f64]) -> Result<Vec<f64>, Error> {
+    let mut l = vec![0.0_f64; n * n];
+    cholesky_lower_into(n, a, &mut l)?;
     Ok(l)
 }
 
 #[inline]
+pub(super) fn fill_inv_chol_diag(n: usize, chol_l: &[f64], out: &mut [f64]) {
+    for (i, slot) in out[..n].iter_mut().enumerate() {
+        *slot = 1.0 / chol_l[i * n + i];
+    }
+}
+
+#[inline]
 pub(super) fn inv_chol_diag(n: usize, chol_l: &[f64]) -> Vec<f64> {
-    (0..n).map(|i| 1.0 / chol_l[i * n + i]).collect()
+    let mut out = vec![0.0_f64; n];
+    fill_inv_chol_diag(n, chol_l, &mut out);
+    out
 }
 
 #[inline]
@@ -97,6 +117,27 @@ pub(super) fn dot_unrolled8(a: &[f64], b: &[f64]) -> f64 {
     dot
 }
 
+#[inline]
+fn axpy_sub_unrolled8(dst: &mut [f64], src: &[f64], scale: f64) {
+    let (d8, d_rem) = dst.as_chunks_mut::<8>();
+    let (s8, s_rem) = src.as_chunks::<8>();
+
+    for (dc, sc) in d8.iter_mut().zip(s8) {
+        dc[0] -= scale * sc[0];
+        dc[1] -= scale * sc[1];
+        dc[2] -= scale * sc[2];
+        dc[3] -= scale * sc[3];
+        dc[4] -= scale * sc[4];
+        dc[5] -= scale * sc[5];
+        dc[6] -= scale * sc[6];
+        dc[7] -= scale * sc[7];
+    }
+
+    for (d, &s) in d_rem.iter_mut().zip(s_rem) {
+        *d -= scale * s;
+    }
+}
+
 /// Solve `L y = b` by forward substitution using precomputed `inv_diag[i] = 1 / L[i, i]`.
 #[inline]
 pub(super) fn solve_lower_inv_diag(
@@ -122,63 +163,148 @@ pub(crate) fn solve_lower(n: usize, l: &[f64], b: &[f64], out: &mut [f64]) {
     }
 }
 
-/// Solve `L^T x = y` by backward substitution.
-pub(crate) fn solve_upper_transpose(n: usize, l: &[f64], y: &[f64], out: &mut [f64]) {
-    for i in (0..n).rev() {
-        let mut sum = y[i];
+/// Solve `L^T x = y` by backward substitution using cache-friendly row-major AXPY
+/// sweeps and precomputed `inv_diag[i] = 1 / L[i, i]`.
+#[inline]
+pub(super) fn solve_upper_transpose_inv_diag(
+    n: usize,
+    l: &[f64],
+    inv_diag: &[f64],
+    y: &[f64],
+    out: &mut [f64],
+) {
+    out[..n].copy_from_slice(&y[..n]);
 
-        for k in (i + 1)..n {
-            sum -= l[k * n + i] * out[k];
+    for k in (0..n).rev() {
+        let xk = out[k] * inv_diag[k];
+        out[k] = xk;
+
+        let row = &l[k * n..k * n + k];
+        axpy_sub_unrolled8(&mut out[..k], row, xk);
+    }
+}
+
+/// Solve `L^T x = y` by backward substitution using cache-friendly row-major AXPY sweeps.
+pub(crate) fn solve_upper_transpose(n: usize, l: &[f64], y: &[f64], out: &mut [f64]) {
+    out[..n].copy_from_slice(&y[..n]);
+
+    for k in (0..n).rev() {
+        let xk = out[k] / l[k * n + k];
+        out[k] = xk;
+
+        let row = &l[k * n..k * n + k];
+        axpy_sub_unrolled8(&mut out[..k], row, xk);
+    }
+}
+
+/// Form $W = \boldsymbol{\alpha}\boldsymbol{\alpha}^\top - K^{-1}$ into pre-allocated
+/// symmetric row-major buffer `w` (`len >= m * m`), exploiting lower-triangular
+/// leading zeros (`0..j`) and symmetry so both forward and row-major backward AXPY
+/// sweeps operate strictly on indices `j..m`.
+pub(super) fn build_lml_weight_matrix_into(
+    m: usize,
+    chol_l: &[f64],
+    alpha: &[f64],
+    inv_diag: &[f64],
+    buf: &mut [f64],
+    w: &mut [f64],
+) {
+    for j in 0..m {
+        // Forward substitution for L * t = e_j: t[0..j] = 0, t[j] = 1 / L[j, j].
+        buf[j] = inv_diag[j];
+
+        for i in (j + 1)..m {
+            let row = &chol_l[i * m + j..i * m + i];
+            let dot = dot_unrolled8(row, &buf[j..i]);
+            buf[i] = -dot * inv_diag[i];
         }
 
-        out[i] = sum / l[i * n + i];
+        // Row-major backward AXPY sweep solving the trailing (m - j) block of L^T * c = t.
+        for k in (j..m).rev() {
+            let xk = buf[k] * inv_diag[k];
+            buf[k] = xk;
+
+            let row = &chol_l[k * m + j..k * m + k];
+            axpy_sub_unrolled8(&mut buf[j..k], row, xk);
+        }
+
+        let aj = alpha[j];
+        w[j * m + j] = aj * aj - buf[j];
+
+        for i in (j + 1)..m {
+            let val = alpha[i] * aj - buf[i];
+            w[j * m + i] = val;
+            w[i * m + j] = val;
+        }
     }
 }
 
 /// Form $W = \boldsymbol{\alpha}\boldsymbol{\alpha}^\top - K^{-1}$ from the Cholesky factor `L`
 /// and dual weights `alpha`, returning an `m × m` symmetric row-major matrix.
+#[cfg(test)]
 pub(super) fn build_lml_weight_matrix(m: usize, chol_l: &[f64], alpha: &[f64]) -> Vec<f64> {
+    let inv_diag = inv_chol_diag(m, chol_l);
+    let mut buf = vec![0.0_f64; m];
     let mut w = vec![0.0_f64; m * m];
-    let mut e = vec![0.0_f64; m];
-    let mut tmp = vec![0.0_f64; m];
-    let mut col = vec![0.0_f64; m];
 
-    for j in 0..m {
-        e.fill(0.0);
-        e[j] = 1.0;
-
-        solve_lower(m, chol_l, &e, &mut tmp);
-        solve_upper_transpose(m, chol_l, &tmp, &mut col);
-
-        for i in 0..m {
-            w[i * m + j] = alpha[i] * alpha[j] - col[i];
-        }
-    }
+    build_lml_weight_matrix_into(m, chol_l, alpha, &inv_diag, &mut buf, &mut w);
 
     w
 }
 
-/// Bounded L-BFGS maximizer on log-hyperparameters using projected backtracking Armijo search.
-pub(super) fn maximize_lml_lbfgs<T>(
+/// Stateful log-marginal-likelihood objective separating value-only Armijo trial
+/// evaluations from deferred gradient evaluations while reusing workspace buffers.
+pub(super) trait LmlObjective {
+    /// Evaluate $\log p(\mathbf{y} \mid X, \theta)$ at `theta`, caching the
+    /// Cholesky factorization and dual weights in `self`.
+    fn eval_value(&mut self, theta: &[f64]) -> Result<f64, Error>;
+
+    /// Compute the analytical gradient of $\log p(\mathbf{y} \mid X, \theta)$ into
+    /// `grad`, reusing the factorization cached by the immediately preceding
+    /// successful [`Self::eval_value`] call.
+    fn eval_grad(&mut self, theta: &[f64], grad: &mut [f64]);
+}
+
+/// Bounded L-BFGS maximizer on log-hyperparameters using projected backtracking
+/// Armijo search with value-only trial evaluations and deferred gradient computation.
+///
+/// Upon returning `Ok(best_theta)`, the `objective`'s cached factorization is
+/// guaranteed to correspond to `best_theta`.
+pub(super) fn maximize_lml_lbfgs<O: LmlObjective>(
     mut theta: Vec<f64>,
     lo: &[f64],
     hi: &[f64],
     options: &GpFitOptions,
-    mut eval: impl FnMut(&[f64]) -> Result<(T, f64, Vec<f64>), Error>,
-) -> Result<T, Error> {
+    objective: &mut O,
+) -> Result<Vec<f64>, Error> {
     let p = theta.len();
 
     for i in 0..p {
         theta[i] = theta[i].clamp(lo[i], hi[i]);
     }
 
-    let (mut best_model, mut best_val, mut grad) = eval(&theta)?;
+    let mut best_val = objective.eval_value(&theta)?;
+
+    if options.max_iters == 0 {
+        return Ok(theta);
+    }
+
+    let mut grad = vec![0.0_f64; p];
+    let mut new_grad = vec![0.0_f64; p];
+    objective.eval_grad(&theta, &mut grad);
+
+    let mut cached_is_best = true;
     let mem = 8_usize;
     let mut s_hist: Vec<Vec<f64>> = Vec::with_capacity(mem);
     let mut y_hist: Vec<Vec<f64>> = Vec::with_capacity(mem);
     let mut rho_hist: Vec<f64> = Vec::with_capacity(mem);
 
-    for _ in 0..options.max_iters {
+    let mut q = vec![0.0_f64; p];
+    let mut dir = vec![0.0_f64; p];
+    let mut trial = vec![0.0_f64; p];
+    let mut a_coeff = [0.0_f64; 8];
+
+    for iter in 0..options.max_iters {
         // Compute projected gradient norm (zero out components pushed into active box bounds).
         let mut proj_grad_norm = 0.0_f64;
 
@@ -196,9 +322,11 @@ pub(super) fn maximize_lml_lbfgs<T>(
         }
 
         // Two-loop L-BFGS ascent direction (applied to negative gradient = minimization of -LML).
-        let mut q: Vec<f64> = grad.iter().map(|&g| -g).collect();
+        for i in 0..p {
+            q[i] = -grad[i];
+        }
+
         let k_len = s_hist.len();
-        let mut a_coeff = vec![0.0_f64; k_len];
 
         for k in (0..k_len).rev() {
             let dot_sq: f64 = s_hist[k].iter().zip(&q).map(|(&s, &qi)| s * qi).sum();
@@ -223,7 +351,9 @@ pub(super) fn maximize_lml_lbfgs<T>(
             1.0 / (1.0 + proj_grad_norm)
         };
 
-        let mut dir: Vec<f64> = q.iter().map(|&qi| -gamma * qi).collect();
+        for i in 0..p {
+            dir[i] = -gamma * q[i];
+        }
 
         for k in 0..k_len {
             let dot_yr: f64 = y_hist[k].iter().zip(&dir).map(|(&y, &di)| y * (-di)).sum();
@@ -277,66 +407,83 @@ pub(super) fn maximize_lml_lbfgs<T>(
             dir_dot_g *= shrink;
         }
 
-        // Projected backtracking Armijo line search.
+        // Projected backtracking Armijo line search using value-only evaluations.
         let mut step = 1.0_f64;
-        let mut accepted = None;
-        let mut trial = vec![0.0_f64; p];
+        let mut accepted_val = None;
 
         for _ in 0..18 {
             for i in 0..p {
                 trial[i] = (theta[i] + step * dir[i]).clamp(lo[i], hi[i]);
             }
 
-            if let Ok((cand_model, cand_val, cand_grad)) = eval(&trial)
+            cached_is_best = false;
+
+            if let Ok(cand_val) = objective.eval_value(&trial)
                 && cand_val.is_finite()
                 && cand_val >= best_val + 1e-4 * step * dir_dot_g
             {
-                accepted = Some((trial.clone(), cand_model, cand_val, cand_grad));
+                accepted_val = Some(cand_val);
+                cached_is_best = true;
                 break;
             }
 
             step *= 0.5;
         }
 
-        let Some((new_theta, new_model, new_val, new_grad)) = accepted else {
+        let Some(new_val) = accepted_val else {
             break;
         };
 
-        let s_vec: Vec<f64> = new_theta
-            .iter()
-            .zip(&theta)
-            .map(|(&nt, &ot)| nt - ot)
-            .collect();
+        let step_delta = new_val - best_val;
+        best_val = new_val;
+
+        if step_delta.abs() <= 1e-12 * (1.0 + best_val.abs()) || iter + 1 == options.max_iters {
+            theta.copy_from_slice(&trial);
+            break;
+        }
+
+        // Deferred gradient evaluation only on accepted steps that will continue iterating.
+        objective.eval_grad(&trial, &mut new_grad);
+
+        let mut s_vec = if s_hist.len() == mem {
+            s_hist.remove(0)
+        } else {
+            vec![0.0_f64; p]
+        };
+        let mut y_vec = if y_hist.len() == mem {
+            y_hist.remove(0)
+        } else {
+            vec![0.0_f64; p]
+        };
+
+        if rho_hist.len() == mem {
+            rho_hist.remove(0);
+        }
+
         // For minimizing -LML, y_k = (-new_grad) - (-grad) = grad - new_grad.
-        let y_vec: Vec<f64> = grad
-            .iter()
-            .zip(&new_grad)
-            .map(|(&og, &ng)| og - ng)
-            .collect();
-        let sy: f64 = s_vec.iter().zip(&y_vec).map(|(&s, &y)| s * y).sum();
+        let mut sy = 0.0_f64;
+
+        for i in 0..p {
+            let si = trial[i] - theta[i];
+            let yi = grad[i] - new_grad[i];
+            s_vec[i] = si;
+            y_vec[i] = yi;
+            sy += si * yi;
+        }
 
         if sy > 1e-12 {
-            if s_hist.len() == mem {
-                s_hist.remove(0);
-                y_hist.remove(0);
-                rho_hist.remove(0);
-            }
-
             s_hist.push(s_vec);
             y_hist.push(y_vec);
             rho_hist.push(1.0 / sy);
         }
 
-        let step_delta = new_val - best_val;
-        theta = new_theta;
-        best_model = new_model;
-        best_val = new_val;
-        grad = new_grad;
-
-        if step_delta.abs() <= 1e-12 * (1.0 + best_val.abs()) {
-            break;
-        }
+        theta.copy_from_slice(&trial);
+        core::mem::swap(&mut grad, &mut new_grad);
     }
 
-    Ok(best_model)
+    if !cached_is_best {
+        let _ = objective.eval_value(&theta)?;
+    }
+
+    Ok(theta)
 }

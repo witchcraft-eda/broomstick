@@ -1,7 +1,6 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use broomstick_core::special::normal_inv_cdf;
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
 use broomstick_core::{Elementary as _, Float as _};
@@ -13,6 +12,7 @@ use super::MassMatrix;
 
 pub(super) struct Rng {
     state: u64,
+    spare: Option<f64>,
 }
 
 impl Rng {
@@ -20,7 +20,10 @@ impl Rng {
         let mut s = seed ^ 0x9E37_79B9_7F4A_7C15;
         let _ = splitmix64(&mut s);
 
-        Self { state: s }
+        Self {
+            state: s,
+            spare: None,
+        }
     }
 
     #[inline]
@@ -36,8 +39,19 @@ impl Rng {
 
     #[inline]
     pub(super) fn std_normal(&mut self) -> f64 {
-        let u = self.uniform01().clamp(1e-15, 1.0 - 1e-15);
-        normal_inv_cdf(u)
+        if let Some(z) = self.spare.take() {
+            return z;
+        }
+
+        // `uniform01()` lies strictly in (0, 1), so `u1.ln()` is strictly negative and finite.
+        let u1 = self.uniform01();
+        let u2 = self.uniform01();
+        let r = (-2.0 * u1.ln()).sqrt();
+        let (s, c) = (core::f64::consts::TAU * u2).sin_cos();
+
+        self.spare = Some(r * s);
+
+        r * c
     }
 }
 
@@ -307,6 +321,7 @@ pub(super) struct WelfordCovariance {
     mean: Vec<f64>,
     m2_diag: Vec<f64>,
     m2_dense: Vec<f64>,
+    delta: Vec<f64>,
 }
 
 impl WelfordCovariance {
@@ -322,6 +337,7 @@ impl WelfordCovariance {
             } else {
                 Vec::new()
             },
+            delta: vec![0.0_f64; dim],
         }
     }
 
@@ -335,13 +351,12 @@ impl WelfordCovariance {
     pub(super) fn push(&mut self, x: &[f64]) {
         self.count += 1;
         let n = self.count as f64;
-        let mut delta = vec![0.0_f64; self.dim];
 
         for i in 0..self.dim {
             let d1 = x[i] - self.mean[i];
             self.mean[i] += d1 / n;
             let d2 = x[i] - self.mean[i];
-            delta[i] = d1;
+            self.delta[i] = d1;
             self.m2_diag[i] += d1 * d2;
         }
 
@@ -349,7 +364,7 @@ impl WelfordCovariance {
             let d = self.dim;
 
             for i in 0..d {
-                let di = delta[i];
+                let di = self.delta[i];
 
                 for j in i..d {
                     let d2j = x[j] - self.mean[j];

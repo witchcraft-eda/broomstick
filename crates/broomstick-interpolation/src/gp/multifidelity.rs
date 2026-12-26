@@ -7,7 +7,12 @@ use broomstick_core::{Arithmetic as _, Elementary as _, Float as _};
 
 use crate::Error;
 
-use super::fit::{cholesky_lower, maximize_lml_lbfgs, solve_lower, solve_upper_transpose};
+use super::fit::{
+    LmlObjective, build_lml_weight_matrix_into, cholesky_lower_into, fill_inv_chol_diag,
+    maximize_lml_lbfgs, solve_lower_inv_diag, solve_upper_transpose_inv_diag,
+};
+use super::kernel::{GekLmlScratch, KernelFamily};
+use super::multifidelity_predict::compute_mf_lml_gradient_into;
 use super::{GpFitOptions, GpKernel, GpLmlGradient};
 
 /// Observations for one fidelity level supplied to [`MultiFidelityGek`].
@@ -315,21 +320,29 @@ impl<'de> serde::Deserialize<'de> for MultiFidelityGek {
     }
 }
 
+struct ValidatedMfInputs {
+    dim: usize,
+    n_low: usize,
+    n_high: usize,
+    low_has_grad: bool,
+    high_has_grad: bool,
+    low_points: Vec<f64>,
+    high_points: Vec<f64>,
+    raw_observations: Vec<f64>,
+    low_value_noise: f64,
+    low_grad_noise: f64,
+    high_value_noise: f64,
+    high_grad_noise: f64,
+}
+
 impl MultiFidelityGek {
-    /// Fit a [`MultiFidelityGek`] surrogate to low- and high-fidelity observations
-    /// using fixed hyperparameters `(low_kernel, discrepancy_kernel, rho)`.
-    ///
-    /// # Errors
-    ///
-    /// Rejects empty or dimension-mismatched observations, non-finite inputs,
-    /// invalid kernels or negative noises, or a non-SPD joint block covariance.
-    pub fn fit(
+    fn validate_fit_inputs(
         low: FidelityObservations<'_>,
         high: FidelityObservations<'_>,
-        low_kernel: GpKernel,
-        discrepancy_kernel: GpKernel,
+        low_kernel: &GpKernel,
+        discrepancy_kernel: &GpKernel,
         rho: f64,
-    ) -> Result<Self, Error> {
+    ) -> Result<ValidatedMfInputs, Error> {
         if !rho.is_finite()
             || !low.value_noise.is_finite()
             || low.value_noise < 0.0
@@ -466,7 +479,7 @@ impl MultiFidelityGek {
             }
         }
 
-        Self::from_validated(
+        Ok(ValidatedMfInputs {
             dim,
             n_low,
             n_high,
@@ -475,241 +488,107 @@ impl MultiFidelityGek {
             low_points,
             high_points,
             raw_observations,
-            low_kernel,
-            discrepancy_kernel,
-            rho,
-            low.value_noise,
-            if low_has_grad { low.grad_noise } else { 0.0 },
-            high.value_noise,
-            if high_has_grad { high.grad_noise } else { 0.0 },
-        )
+            low_value_noise: low.value_noise,
+            low_grad_noise: if low_has_grad { low.grad_noise } else { 0.0 },
+            high_value_noise: high.value_noise,
+            high_grad_noise: if high_has_grad { high.grad_noise } else { 0.0 },
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn from_validated(
-        dim: usize,
-        n_low: usize,
-        n_high: usize,
-        low_has_grad: bool,
-        high_has_grad: bool,
-        low_points: Vec<f64>,
-        high_points: Vec<f64>,
-        raw_observations: Vec<f64>,
+    /// Fit a [`MultiFidelityGek`] surrogate to low- and high-fidelity observations
+    /// using fixed hyperparameters `(low_kernel, discrepancy_kernel, rho)`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty or dimension-mismatched observations, non-finite inputs,
+    /// invalid kernels or negative noises, or a non-SPD joint block covariance.
+    pub fn fit(
+        low: FidelityObservations<'_>,
+        high: FidelityObservations<'_>,
         low_kernel: GpKernel,
         discrepancy_kernel: GpKernel,
         rho: f64,
-        low_value_noise: f64,
-        low_grad_noise: f64,
-        high_value_noise: f64,
-        high_grad_noise: f64,
     ) -> Result<Self, Error> {
-        let full_s = dim + 1;
-        let s_low = if low_has_grad { full_s } else { 1 };
-        let s_high = if high_has_grad { full_s } else { 1 };
-        let m_low = n_low * s_low;
-        let m_high = n_high * s_high;
-        let m = m_low + m_high;
+        let inp = Self::validate_fit_inputs(low, high, &low_kernel, &discrepancy_kernel, rho)?;
+        let full_s = inp.dim + 1;
+        let s_low = if inp.low_has_grad { full_s } else { 1 };
+        let s_high = if inp.high_has_grad { full_s } else { 1 };
+        let m = inp.n_low * s_low + inp.n_high * s_high;
+        let mm = m.checked_mul(m).ok_or(Error::Shape)?;
 
-        let mut gram = vec![0.0_f64; m.checked_mul(m).ok_or(Error::Shape)?];
+        let (low_inv_l, low_inv_l2) = low_kernel.inv_length_scales(inp.dim);
+        let (disc_inv_l, disc_inv_l2) = discrepancy_kernel.inv_length_scales(inp.dim);
+
+        let mut gram = vec![0.0_f64; mm];
+        let mut chol_l = vec![0.0_f64; mm];
+        let mut inv_diag = vec![0.0_f64; m];
         let mut block_l = vec![0.0_f64; full_s * full_s];
         let mut block_d = vec![0.0_f64; full_s * full_s];
-        let mut u_buf = vec![0.0_f64; dim];
-        let mut g_buf = vec![0.0_f64; dim];
-        let rho2 = rho * rho;
-
-        // 1. Low-Low block: B_L(x_L, x_L) + low noise.
-        for i in 0..n_low {
-            let pi = &low_points[i * dim..(i + 1) * dim];
-            let row0 = i * s_low;
-
-            for j in i..n_low {
-                let pj = &low_points[j * dim..(j + 1) * dim];
-                let col0 = j * s_low;
-
-                if low_has_grad {
-                    low_kernel.eval_gek_block(pi, pj, &mut block_l, &mut u_buf, &mut g_buf);
-                } else {
-                    block_l[0] = low_kernel.eval(pi, pj);
-                }
-
-                if i == j {
-                    for r in 0..s_low {
-                        for c in 0..s_low {
-                            let mut val = block_l[r * full_s + c];
-
-                            if r == c {
-                                val += if r == 0 {
-                                    low_value_noise
-                                } else {
-                                    low_grad_noise
-                                };
-                            }
-
-                            gram[(row0 + r) * m + (col0 + c)] = val;
-                        }
-                    }
-                } else {
-                    for r in 0..s_low {
-                        for c in 0..s_low {
-                            let val = block_l[r * full_s + c];
-                            gram[(row0 + r) * m + (col0 + c)] = val;
-                            gram[(col0 + c) * m + (row0 + r)] = val;
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Low-High cross block (and High-Low transpose): rho * B_L(x_L, x_H).
-        for i in 0..n_low {
-            let pi = &low_points[i * dim..(i + 1) * dim];
-            let row0 = i * s_low;
-
-            for j in 0..n_high {
-                let pj = &high_points[j * dim..(j + 1) * dim];
-                let col0 = m_low + j * s_high;
-
-                if low_has_grad || high_has_grad {
-                    low_kernel.eval_gek_block(pi, pj, &mut block_l, &mut u_buf, &mut g_buf);
-                } else {
-                    block_l[0] = low_kernel.eval(pi, pj);
-                }
-
-                for r in 0..s_low {
-                    for c in 0..s_high {
-                        let val = rho * block_l[r * full_s + c];
-                        gram[(row0 + r) * m + (col0 + c)] = val;
-                        gram[(col0 + c) * m + (row0 + r)] = val;
-                    }
-                }
-            }
-        }
-
-        // 3. High-High block: rho^2 * B_L(x_H, x_H) + B_delta(x_H, x_H) + high noise.
-        for i in 0..n_high {
-            let pi = &high_points[i * dim..(i + 1) * dim];
-            let row0 = m_low + i * s_high;
-
-            for j in i..n_high {
-                let pj = &high_points[j * dim..(j + 1) * dim];
-                let col0 = m_low + j * s_high;
-
-                if high_has_grad {
-                    low_kernel.eval_gek_block(pi, pj, &mut block_l, &mut u_buf, &mut g_buf);
-                    discrepancy_kernel.eval_gek_block(pi, pj, &mut block_d, &mut u_buf, &mut g_buf);
-                } else {
-                    block_l[0] = low_kernel.eval(pi, pj);
-                    block_d[0] = discrepancy_kernel.eval(pi, pj);
-                }
-
-                if i == j {
-                    for r in 0..s_high {
-                        for c in 0..s_high {
-                            let idx = r * full_s + c;
-                            let mut val = rho2 * block_l[idx] + block_d[idx];
-
-                            if r == c {
-                                val += if r == 0 {
-                                    high_value_noise
-                                } else {
-                                    high_grad_noise
-                                };
-                            }
-
-                            gram[(row0 + r) * m + (col0 + c)] = val;
-                        }
-                    }
-                } else {
-                    for r in 0..s_high {
-                        for c in 0..s_high {
-                            let idx = r * full_s + c;
-                            let val = rho2 * block_l[idx] + block_d[idx];
-                            gram[(row0 + r) * m + (col0 + c)] = val;
-                            gram[(col0 + c) * m + (row0 + r)] = val;
-                        }
-                    }
-                }
-            }
-        }
-
-        let chol_l = cholesky_lower(m, &gram)?;
-
-        // Generalized least squares (GLS) exact profiled prior means (mu_L, mu_delta):
-        // H = [h0, h1], where h0 = [1 on low values, rho on high values], h1 = [1 on high values].
+        let mut g_buf = vec![0.0_f64; inp.dim];
         let mut h0 = vec![0.0_f64; m];
         let mut h1 = vec![0.0_f64; m];
-
-        for i in 0..n_low {
-            h0[i * s_low] = 1.0;
-        }
-
-        for j in 0..n_high {
-            let idx = m_low + j * s_high;
-            h0[idx] = rho;
-            h1[idx] = 1.0;
-        }
-
         let mut u0 = vec![0.0_f64; m];
         let mut u1 = vec![0.0_f64; m];
         let mut uy = vec![0.0_f64; m];
-
-        solve_lower(m, &chol_l, &h0, &mut u0);
-        solve_lower(m, &chol_l, &h1, &mut u1);
-        solve_lower(m, &chol_l, &raw_observations, &mut uy);
-
-        let a00: f64 = u0.iter().map(|&v| v * v).sum();
-        let a01: f64 = u0.iter().zip(&u1).map(|(&x, &y)| x * y).sum();
-        let a11: f64 = u1.iter().map(|&v| v * v).sum();
-        let b0: f64 = u0.iter().zip(&uy).map(|(&x, &y)| x * y).sum();
-        let b1: f64 = u1.iter().zip(&uy).map(|(&x, &y)| x * y).sum();
-
-        let det = a00 * a11 - a01 * a01;
-
-        if !det.is_finite() || det <= 0.0 {
-            return Err(Error::Shape);
-        }
-
-        let low_prior_mean = (a11 * b0 - a01 * b1) / det;
-        let discrepancy_prior_mean = (a00 * b1 - a01 * b0) / det;
-
-        // tmp = L^{-1} (y - mu_L h0 - mu_delta h1) = uy - mu_L u0 - mu_delta u1.
         let mut tmp = vec![0.0_f64; m];
-
-        for i in 0..m {
-            tmp[i] = uy[i] - low_prior_mean * u0[i] - discrepancy_prior_mean * u1[i];
-        }
-
         let mut alpha = vec![0.0_f64; m];
-        solve_upper_transpose(m, &chol_l, &tmp, &mut alpha);
 
-        let data_fit: f64 = tmp.iter().map(|&v| v * v).sum();
-        let mut log_det_half = 0.0_f64;
-
-        for i in 0..m {
-            log_det_half += chol_l[i * m + i].ln();
-        }
-
-        let log_marginal_likelihood =
-            -0.5 * data_fit - log_det_half - 0.5 * (m as f64) * core::f64::consts::TAU.ln();
+        let (low_prior_mean, discrepancy_prior_mean, log_marginal_likelihood) =
+            factor_mf_gram_into(
+                inp.dim,
+                inp.n_low,
+                inp.n_high,
+                inp.low_has_grad,
+                inp.high_has_grad,
+                &inp.low_points,
+                &inp.high_points,
+                &inp.raw_observations,
+                low_kernel.family(),
+                low_kernel.variance(),
+                &low_inv_l,
+                &low_inv_l2,
+                discrepancy_kernel.family(),
+                discrepancy_kernel.variance(),
+                &disc_inv_l,
+                &disc_inv_l2,
+                rho,
+                inp.low_value_noise,
+                inp.low_grad_noise,
+                inp.high_value_noise,
+                inp.high_grad_noise,
+                &mut block_l,
+                &mut block_d,
+                &mut g_buf,
+                &mut gram,
+                &mut chol_l,
+                &mut inv_diag,
+                &mut h0,
+                &mut h1,
+                &mut u0,
+                &mut u1,
+                &mut uy,
+                &mut tmp,
+                &mut alpha,
+            )?;
 
         Ok(Self {
-            dim,
-            n_low,
-            n_high,
-            low_has_grad,
-            high_has_grad,
+            dim: inp.dim,
+            n_low: inp.n_low,
+            n_high: inp.n_high,
+            low_has_grad: inp.low_has_grad,
+            high_has_grad: inp.high_has_grad,
             rho,
             low_kernel,
             discrepancy_kernel,
-            low_value_noise,
-            low_grad_noise,
-            high_value_noise,
-            high_grad_noise,
+            low_value_noise: inp.low_value_noise,
+            low_grad_noise: inp.low_grad_noise,
+            high_value_noise: inp.high_value_noise,
+            high_grad_noise: inp.high_grad_noise,
             low_prior_mean,
             discrepancy_prior_mean,
-            low_points,
-            high_points,
-            raw_observations,
+            low_points: inp.low_points,
+            high_points: inp.high_points,
+            raw_observations: inp.raw_observations,
             chol_l,
             alpha,
             log_marginal_likelihood,
@@ -733,26 +612,18 @@ impl MultiFidelityGek {
     ) -> Result<Self, Error> {
         options.validate()?;
 
-        let initial = Self::fit(
+        let inp = Self::validate_fit_inputs(
             low,
             high,
-            initial_low_kernel.clone(),
-            initial_discrepancy_kernel.clone(),
+            &initial_low_kernel,
+            &initial_discrepancy_kernel,
             initial_rho,
         )?;
-
-        let dim = initial.dim;
-        let n_low = initial.n_low;
-        let n_high = initial.n_high;
-        let low_has_grad = initial.low_has_grad;
-        let high_has_grad = initial.high_has_grad;
-        let low_points = initial.low_points;
-        let high_points = initial.high_points;
-        let raw_observations = initial.raw_observations;
-        let low_vn0 = initial.low_value_noise;
-        let low_gn0 = initial.low_grad_noise;
-        let high_vn0 = initial.high_value_noise;
-        let high_gn0 = initial.high_grad_noise;
+        let full_s = inp.dim + 1;
+        let s_low = if inp.low_has_grad { full_s } else { 1 };
+        let s_high = if inp.high_has_grad { full_s } else { 1 };
+        let m = inp.n_low * s_low + inp.n_high * s_high;
+        let mm = m.checked_mul(m).ok_or(Error::Shape)?;
 
         let n_ls_low = initial_low_kernel.length_scale_count();
         let n_ls_disc = initial_discrepancy_kernel.length_scale_count();
@@ -774,8 +645,8 @@ impl MultiFidelityGek {
         lo.push(options.base.min_variance.ln());
         hi.push(options.base.max_variance.ln());
 
-        for m in 0..n_ls_low {
-            theta.push(initial_low_kernel.length_scale_at(m).ln());
+        for k in 0..n_ls_low {
+            theta.push(initial_low_kernel.length_scale_at(k).ln());
             lo.push(options.base.min_length_scale.ln());
             hi.push(options.base.max_length_scale.ln());
         }
@@ -785,136 +656,119 @@ impl MultiFidelityGek {
         lo.push(options.base.min_variance.ln());
         hi.push(options.base.max_variance.ln());
 
-        for m in 0..n_ls_disc {
-            theta.push(initial_discrepancy_kernel.length_scale_at(m).ln());
+        for k in 0..n_ls_disc {
+            theta.push(initial_discrepancy_kernel.length_scale_at(k).ln());
             lo.push(options.base.min_length_scale.ln());
             hi.push(options.base.max_length_scale.ln());
         }
 
         if opt_noise {
-            theta.push(low_vn0.max(options.base.min_noise).ln());
+            theta.push(inp.low_value_noise.max(options.base.min_noise).ln());
             lo.push(options.base.min_noise.ln());
             hi.push(options.base.max_noise.ln());
 
-            if low_has_grad {
-                theta.push(low_gn0.max(options.base.min_noise).ln());
+            if inp.low_has_grad {
+                theta.push(inp.low_grad_noise.max(options.base.min_noise).ln());
                 lo.push(options.base.min_noise.ln());
                 hi.push(options.base.max_noise.ln());
             }
 
-            theta.push(high_vn0.max(options.base.min_noise).ln());
+            theta.push(inp.high_value_noise.max(options.base.min_noise).ln());
             lo.push(options.base.min_noise.ln());
             hi.push(options.base.max_noise.ln());
 
-            if high_has_grad {
-                theta.push(high_gn0.max(options.base.min_noise).ln());
+            if inp.high_has_grad {
+                theta.push(inp.high_grad_noise.max(options.base.min_noise).ln());
                 lo.push(options.base.min_noise.ln());
                 hi.push(options.base.max_noise.ln());
             }
         }
 
-        maximize_lml_lbfgs(theta, &lo, &hi, &options.base, |params| {
-            let mut idx = 0_usize;
+        let mut ws = MfGekLmlWorkspace {
+            dim: inp.dim,
+            n_low: inp.n_low,
+            n_high: inp.n_high,
+            m,
+            low_has_grad: inp.low_has_grad,
+            high_has_grad: inp.high_has_grad,
+            low_family: initial_low_kernel.family(),
+            low_is_ard: initial_low_kernel.is_ard(),
+            disc_family: initial_discrepancy_kernel.family(),
+            disc_is_ard: initial_discrepancy_kernel.is_ard(),
+            n_ls_low,
+            n_ls_disc,
+            opt_rho,
+            opt_noise,
+            initial_rho,
+            initial_low_vn: inp.low_value_noise,
+            initial_low_gn: inp.low_grad_noise,
+            initial_high_vn: inp.high_value_noise,
+            initial_high_gn: inp.high_grad_noise,
+            low_points: inp.low_points,
+            high_points: inp.high_points,
+            raw_observations: inp.raw_observations,
+            gram: vec![0.0_f64; mm],
+            chol_l: vec![0.0_f64; mm],
+            inv_diag: vec![0.0_f64; m],
+            h0: vec![0.0_f64; m],
+            h1: vec![0.0_f64; m],
+            u0: vec![0.0_f64; m],
+            u1: vec![0.0_f64; m],
+            uy: vec![0.0_f64; m],
+            tmp: vec![0.0_f64; m],
+            alpha: vec![0.0_f64; m],
+            w: vec![0.0_f64; mm],
+            block_l: vec![0.0_f64; full_s * full_s],
+            block_d: vec![0.0_f64; full_s * full_s],
+            g_buf: vec![0.0_f64; inp.dim],
+            low_inv_l: vec![0.0_f64; inp.dim],
+            low_inv_l2: vec![0.0_f64; inp.dim],
+            disc_inv_l: vec![0.0_f64; inp.dim],
+            disc_inv_l2: vec![0.0_f64; inp.dim],
+            low_ls_buf: vec![0.0_f64; n_ls_low],
+            disc_ls_buf: vec![0.0_f64; n_ls_disc],
+            low_d_ls: vec![0.0_f64; n_ls_low],
+            disc_d_ls: vec![0.0_f64; n_ls_disc],
+            lml_scratch: GekLmlScratch::new(inp.dim),
+            rho: initial_rho,
+            low_var: initial_low_kernel.variance(),
+            disc_var: initial_discrepancy_kernel.variance(),
+            low_vn: inp.low_value_noise,
+            low_gn: inp.low_grad_noise,
+            high_vn: inp.high_value_noise,
+            high_gn: inp.high_grad_noise,
+            low_prior_mean: 0.0,
+            discrepancy_prior_mean: 0.0,
+            lml: 0.0,
+        };
 
-            let rho = if opt_rho {
-                let r = params[idx];
-                idx += 1;
-                r
-            } else {
-                initial_rho
-            };
+        let _ = maximize_lml_lbfgs(theta, &lo, &hi, &options.base, &mut ws)?;
 
-            let low_var = params[idx].exp();
-            idx += 1;
-            let low_ls: Vec<f64> = params[idx..idx + n_ls_low]
-                .iter()
-                .map(|&v| v.exp())
-                .collect();
-            idx += n_ls_low;
+        let low_kernel = initial_low_kernel.with_params(ws.low_var, &ws.low_ls_buf);
+        let discrepancy_kernel =
+            initial_discrepancy_kernel.with_params(ws.disc_var, &ws.disc_ls_buf);
 
-            let disc_var = params[idx].exp();
-            idx += 1;
-            let disc_ls: Vec<f64> = params[idx..idx + n_ls_disc]
-                .iter()
-                .map(|&v| v.exp())
-                .collect();
-            idx += n_ls_disc;
-
-            let (l_vn, l_gn, h_vn, h_gn) = if opt_noise {
-                let lvn = params[idx].exp();
-                idx += 1;
-
-                let lgn = if low_has_grad {
-                    let v = params[idx].exp();
-                    idx += 1;
-                    v
-                } else {
-                    0.0
-                };
-
-                let hvn = params[idx].exp();
-                idx += 1;
-
-                let hgn = if high_has_grad {
-                    params[idx].exp()
-                } else {
-                    0.0
-                };
-
-                (lvn, lgn, hvn, hgn)
-            } else {
-                (low_vn0, low_gn0, high_vn0, high_gn0)
-            };
-
-            let lk = initial_low_kernel.with_params(low_var, &low_ls);
-            let dk = initial_discrepancy_kernel.with_params(disc_var, &disc_ls);
-
-            let model = Self::from_validated(
-                dim,
-                n_low,
-                n_high,
-                low_has_grad,
-                high_has_grad,
-                low_points.clone(),
-                high_points.clone(),
-                raw_observations.clone(),
-                lk,
-                dk,
-                rho,
-                l_vn,
-                l_gn,
-                h_vn,
-                h_gn,
-            )?;
-
-            let lml = model.log_marginal_likelihood();
-            let g = model.log_marginal_likelihood_gradient();
-            let mut g_vec = Vec::with_capacity(params.len());
-
-            if opt_rho {
-                g_vec.push(g.d_rho);
-            }
-
-            g_vec.push(g.low.d_log_variance);
-            g_vec.extend_from_slice(&g.low.d_log_length_scales);
-            g_vec.push(g.discrepancy.d_log_variance);
-            g_vec.extend_from_slice(&g.discrepancy.d_log_length_scales);
-
-            if opt_noise {
-                g_vec.push(g.low.d_log_noise_variance);
-
-                if low_has_grad {
-                    g_vec.push(g.low.d_log_grad_noise_variance);
-                }
-
-                g_vec.push(g.discrepancy.d_log_noise_variance);
-
-                if high_has_grad {
-                    g_vec.push(g.discrepancy.d_log_grad_noise_variance);
-                }
-            }
-
-            Ok((model, lml, g_vec))
+        Ok(Self {
+            dim: ws.dim,
+            n_low: ws.n_low,
+            n_high: ws.n_high,
+            low_has_grad: ws.low_has_grad,
+            high_has_grad: ws.high_has_grad,
+            rho: ws.rho,
+            low_kernel,
+            discrepancy_kernel,
+            low_value_noise: ws.low_vn,
+            low_grad_noise: ws.low_gn,
+            high_value_noise: ws.high_vn,
+            high_grad_noise: ws.high_gn,
+            low_prior_mean: ws.low_prior_mean,
+            discrepancy_prior_mean: ws.discrepancy_prior_mean,
+            low_points: ws.low_points,
+            high_points: ws.high_points,
+            raw_observations: ws.raw_observations,
+            chol_l: ws.chol_l,
+            alpha: ws.alpha,
+            log_marginal_likelihood: ws.lml,
         })
     }
 
@@ -988,10 +842,512 @@ impl MultiFidelityGek {
         self.discrepancy_prior_mean
     }
 
+    /// Row-major `m × m` lower Cholesky factor $L$ of the joint block covariance matrix.
+    #[inline]
+    #[must_use]
+    pub fn cholesky_factor(&self) -> &[f64] {
+        &self.chol_l
+    }
+
+    /// Dual weight vector $\boldsymbol{\alpha}$ of length `m`.
+    #[inline]
+    #[must_use]
+    pub fn alpha(&self) -> &[f64] {
+        &self.alpha
+    }
+
     /// Profiled joint log marginal likelihood $\log p(\mathbf{y}_L, \mathbf{y}_H \mid X_L, X_H)$.
     #[inline]
     #[must_use]
     pub const fn log_marginal_likelihood(&self) -> f64 {
         self.log_marginal_likelihood
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn factor_mf_gram_into(
+    dim: usize,
+    n_low: usize,
+    n_high: usize,
+    low_has_grad: bool,
+    high_has_grad: bool,
+    low_points: &[f64],
+    high_points: &[f64],
+    raw_observations: &[f64],
+    low_family: KernelFamily,
+    low_var: f64,
+    low_inv_l: &[f64],
+    low_inv_l2: &[f64],
+    disc_family: KernelFamily,
+    disc_var: f64,
+    disc_inv_l: &[f64],
+    disc_inv_l2: &[f64],
+    rho: f64,
+    low_value_noise: f64,
+    low_grad_noise: f64,
+    high_value_noise: f64,
+    high_grad_noise: f64,
+    block_l: &mut [f64],
+    block_d: &mut [f64],
+    g_buf: &mut [f64],
+    gram: &mut [f64],
+    chol_l: &mut [f64],
+    inv_diag: &mut [f64],
+    h0: &mut [f64],
+    h1: &mut [f64],
+    u0: &mut [f64],
+    u1: &mut [f64],
+    uy: &mut [f64],
+    tmp: &mut [f64],
+    alpha: &mut [f64],
+) -> Result<(f64, f64, f64), Error> {
+    let full_s = dim + 1;
+    let s_low = if low_has_grad { full_s } else { 1 };
+    let s_high = if high_has_grad { full_s } else { 1 };
+    let m_low = n_low * s_low;
+    let m_high = n_high * s_high;
+    let m = m_low + m_high;
+    let rho2 = rho * rho;
+
+    // 1. Low-Low block: B_L(x_L, x_L) + low noise.
+    for i in 0..n_low {
+        let pi = &low_points[i * dim..(i + 1) * dim];
+        let row0 = i * s_low;
+
+        for j in i..n_low {
+            let pj = &low_points[j * dim..(j + 1) * dim];
+            let col0 = j * s_low;
+
+            if low_has_grad {
+                GpKernel::eval_gek_block_precomputed(
+                    low_family, low_var, low_inv_l, low_inv_l2, pi, pj, block_l, g_buf,
+                );
+            } else {
+                block_l[0] = GpKernel::eval_precomputed(low_family, low_var, low_inv_l, pi, pj);
+            }
+
+            if i == j {
+                for r in 0..s_low {
+                    for c in 0..s_low {
+                        let mut val = block_l[r * full_s + c];
+
+                        if r == c {
+                            val += if r == 0 {
+                                low_value_noise
+                            } else {
+                                low_grad_noise
+                            };
+                        }
+
+                        gram[(row0 + r) * m + (col0 + c)] = val;
+                    }
+                }
+            } else {
+                for r in 0..s_low {
+                    for c in 0..s_low {
+                        let val = block_l[r * full_s + c];
+                        gram[(row0 + r) * m + (col0 + c)] = val;
+                        gram[(col0 + c) * m + (row0 + r)] = val;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Low-High cross block (and High-Low transpose): rho * B_L(x_L, x_H).
+    for i in 0..n_low {
+        let pi = &low_points[i * dim..(i + 1) * dim];
+        let row0 = i * s_low;
+
+        for j in 0..n_high {
+            let pj = &high_points[j * dim..(j + 1) * dim];
+            let col0 = m_low + j * s_high;
+
+            if low_has_grad || high_has_grad {
+                GpKernel::eval_gek_block_precomputed(
+                    low_family, low_var, low_inv_l, low_inv_l2, pi, pj, block_l, g_buf,
+                );
+            } else {
+                block_l[0] = GpKernel::eval_precomputed(low_family, low_var, low_inv_l, pi, pj);
+            }
+
+            for r in 0..s_low {
+                for c in 0..s_high {
+                    let val = rho * block_l[r * full_s + c];
+                    gram[(row0 + r) * m + (col0 + c)] = val;
+                    gram[(col0 + c) * m + (row0 + r)] = val;
+                }
+            }
+        }
+    }
+
+    // 3. High-High block: rho^2 * B_L(x_H, x_H) + B_delta(x_H, x_H) + high noise.
+    for i in 0..n_high {
+        let pi = &high_points[i * dim..(i + 1) * dim];
+        let row0 = m_low + i * s_high;
+
+        for j in i..n_high {
+            let pj = &high_points[j * dim..(j + 1) * dim];
+            let col0 = m_low + j * s_high;
+
+            if high_has_grad {
+                GpKernel::eval_gek_block_precomputed(
+                    low_family, low_var, low_inv_l, low_inv_l2, pi, pj, block_l, g_buf,
+                );
+                GpKernel::eval_gek_block_precomputed(
+                    disc_family,
+                    disc_var,
+                    disc_inv_l,
+                    disc_inv_l2,
+                    pi,
+                    pj,
+                    block_d,
+                    g_buf,
+                );
+            } else {
+                block_l[0] = GpKernel::eval_precomputed(low_family, low_var, low_inv_l, pi, pj);
+                block_d[0] = GpKernel::eval_precomputed(disc_family, disc_var, disc_inv_l, pi, pj);
+            }
+
+            if i == j {
+                for r in 0..s_high {
+                    for c in 0..s_high {
+                        let idx = r * full_s + c;
+                        let mut val = rho2 * block_l[idx] + block_d[idx];
+
+                        if r == c {
+                            val += if r == 0 {
+                                high_value_noise
+                            } else {
+                                high_grad_noise
+                            };
+                        }
+
+                        gram[(row0 + r) * m + (col0 + c)] = val;
+                    }
+                }
+            } else {
+                for r in 0..s_high {
+                    for c in 0..s_high {
+                        let idx = r * full_s + c;
+                        let val = rho2 * block_l[idx] + block_d[idx];
+                        gram[(row0 + r) * m + (col0 + c)] = val;
+                        gram[(col0 + c) * m + (row0 + r)] = val;
+                    }
+                }
+            }
+        }
+    }
+
+    cholesky_lower_into(m, gram, chol_l)?;
+    fill_inv_chol_diag(m, chol_l, inv_diag);
+
+    // Generalized least squares (GLS) exact profiled prior means (mu_L, mu_delta):
+    // H = [h0, h1], where h0 = [1 on low values, rho on high values], h1 = [1 on high values].
+    h0.fill(0.0);
+    h1.fill(0.0);
+
+    for i in 0..n_low {
+        h0[i * s_low] = 1.0;
+    }
+
+    for j in 0..n_high {
+        let idx = m_low + j * s_high;
+        h0[idx] = rho;
+        h1[idx] = 1.0;
+    }
+
+    solve_lower_inv_diag(m, chol_l, inv_diag, h0, u0);
+    solve_lower_inv_diag(m, chol_l, inv_diag, h1, u1);
+    solve_lower_inv_diag(m, chol_l, inv_diag, raw_observations, uy);
+
+    let a00: f64 = u0.iter().map(|&v| v * v).sum();
+    let a01: f64 = u0.iter().zip(u1.iter()).map(|(&x, &y)| x * y).sum();
+    let a11: f64 = u1.iter().map(|&v| v * v).sum();
+    let b0: f64 = u0.iter().zip(uy.iter()).map(|(&x, &y)| x * y).sum();
+    let b1: f64 = u1.iter().zip(uy.iter()).map(|(&x, &y)| x * y).sum();
+
+    let det = a00 * a11 - a01 * a01;
+
+    if !det.is_finite() || det <= 0.0 {
+        return Err(Error::Shape);
+    }
+
+    let low_prior_mean = (a11 * b0 - a01 * b1) / det;
+    let discrepancy_prior_mean = (a00 * b1 - a01 * b0) / det;
+
+    // tmp = L^{-1} (y - mu_L h0 - mu_delta h1) = uy - mu_L u0 - mu_delta u1.
+    for i in 0..m {
+        tmp[i] = uy[i] - low_prior_mean * u0[i] - discrepancy_prior_mean * u1[i];
+    }
+
+    solve_upper_transpose_inv_diag(m, chol_l, inv_diag, tmp, alpha);
+
+    let data_fit: f64 = tmp.iter().map(|&v| v * v).sum();
+    let mut log_det_half = 0.0_f64;
+
+    for i in 0..m {
+        log_det_half += chol_l[i * m + i].ln();
+    }
+
+    let lml = -0.5 * data_fit - log_det_half - 0.5 * (m as f64) * core::f64::consts::TAU.ln();
+
+    Ok((low_prior_mean, discrepancy_prior_mean, lml))
+}
+
+struct MfGekLmlWorkspace {
+    dim: usize,
+    n_low: usize,
+    n_high: usize,
+    m: usize,
+    low_has_grad: bool,
+    high_has_grad: bool,
+    low_family: KernelFamily,
+    low_is_ard: bool,
+    disc_family: KernelFamily,
+    disc_is_ard: bool,
+    n_ls_low: usize,
+    n_ls_disc: usize,
+    opt_rho: bool,
+    opt_noise: bool,
+    initial_rho: f64,
+    initial_low_vn: f64,
+    initial_low_gn: f64,
+    initial_high_vn: f64,
+    initial_high_gn: f64,
+    low_points: Vec<f64>,
+    high_points: Vec<f64>,
+    raw_observations: Vec<f64>,
+    gram: Vec<f64>,
+    chol_l: Vec<f64>,
+    inv_diag: Vec<f64>,
+    h0: Vec<f64>,
+    h1: Vec<f64>,
+    u0: Vec<f64>,
+    u1: Vec<f64>,
+    uy: Vec<f64>,
+    tmp: Vec<f64>,
+    alpha: Vec<f64>,
+    w: Vec<f64>,
+    block_l: Vec<f64>,
+    block_d: Vec<f64>,
+    g_buf: Vec<f64>,
+    low_inv_l: Vec<f64>,
+    low_inv_l2: Vec<f64>,
+    disc_inv_l: Vec<f64>,
+    disc_inv_l2: Vec<f64>,
+    low_ls_buf: Vec<f64>,
+    disc_ls_buf: Vec<f64>,
+    low_d_ls: Vec<f64>,
+    disc_d_ls: Vec<f64>,
+    lml_scratch: GekLmlScratch,
+    rho: f64,
+    low_var: f64,
+    disc_var: f64,
+    low_vn: f64,
+    low_gn: f64,
+    high_vn: f64,
+    high_gn: f64,
+    low_prior_mean: f64,
+    discrepancy_prior_mean: f64,
+    lml: f64,
+}
+
+impl LmlObjective for MfGekLmlWorkspace {
+    fn eval_value(&mut self, theta: &[f64]) -> Result<f64, Error> {
+        let mut idx = 0_usize;
+
+        self.rho = if self.opt_rho {
+            let r = theta[idx];
+            idx += 1;
+            r
+        } else {
+            self.initial_rho
+        };
+
+        self.low_var = theta[idx].exp();
+        idx += 1;
+
+        for (slot, &log_l) in self
+            .low_ls_buf
+            .iter_mut()
+            .zip(&theta[idx..idx + self.n_ls_low])
+        {
+            *slot = log_l.exp();
+        }
+
+        idx += self.n_ls_low;
+
+        self.disc_var = theta[idx].exp();
+        idx += 1;
+
+        for (slot, &log_l) in self
+            .disc_ls_buf
+            .iter_mut()
+            .zip(&theta[idx..idx + self.n_ls_disc])
+        {
+            *slot = log_l.exp();
+        }
+
+        idx += self.n_ls_disc;
+
+        if self.opt_noise {
+            self.low_vn = theta[idx].exp();
+            idx += 1;
+
+            self.low_gn = if self.low_has_grad {
+                let v = theta[idx].exp();
+                idx += 1;
+                v
+            } else {
+                0.0
+            };
+
+            self.high_vn = theta[idx].exp();
+            idx += 1;
+
+            self.high_gn = if self.high_has_grad {
+                theta[idx].exp()
+            } else {
+                0.0
+            };
+        } else {
+            self.low_vn = self.initial_low_vn;
+            self.low_gn = self.initial_low_gn;
+            self.high_vn = self.initial_high_vn;
+            self.high_gn = self.initial_high_gn;
+        }
+
+        GpKernel::fill_inv_length_scales_from_slice(
+            self.low_is_ard,
+            &self.low_ls_buf,
+            &mut self.low_inv_l,
+            &mut self.low_inv_l2,
+        );
+        GpKernel::fill_inv_length_scales_from_slice(
+            self.disc_is_ard,
+            &self.disc_ls_buf,
+            &mut self.disc_inv_l,
+            &mut self.disc_inv_l2,
+        );
+
+        let (mu_l, mu_d, lml) = factor_mf_gram_into(
+            self.dim,
+            self.n_low,
+            self.n_high,
+            self.low_has_grad,
+            self.high_has_grad,
+            &self.low_points,
+            &self.high_points,
+            &self.raw_observations,
+            self.low_family,
+            self.low_var,
+            &self.low_inv_l,
+            &self.low_inv_l2,
+            self.disc_family,
+            self.disc_var,
+            &self.disc_inv_l,
+            &self.disc_inv_l2,
+            self.rho,
+            self.low_vn,
+            self.low_gn,
+            self.high_vn,
+            self.high_gn,
+            &mut self.block_l,
+            &mut self.block_d,
+            &mut self.g_buf,
+            &mut self.gram,
+            &mut self.chol_l,
+            &mut self.inv_diag,
+            &mut self.h0,
+            &mut self.h1,
+            &mut self.u0,
+            &mut self.u1,
+            &mut self.uy,
+            &mut self.tmp,
+            &mut self.alpha,
+        )?;
+
+        self.low_prior_mean = mu_l;
+        self.discrepancy_prior_mean = mu_d;
+        self.lml = lml;
+
+        Ok(lml)
+    }
+
+    fn eval_grad(&mut self, _theta: &[f64], grad: &mut [f64]) {
+        build_lml_weight_matrix_into(
+            self.m,
+            &self.chol_l,
+            &self.alpha,
+            &self.inv_diag,
+            &mut self.tmp,
+            &mut self.w,
+        );
+
+        let scalars = compute_mf_lml_gradient_into(
+            self.dim,
+            self.n_low,
+            self.n_high,
+            self.low_has_grad,
+            self.high_has_grad,
+            self.rho,
+            self.low_prior_mean,
+            self.low_family,
+            self.low_var,
+            self.low_is_ard,
+            &self.low_inv_l,
+            &self.low_inv_l2,
+            self.disc_family,
+            self.disc_var,
+            self.disc_is_ard,
+            &self.disc_inv_l,
+            &self.disc_inv_l2,
+            self.low_vn,
+            self.low_gn,
+            self.high_vn,
+            self.high_gn,
+            &self.low_points,
+            &self.high_points,
+            &self.alpha,
+            &self.w,
+            &mut self.lml_scratch,
+            &mut self.low_d_ls,
+            &mut self.disc_d_ls,
+        );
+
+        let mut idx = 0_usize;
+
+        if self.opt_rho {
+            grad[idx] = scalars.d_rho;
+            idx += 1;
+        }
+
+        grad[idx] = scalars.low_d_var;
+        idx += 1;
+        grad[idx..idx + self.n_ls_low].copy_from_slice(&self.low_d_ls);
+        idx += self.n_ls_low;
+
+        grad[idx] = scalars.disc_d_var;
+        idx += 1;
+        grad[idx..idx + self.n_ls_disc].copy_from_slice(&self.disc_d_ls);
+        idx += self.n_ls_disc;
+
+        if self.opt_noise {
+            grad[idx] = scalars.low_d_vnoise;
+            idx += 1;
+
+            if self.low_has_grad {
+                grad[idx] = scalars.low_d_gnoise;
+                idx += 1;
+            }
+
+            grad[idx] = scalars.high_d_vnoise;
+            idx += 1;
+
+            if self.high_has_grad {
+                grad[idx] = scalars.high_d_gnoise;
+            }
+        }
     }
 }

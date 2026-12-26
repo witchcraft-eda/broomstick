@@ -7,11 +7,14 @@ use broomstick_core::{Arithmetic as _, Elementary as _, Float as _};
 
 use super::{C64, PoleResidue};
 
-/// Smallest right singular vector of complex `m × n` matrix `a` (row-major),
-/// computed via thin Householder QR (when `m > n`) followed by one-sided Jacobi SVD.
-/// Avoids squaring $\kappa(A)$ and achieves full binary64 precision even on exact
-/// rank-deficient rational Loewner matrices.
-pub(crate) fn smallest_right_singular_vector(m: usize, n: usize, a_in: &[C64]) -> Vec<C64> {
+/// Smallest right singular vector of complex `rows × n` matrix `b_in` (row-major)
+/// via one-sided Jacobi SVD (used directly on the small `n × n` upper-triangular
+/// QR factor `R`).
+pub(super) fn smallest_right_singular_vector_small(
+    rows: usize,
+    n: usize,
+    b_in: &[C64],
+) -> Vec<C64> {
     if n == 0 {
         return Vec::new();
     }
@@ -20,83 +23,7 @@ pub(crate) fn smallest_right_singular_vector(m: usize, n: usize, a_in: &[C64]) -
         return vec![C64::ONE];
     }
 
-    // Step 1: If m > n, reduce A to upper-triangular R (n × n) via Householder QR.
-    let (rows, mut b) = if m > n {
-        let mut work = a_in.to_vec();
-
-        for k in 0..n {
-            // Compute norm of column k below row k.
-            let mut col_sq = 0.0_f64;
-
-            for i in k..m {
-                col_sq += work[i * n + k].abs_sq();
-            }
-
-            let norm = col_sq.sqrt();
-
-            if norm == 0.0 || !norm.is_finite() {
-                continue;
-            }
-
-            let x0 = work[k * n + k];
-            let x0_abs = x0.abs();
-            let alpha = if x0_abs == 0.0 {
-                C64::from_re(-norm)
-            } else {
-                x0.scale(-norm / x0_abs)
-            };
-
-            let v0 = x0.sub(alpha);
-            let mut v_sq = v0.abs_sq();
-
-            for i in (k + 1)..m {
-                v_sq += work[i * n + k].abs_sq();
-            }
-
-            if v_sq == 0.0 {
-                continue;
-            }
-
-            let tau = 2.0 / v_sq;
-            work[k * n + k] = alpha;
-
-            for j in (k + 1)..n {
-                let mut dot = v0.conj().mul(work[k * n + j]);
-
-                for i in (k + 1)..m {
-                    dot = dot.add(work[i * n + k].conj().mul(work[i * n + j]));
-                }
-
-                let factor = dot.scale(tau);
-                work[k * n + j] = work[k * n + j].sub(v0.mul(factor));
-
-                for i in (k + 1)..m {
-                    let vi = work[i * n + k];
-                    work[i * n + j] = work[i * n + j].sub(vi.mul(factor));
-                }
-            }
-
-            for i in (k + 1)..m {
-                work[i * n + k] = C64::ZERO;
-            }
-        }
-
-        // Extract top n × n upper triangle R.
-        let mut r_mat = vec![C64::ZERO; n * n];
-
-        for i in 0..n {
-            for j in i..n {
-                r_mat[i * n + j] = work[i * n + j];
-            }
-        }
-
-        (n, r_mat)
-    } else {
-        (m, a_in.to_vec())
-    };
-
-    // Step 2: One-sided Jacobi SVD on `rows × n` matrix `b`:
-    // Maintain `b = R * V` and unitary `V` (`n × n`), orthogonalizing pairs of columns (p, q).
+    let mut b = b_in.to_vec();
     let mut v = vec![C64::ZERO; n * n];
 
     for i in 0..n {
@@ -200,6 +127,486 @@ pub(crate) fn smallest_right_singular_vector(m: usize, n: usize, a_in: &[C64]) -
     }
 
     vec_out
+}
+
+/// Smallest right singular vector of complex `m × n` matrix `a` (row-major),
+/// computed via thin Householder QR (when `m > n`) followed by one-sided Jacobi SVD.
+/// Avoids squaring $\kappa(A)$ and achieves full binary64 precision even on exact
+/// rank-deficient rational Loewner matrices.
+pub(crate) fn smallest_right_singular_vector(m: usize, n: usize, a_in: &[C64]) -> Vec<C64> {
+    if n == 0 {
+        return Vec::new();
+    }
+
+    if n == 1 {
+        return vec![C64::ONE];
+    }
+
+    // Step 1: If m > n, reduce A to upper-triangular R (n × n) via Householder QR.
+    if m > n {
+        let mut work = a_in.to_vec();
+
+        for k in 0..n {
+            // Compute norm of column k below row k.
+            let mut col_sq = 0.0_f64;
+
+            for i in k..m {
+                col_sq += work[i * n + k].abs_sq();
+            }
+
+            let norm = col_sq.sqrt();
+
+            if norm == 0.0 || !norm.is_finite() {
+                continue;
+            }
+
+            let x0 = work[k * n + k];
+            let x0_abs = x0.abs();
+            let alpha = if x0_abs == 0.0 {
+                C64::from_re(-norm)
+            } else {
+                x0.scale(-norm / x0_abs)
+            };
+
+            let v0 = x0.sub(alpha);
+            let mut v_sq = v0.abs_sq();
+
+            for i in (k + 1)..m {
+                v_sq += work[i * n + k].abs_sq();
+            }
+
+            if v_sq == 0.0 {
+                continue;
+            }
+
+            let tau = 2.0 / v_sq;
+            work[k * n + k] = alpha;
+
+            for j in (k + 1)..n {
+                let mut dot = v0.conj().mul(work[k * n + j]);
+
+                for i in (k + 1)..m {
+                    dot = dot.add(work[i * n + k].conj().mul(work[i * n + j]));
+                }
+
+                let factor = dot.scale(tau);
+                work[k * n + j] = work[k * n + j].sub(v0.mul(factor));
+
+                for i in (k + 1)..m {
+                    let vi = work[i * n + k];
+                    work[i * n + j] = work[i * n + j].sub(vi.mul(factor));
+                }
+            }
+
+            for i in (k + 1)..m {
+                work[i * n + k] = C64::ZERO;
+            }
+        }
+
+        // Extract top n × n upper triangle R.
+        let mut r_mat = vec![C64::ZERO; n * n];
+
+        for i in 0..n {
+            for j in i..n {
+                r_mat[i * n + j] = work[i * n + j];
+            }
+        }
+
+        smallest_right_singular_vector_small(n, n, &r_mat)
+    } else {
+        smallest_right_singular_vector_small(m, n, a_in)
+    }
+}
+
+#[inline]
+fn dot_conj_c64(a: &[C64], b: &[C64]) -> C64 {
+    let mut sum = C64::ZERO;
+
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        sum = sum.add(x.conj().mul(y));
+    }
+
+    sum
+}
+
+#[inline]
+fn norm2_c64(v: &[C64]) -> f64 {
+    v.iter().map(|c| c.abs_sq()).sum::<f64>().sqrt()
+}
+
+#[inline]
+fn axpy_sub_c64(dst: &mut [C64], src: &[C64], scale: C64) {
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        *d = d.sub(s.mul(scale));
+    }
+}
+
+/// Incremental thin QR factorization $L = Q R$ of the growing complex AAA Loewner
+/// matrix supporting $O(N m)$ unitary Givens row downdates, $O(N m)$ 2-pass Classical
+/// Gram–Schmidt (`CGS2`) column appends, and guarded Householder QR fallback.
+pub(super) struct IncrementalQr {
+    cap: usize,
+    cols: usize,
+    q_cols: Vec<Vec<C64>>,
+    r_mat: Vec<C64>,
+    u_buf: Vec<C64>,
+    q_row: Vec<C64>,
+    z_row: Vec<C64>,
+}
+
+impl IncrementalQr {
+    pub(super) fn new(max_cols: usize, max_rows: usize) -> Self {
+        let cap = max_cols.max(1);
+
+        Self {
+            cap,
+            cols: 0,
+            q_cols: Vec::with_capacity(cap),
+            r_mat: vec![C64::ZERO; cap * cap],
+            u_buf: vec![C64::ZERO; max_rows],
+            q_row: vec![C64::ZERO; cap],
+            z_row: vec![C64::ZERO; cap],
+        }
+    }
+
+    /// Initialize from the first Loewner column ($m = 1$). Returns `true` if the
+    /// column had positive finite norm and `Q` is orthonormal.
+    pub(super) fn init_first_col(&mut self, mut col: Vec<C64>) -> bool {
+        self.q_cols.clear();
+        self.cols = 1;
+
+        let norm = norm2_c64(&col);
+        self.r_mat[0] = C64::from_re(norm);
+
+        if norm > 0.0 && norm.is_finite() {
+            let inv = 1.0 / norm;
+
+            for c in &mut col {
+                *c = c.scale(inv);
+            }
+
+            self.q_cols.push(col);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remove row `pick_pos` (matching `test_idx.swap_remove(pick_pos)`) via exact
+    /// unitary Givens rotations (Daniel–Gragg–Kaufman–Stewart 1976).
+    ///
+    /// Returns `false` if the deleted row's norm approaches 1 ($\gamma < 0.25$) or
+    /// the post-downdate orthogonality check detects loss of accuracy, signaling
+    /// the caller to fall back to [`Self::rebuild_from_cauchy`].
+    pub(super) fn downdate_row(&mut self, pick_pos: usize) -> bool {
+        let k = self.cols;
+
+        if k == 0 {
+            return true;
+        }
+
+        let mut alpha_sq = 0.0_f64;
+
+        for j in 0..k {
+            let qj = self.q_cols[j].swap_remove(pick_pos);
+            self.q_row[j] = qj;
+            alpha_sq += qj.abs_sq();
+        }
+
+        let rows_new = self.q_cols[0].len();
+
+        if rows_new < k {
+            return false;
+        }
+
+        if alpha_sq == 0.0 {
+            return true;
+        }
+
+        let gamma_sq = 1.0 - alpha_sq;
+
+        // Stability guard: require gamma >= 0.25 (alpha^2 <= 0.9375) so forming
+        // u = -(1 / gamma) Q_hat conj(q) amplifies roundoff by at most 4x.
+        if !gamma_sq.is_finite() || gamma_sq < 0.0625 {
+            return false;
+        }
+
+        let gamma = gamma_sq.sqrt();
+        let neg_inv_gamma = -1.0 / gamma;
+        let u = &mut self.u_buf[..rows_new];
+        u.fill(C64::ZERO);
+
+        for j in 0..k {
+            let coeff = self.q_row[j].conj().scale(neg_inv_gamma);
+            let qj = &self.q_cols[j];
+
+            for (ui, &qij) in u.iter_mut().zip(qj.iter()) {
+                *ui = ui.add(qij.mul(coeff));
+            }
+        }
+
+        self.z_row[..k].fill(C64::ZERO);
+        let mut rho = gamma;
+
+        for j in (0..k).rev() {
+            let qj = self.q_row[j];
+            let r_hyp = (rho * rho + qj.abs_sq()).sqrt();
+
+            if r_hyp == 0.0 {
+                continue;
+            }
+
+            let c = rho / r_hyp;
+            let s = qj.scale(1.0 / r_hyp);
+            let s_conj = s.conj();
+            rho = r_hyp;
+
+            // Right-apply unitary G_j = [[c, conj(s)], [-s, c]] to columns (j, u).
+            for (qa, ub) in self.q_cols[j].iter_mut().zip(u.iter_mut()) {
+                let a = *qa;
+                let b = *ub;
+                *qa = a.scale(c).sub(b.mul(s));
+                *ub = a.mul(s_conj).add(b.scale(c));
+            }
+
+            // Left-apply G_j^* = [[c, -conj(s)], [s, c]] to rows (j, z) of [R; 0].
+            // Reverse order j = k-1..0 keeps R strictly upper triangular with zero fill-in.
+            let row_off = j * self.cap;
+
+            for col_idx in j..k {
+                let a = self.r_mat[row_off + col_idx];
+                let b = self.z_row[col_idx];
+                self.r_mat[row_off + col_idx] = a.scale(c).sub(s_conj.mul(b));
+                self.z_row[col_idx] = s.mul(a).add(b.scale(c));
+            }
+        }
+
+        // In exact arithmetic u vanishes identically after the Givens sweep.
+        let u_norm_sq: f64 = u.iter().map(|c| c.abs_sq()).sum();
+        u_norm_sq.is_finite() && u_norm_sq <= 1e-18
+    }
+
+    /// Append a new Loewner column via 2-pass Classical Gram–Schmidt (`CGS2`, with
+    /// an automatic 3rd pass on severe cancellation).
+    ///
+    /// Always updates `R` accurately for the current step; returns `false` if the
+    /// orthogonal residual norm collapsed ($\le 10^{-12} \|v\|$), indicating exact
+    /// rank deficiency so any subsequent step rebuilds via Householder QR.
+    pub(super) fn append_column(&mut self, mut col_vec: Vec<C64>) -> bool {
+        let k = self.cols;
+        let orig_norm = norm2_c64(&col_vec);
+
+        for j in 0..=k {
+            self.r_mat[j * self.cap + k] = C64::ZERO;
+        }
+
+        // Pass 1: Classical Gram-Schmidt projection against existing orthonormal Q.
+        for j in 0..k {
+            self.r_mat[j * self.cap + k] = dot_conj_c64(&self.q_cols[j], &col_vec);
+        }
+
+        for j in 0..k {
+            let h = self.r_mat[j * self.cap + k];
+            axpy_sub_c64(&mut col_vec, &self.q_cols[j], h);
+        }
+
+        let n1 = norm2_c64(&col_vec);
+
+        // Pass 2: Reorthogonalization ("twice is enough").
+        for j in 0..k {
+            let delta = dot_conj_c64(&self.q_cols[j], &col_vec);
+            self.r_mat[j * self.cap + k] = self.r_mat[j * self.cap + k].add(delta);
+            axpy_sub_c64(&mut col_vec, &self.q_cols[j], delta);
+        }
+
+        let mut n2 = norm2_c64(&col_vec);
+
+        // Rare Pass 3 if Pass 2 also experienced strong cancellation.
+        if n2 < 0.5 * n1 && n2 > 1e-12 * orig_norm {
+            for j in 0..k {
+                let delta = dot_conj_c64(&self.q_cols[j], &col_vec);
+                self.r_mat[j * self.cap + k] = self.r_mat[j * self.cap + k].add(delta);
+                axpy_sub_c64(&mut col_vec, &self.q_cols[j], delta);
+            }
+
+            n2 = norm2_c64(&col_vec);
+        }
+
+        self.r_mat[k * self.cap + k] = C64::from_re(n2);
+        self.cols = k + 1;
+
+        if orig_norm > 0.0 && n2 > 1e-12 * orig_norm && n2.is_finite() {
+            let inv = 1.0 / n2;
+
+            for c in &mut col_vec {
+                *c = c.scale(inv);
+            }
+
+            self.q_cols.push(col_vec);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Fresh thin Householder QR fallback forming explicit orthonormal `Q` and
+    /// upper-triangular `R` directly from precomputed Cauchy columns (zero divisions).
+    pub(super) fn rebuild_from_cauchy(
+        &mut self,
+        test_idx: &[usize],
+        f: &[C64],
+        f_sup: &[C64],
+        cauchy_cols: &[Vec<C64>],
+    ) {
+        let rows = test_idx.len();
+        let cols = f_sup.len();
+        let mut work_cols: Vec<Vec<C64>> = Vec::with_capacity(cols);
+
+        for c in 0..cols {
+            let fc = f_sup[c];
+            let cc = &cauchy_cols[c];
+            let mut col = Vec::with_capacity(rows);
+
+            for &ti in test_idx {
+                col.push(f[ti].sub(fc).mul(cc[ti]));
+            }
+
+            work_cols.push(col);
+        }
+
+        let mut taus = vec![0.0_f64; cols];
+        let mut v0s = vec![C64::ZERO; cols];
+
+        for i in 0..cols {
+            for j in 0..cols {
+                self.r_mat[i * self.cap + j] = C64::ZERO;
+            }
+        }
+
+        for k in 0..cols {
+            for i in 0..k {
+                self.r_mat[i * self.cap + k] = work_cols[k][i];
+            }
+
+            let mut col_sq = 0.0_f64;
+
+            for &val in &work_cols[k][k..rows] {
+                col_sq += val.abs_sq();
+            }
+
+            let norm = col_sq.sqrt();
+
+            if norm == 0.0 || !norm.is_finite() {
+                self.r_mat[k * self.cap + k] = C64::ZERO;
+                continue;
+            }
+
+            let x0 = work_cols[k][k];
+            let x0_abs = x0.abs();
+            let alpha = if x0_abs == 0.0 {
+                C64::from_re(-norm)
+            } else {
+                x0.scale(-norm / x0_abs)
+            };
+
+            let v0 = x0.sub(alpha);
+            let mut v_sq = v0.abs_sq();
+
+            for &val in &work_cols[k][(k + 1)..rows] {
+                v_sq += val.abs_sq();
+            }
+
+            self.r_mat[k * self.cap + k] = alpha;
+
+            if v_sq == 0.0 {
+                continue;
+            }
+
+            let tau = 2.0 / v_sq;
+            v0s[k] = v0;
+            taus[k] = tau;
+
+            let (left, right) = work_cols.split_at_mut(k + 1);
+            let vk = &left[k];
+
+            for wj in right.iter_mut() {
+                let mut dot = v0.conj().mul(wj[k]);
+
+                for i in (k + 1)..rows {
+                    dot = dot.add(vk[i].conj().mul(wj[i]));
+                }
+
+                let fac = dot.scale(tau);
+                wj[k] = wj[k].sub(v0.mul(fac));
+
+                for i in (k + 1)..rows {
+                    wj[i] = wj[i].sub(vk[i].mul(fac));
+                }
+            }
+        }
+
+        // Accumulate explicit orthonormal Q = H_0 * ... * H_{cols-1} * [I_cols; 0].
+        self.q_cols.clear();
+
+        for j in 0..cols {
+            let mut qj = vec![C64::ZERO; rows];
+            qj[j] = C64::ONE;
+            self.q_cols.push(qj);
+        }
+
+        for k in (0..cols).rev() {
+            let tau = taus[k];
+
+            if tau == 0.0 {
+                continue;
+            }
+
+            let v0 = v0s[k];
+            let vk = &work_cols[k];
+
+            for qj in &mut self.q_cols[k..cols] {
+                let mut dot = v0.conj().mul(qj[k]);
+
+                for i in (k + 1)..rows {
+                    dot = dot.add(vk[i].conj().mul(qj[i]));
+                }
+
+                let fac = dot.scale(tau);
+                qj[k] = qj[k].sub(v0.mul(fac));
+
+                for i in (k + 1)..rows {
+                    qj[i] = qj[i].sub(vk[i].mul(fac));
+                }
+            }
+        }
+
+        self.cols = cols;
+    }
+
+    /// Extract the smallest right singular vector from the compact `cols × cols`
+    /// upper-triangular factor `R`.
+    pub(super) fn smallest_right_singular_vector(&self) -> Vec<C64> {
+        let m = self.cols;
+        let mut r_compact = vec![C64::ZERO; m * m];
+
+        for i in 0..m {
+            for j in i..m {
+                r_compact[i * m + j] = self.r_mat[i * self.cap + j];
+            }
+        }
+
+        smallest_right_singular_vector_small(m, m, &r_compact)
+    }
+
+    #[cfg(test)]
+    pub(super) fn q_cols(&self) -> &[Vec<C64>] {
+        &self.q_cols
+    }
+
+    #[cfg(test)]
+    pub(super) fn r_entry(&self, row: usize, col: usize) -> C64 {
+        self.r_mat[row * self.cap + col]
+    }
 }
 
 /// Complex QR least-squares solver for overdetermined `m × n` system `A x ≈ rhs`
@@ -531,9 +938,46 @@ fn complex_eigenvalues(n: usize, mat_in: &[C64]) -> Vec<C64> {
     eigs
 }
 
+/// Evaluate general complex barycentric rational function value only:
+/// $r(z) = \frac{\sum \alpha_j / (z - s_j)}{\sum \beta_j / (z - s_j)}$.
+pub(super) fn eval_barycentric_value_c64(
+    nodes: &[C64],
+    num_w: &[C64],
+    den_w: &[C64],
+    z: C64,
+) -> C64 {
+    let m = nodes.len();
+
+    if m == 0 {
+        return C64::ZERO;
+    }
+
+    for k in 0..m {
+        if z.sub(nodes[k]).abs() == 0.0 {
+            return if den_w[k].abs() == 0.0 {
+                C64::new(f64::NAN, f64::NAN)
+            } else {
+                num_w[k].div(den_w[k])
+            };
+        }
+    }
+
+    let mut num = C64::ZERO;
+    let mut den = C64::ZERO;
+
+    for j in 0..m {
+        let inv = C64::ONE.div(z.sub(nodes[j]));
+        num = num.add(num_w[j].mul(inv));
+        den = den.add(den_w[j].mul(inv));
+    }
+
+    num.div(den)
+}
+
 /// Evaluate general complex barycentric rational function
 /// $r(z) = \frac{\sum \alpha_j / (z - s_j)}{\sum \beta_j / (z - s_j)}$ and its
 /// exact Schneider–Werner derivative $r'(z)$.
+#[cfg(feature = "complex")]
 pub(super) fn eval_barycentric_c64(
     nodes: &[C64],
     num_w: &[C64],

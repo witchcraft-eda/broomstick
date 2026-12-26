@@ -6,9 +6,241 @@ use broomstick_core::{Arithmetic as _, Elementary as _, Float as _};
 
 use crate::Error;
 
-use super::fit::{build_lml_weight_matrix, solve_lower, solve_upper_transpose};
+use super::fit::{build_lml_weight_matrix_into, inv_chol_diag, solve_lower, solve_upper_transpose};
+use super::kernel::{GekLmlScratch, KernelFamily};
 use super::multifidelity::{MultiFidelityGek, MultiFidelityLmlGradient};
-use super::{GpLmlGradient, GpPrediction, GpPredictionWithGradient};
+use super::{GpKernel, GpLmlGradient, GpPrediction, GpPredictionWithGradient};
+
+pub(super) struct MfLmlScalarGrads {
+    pub(super) d_rho: f64,
+    pub(super) low_d_var: f64,
+    pub(super) low_d_vnoise: f64,
+    pub(super) low_d_gnoise: f64,
+    pub(super) disc_d_var: f64,
+    pub(super) high_d_vnoise: f64,
+    pub(super) high_d_gnoise: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_mf_lml_gradient_into(
+    dim: usize,
+    n_low: usize,
+    n_high: usize,
+    low_has_grad: bool,
+    high_has_grad: bool,
+    rho: f64,
+    low_prior_mean: f64,
+    low_family: KernelFamily,
+    low_var: f64,
+    low_is_ard: bool,
+    low_inv_l: &[f64],
+    low_inv_l2: &[f64],
+    disc_family: KernelFamily,
+    disc_var: f64,
+    disc_is_ard: bool,
+    disc_inv_l: &[f64],
+    disc_inv_l2: &[f64],
+    low_value_noise: f64,
+    low_grad_noise: f64,
+    high_value_noise: f64,
+    high_grad_noise: f64,
+    low_points: &[f64],
+    high_points: &[f64],
+    alpha: &[f64],
+    w: &[f64],
+    scratch: &mut GekLmlScratch,
+    low_d_ls: &mut [f64],
+    disc_d_ls: &mut [f64],
+) -> MfLmlScalarGrads {
+    let full_s = dim + 1;
+    let s_low = if low_has_grad { full_s } else { 1 };
+    let s_high = if high_has_grad { full_s } else { 1 };
+    let m_low = n_low * s_low;
+    let m = m_low + n_high * s_high;
+    let rho2 = rho * rho;
+
+    let mut d_rho = 0.0_f64;
+    let mut low_d_var = 0.0_f64;
+    let mut low_d_vnoise = 0.0_f64;
+    let mut low_d_gnoise = 0.0_f64;
+    let mut disc_d_var = 0.0_f64;
+    let mut high_d_vnoise = 0.0_f64;
+    let mut high_d_gnoise = 0.0_f64;
+
+    low_d_ls.fill(0.0);
+    disc_d_ls.fill(0.0);
+
+    // Envelope-theorem mean contribution to d(LML)/d(rho):
+    // alpha^T (d(H mu_hat)/d(rho)) = mu_L * sum_{j in high values} alpha_j.
+    let mut high_alpha_sum = 0.0_f64;
+
+    for j in 0..n_high {
+        high_alpha_sum += alpha[m_low + j * s_high];
+    }
+
+    let mean_d_rho = low_prior_mean * high_alpha_sum;
+
+    // Noise diagonal terms.
+    for i in 0..n_low {
+        let row0 = i * s_low;
+        low_d_vnoise += w[row0 * m + row0] * low_value_noise;
+
+        for r in 1..s_low {
+            let idx = row0 + r;
+            low_d_gnoise += w[idx * m + idx] * low_grad_noise;
+        }
+    }
+
+    for j in 0..n_high {
+        let row0 = m_low + j * s_high;
+        high_d_vnoise += w[row0 * m + row0] * high_value_noise;
+
+        for r in 1..s_high {
+            let idx = row0 + r;
+            high_d_gnoise += w[idx * m + idx] * high_grad_noise;
+        }
+    }
+
+    // 1. Low-Low contribution to low_kernel.
+    for i in 0..n_low {
+        let pi = &low_points[i * dim..(i + 1) * dim];
+        let row0 = i * s_low;
+
+        for j in i..n_low {
+            let pj = &low_points[j * dim..(j + 1) * dim];
+            let col0 = j * s_low;
+            let sym = if i == j { 1.0 } else { 2.0 };
+
+            let dot = GpKernel::accumulate_gek_lml_block(
+                low_family,
+                low_var,
+                low_is_ard,
+                low_inv_l,
+                low_inv_l2,
+                pi,
+                pj,
+                w,
+                m,
+                row0,
+                col0,
+                low_has_grad,
+                low_has_grad,
+                sym,
+                low_d_ls,
+                scratch,
+            );
+
+            low_d_var += sym * dot;
+        }
+    }
+
+    // 2. Low-High (& symmetric High-Low) contribution to rho and low_kernel.
+    for i in 0..n_low {
+        let pi = &low_points[i * dim..(i + 1) * dim];
+        let row0 = i * s_low;
+
+        for j in 0..n_high {
+            let pj = &high_points[j * dim..(j + 1) * dim];
+            let col0 = m_low + j * s_high;
+
+            let dot = GpKernel::accumulate_gek_lml_block(
+                low_family,
+                low_var,
+                low_is_ard,
+                low_inv_l,
+                low_inv_l2,
+                pi,
+                pj,
+                w,
+                m,
+                row0,
+                col0,
+                low_has_grad,
+                high_has_grad,
+                2.0 * rho,
+                low_d_ls,
+                scratch,
+            );
+
+            // Factor 2 accounts for both LH and HL blocks.
+            d_rho += 2.0 * dot;
+            low_d_var += 2.0 * rho * dot;
+        }
+    }
+
+    // 3. High-High contribution to rho, low_kernel, and discrepancy_kernel.
+    for i in 0..n_high {
+        let pi = &high_points[i * dim..(i + 1) * dim];
+        let row0 = m_low + i * s_high;
+
+        for j in i..n_high {
+            let pj = &high_points[j * dim..(j + 1) * dim];
+            let col0 = m_low + j * s_high;
+            let sym = if i == j { 1.0 } else { 2.0 };
+
+            let dot_l = GpKernel::accumulate_gek_lml_block(
+                low_family,
+                low_var,
+                low_is_ard,
+                low_inv_l,
+                low_inv_l2,
+                pi,
+                pj,
+                w,
+                m,
+                row0,
+                col0,
+                high_has_grad,
+                high_has_grad,
+                sym * rho2,
+                low_d_ls,
+                scratch,
+            );
+
+            d_rho += sym * 2.0 * rho * dot_l;
+            low_d_var += sym * rho2 * dot_l;
+
+            let dot_d = GpKernel::accumulate_gek_lml_block(
+                disc_family,
+                disc_var,
+                disc_is_ard,
+                disc_inv_l,
+                disc_inv_l2,
+                pi,
+                pj,
+                w,
+                m,
+                row0,
+                col0,
+                high_has_grad,
+                high_has_grad,
+                sym,
+                disc_d_ls,
+                scratch,
+            );
+
+            disc_d_var += sym * dot_d;
+        }
+    }
+
+    for g in low_d_ls.iter_mut() {
+        *g *= 0.5;
+    }
+
+    for g in disc_d_ls.iter_mut() {
+        *g *= 0.5;
+    }
+
+    MfLmlScalarGrads {
+        d_rho: 0.5 * d_rho + mean_d_rho,
+        low_d_var: 0.5 * low_d_var,
+        low_d_vnoise: 0.5 * low_d_vnoise,
+        low_d_gnoise: 0.5 * low_d_gnoise,
+        disc_d_var: 0.5 * disc_d_var,
+        high_d_vnoise: 0.5 * high_d_vnoise,
+        high_d_gnoise: 0.5 * high_d_gnoise,
+    }
+}
 
 impl MultiFidelityGek {
     /// Exact analytical gradient of the profiled multi-fidelity log marginal
@@ -19,243 +251,64 @@ impl MultiFidelityGek {
         let full_s = d + 1;
         let s_low = if self.low_has_grad { full_s } else { 1 };
         let s_high = if self.high_has_grad { full_s } else { 1 };
-        let m_low = self.n_low * s_low;
-        let m = m_low + self.n_high * s_high;
+        let m = self.n_low * s_low + self.n_high * s_high;
 
-        let w = build_lml_weight_matrix(m, &self.chol_l, &self.alpha);
-        let rho = self.rho;
-        let rho2 = rho * rho;
+        let inv_diag = inv_chol_diag(m, &self.chol_l);
+        let mut buf = vec![0.0_f64; m];
+        let mut w = vec![0.0_f64; m * m];
 
-        let low_is_ard = self.low_kernel.is_ard();
-        let disc_is_ard = self.discrepancy_kernel.is_ard();
-        let mut d_rho = 0.0_f64;
-        let mut low_d_var = 0.0_f64;
+        build_lml_weight_matrix_into(m, &self.chol_l, &self.alpha, &inv_diag, &mut buf, &mut w);
+
+        let (low_inv_l, low_inv_l2) = self.low_kernel.inv_length_scales(d);
+        let (disc_inv_l, disc_inv_l2) = self.discrepancy_kernel.inv_length_scales(d);
         let mut low_d_ls = vec![0.0_f64; self.low_kernel.length_scale_count()];
-        let mut low_d_vnoise = 0.0_f64;
-        let mut low_d_gnoise = 0.0_f64;
-        let mut disc_d_var = 0.0_f64;
         let mut disc_d_ls = vec![0.0_f64; self.discrepancy_kernel.length_scale_count()];
-        let mut high_d_vnoise = 0.0_f64;
-        let mut high_d_gnoise = 0.0_f64;
+        let mut scratch = GekLmlScratch::new(d);
 
-        let mut block = vec![0.0_f64; full_s * full_s];
-        let mut dblock = vec![0.0_f64; full_s * full_s];
-        let mut u_buf = vec![0.0_f64; d];
-        let mut g_buf = vec![0.0_f64; d];
-
-        // Envelope-theorem mean contribution to d(LML)/d(rho):
-        // alpha^T (d(H mu_hat)/d(rho)) = mu_L * sum_{j in high values} alpha_j.
-        let mut high_alpha_sum = 0.0_f64;
-
-        for j in 0..self.n_high {
-            high_alpha_sum += self.alpha[m_low + j * s_high];
-        }
-
-        let mean_d_rho = self.low_prior_mean * high_alpha_sum;
-
-        // Noise diagonal terms.
-        for i in 0..self.n_low {
-            let row0 = i * s_low;
-            low_d_vnoise += w[row0 * m + row0] * self.low_value_noise;
-
-            for r in 1..s_low {
-                let idx = row0 + r;
-                low_d_gnoise += w[idx * m + idx] * self.low_grad_noise;
-            }
-        }
-
-        for j in 0..self.n_high {
-            let row0 = m_low + j * s_high;
-            high_d_vnoise += w[row0 * m + row0] * self.high_value_noise;
-
-            for r in 1..s_high {
-                let idx = row0 + r;
-                high_d_gnoise += w[idx * m + idx] * self.high_grad_noise;
-            }
-        }
-
-        // 1. Low-Low contribution to low_kernel.
-        for i in 0..self.n_low {
-            let pi = &self.low_points[i * d..(i + 1) * d];
-            let row0 = i * s_low;
-
-            for j in i..self.n_low {
-                let pj = &self.low_points[j * d..(j + 1) * d];
-                let col0 = j * s_low;
-                let sym = if i == j { 1.0 } else { 2.0 };
-
-                self.low_kernel
-                    .eval_gek_block(pi, pj, &mut block, &mut u_buf, &mut g_buf);
-
-                let mut dot = 0.0_f64;
-
-                for r in 0..s_low {
-                    for c in 0..s_low {
-                        dot += w[(row0 + r) * m + (col0 + c)] * block[r * full_s + c];
-                    }
-                }
-
-                low_d_var += sym * dot;
-
-                for axis_m in 0..d {
-                    self.low_kernel
-                        .eval_gek_block_d_log_l(pi, pj, axis_m, &mut dblock, &mut g_buf);
-
-                    let mut ldot = 0.0_f64;
-
-                    for r in 0..s_low {
-                        for c in 0..s_low {
-                            ldot += w[(row0 + r) * m + (col0 + c)] * dblock[r * full_s + c];
-                        }
-                    }
-
-                    let slot = if low_is_ard { axis_m } else { 0 };
-                    low_d_ls[slot] += sym * ldot;
-                }
-            }
-        }
-
-        // 2. Low-High (& symmetric High-Low) contribution to rho and low_kernel.
-        for i in 0..self.n_low {
-            let pi = &self.low_points[i * d..(i + 1) * d];
-            let row0 = i * s_low;
-
-            for j in 0..self.n_high {
-                let pj = &self.high_points[j * d..(j + 1) * d];
-                let col0 = m_low + j * s_high;
-
-                self.low_kernel
-                    .eval_gek_block(pi, pj, &mut block, &mut u_buf, &mut g_buf);
-
-                let mut dot = 0.0_f64;
-
-                for r in 0..s_low {
-                    for c in 0..s_high {
-                        dot += w[(row0 + r) * m + (col0 + c)] * block[r * full_s + c];
-                    }
-                }
-
-                // Factor 2 accounts for both LH and HL blocks.
-                d_rho += 2.0 * dot;
-                low_d_var += 2.0 * rho * dot;
-
-                for axis_m in 0..d {
-                    self.low_kernel
-                        .eval_gek_block_d_log_l(pi, pj, axis_m, &mut dblock, &mut g_buf);
-
-                    let mut ldot = 0.0_f64;
-
-                    for r in 0..s_low {
-                        for c in 0..s_high {
-                            ldot += w[(row0 + r) * m + (col0 + c)] * dblock[r * full_s + c];
-                        }
-                    }
-
-                    let slot = if low_is_ard { axis_m } else { 0 };
-                    low_d_ls[slot] += 2.0 * rho * ldot;
-                }
-            }
-        }
-
-        // 3. High-High contribution to rho, low_kernel, and discrepancy_kernel.
-        for i in 0..self.n_high {
-            let pi = &self.high_points[i * d..(i + 1) * d];
-            let row0 = m_low + i * s_high;
-
-            for j in i..self.n_high {
-                let pj = &self.high_points[j * d..(j + 1) * d];
-                let col0 = m_low + j * s_high;
-                let sym = if i == j { 1.0 } else { 2.0 };
-
-                // Low-kernel contribution inside HH (scaled by rho^2).
-                self.low_kernel
-                    .eval_gek_block(pi, pj, &mut block, &mut u_buf, &mut g_buf);
-
-                let mut dot_l = 0.0_f64;
-
-                for r in 0..s_high {
-                    for c in 0..s_high {
-                        dot_l += w[(row0 + r) * m + (col0 + c)] * block[r * full_s + c];
-                    }
-                }
-
-                d_rho += sym * 2.0 * rho * dot_l;
-                low_d_var += sym * rho2 * dot_l;
-
-                for axis_m in 0..d {
-                    self.low_kernel
-                        .eval_gek_block_d_log_l(pi, pj, axis_m, &mut dblock, &mut g_buf);
-
-                    let mut ldot = 0.0_f64;
-
-                    for r in 0..s_high {
-                        for c in 0..s_high {
-                            ldot += w[(row0 + r) * m + (col0 + c)] * dblock[r * full_s + c];
-                        }
-                    }
-
-                    let slot = if low_is_ard { axis_m } else { 0 };
-                    low_d_ls[slot] += sym * rho2 * ldot;
-                }
-
-                // Discrepancy-kernel contribution inside HH.
-                self.discrepancy_kernel
-                    .eval_gek_block(pi, pj, &mut block, &mut u_buf, &mut g_buf);
-
-                let mut dot_d = 0.0_f64;
-
-                for r in 0..s_high {
-                    for c in 0..s_high {
-                        dot_d += w[(row0 + r) * m + (col0 + c)] * block[r * full_s + c];
-                    }
-                }
-
-                disc_d_var += sym * dot_d;
-
-                for axis_m in 0..d {
-                    self.discrepancy_kernel.eval_gek_block_d_log_l(
-                        pi,
-                        pj,
-                        axis_m,
-                        &mut dblock,
-                        &mut g_buf,
-                    );
-
-                    let mut ddot = 0.0_f64;
-
-                    for r in 0..s_high {
-                        for c in 0..s_high {
-                            ddot += w[(row0 + r) * m + (col0 + c)] * dblock[r * full_s + c];
-                        }
-                    }
-
-                    let slot = if disc_is_ard { axis_m } else { 0 };
-                    disc_d_ls[slot] += sym * ddot;
-                }
-            }
-        }
-
-        for g in &mut low_d_ls {
-            *g *= 0.5;
-        }
-
-        for g in &mut disc_d_ls {
-            *g *= 0.5;
-        }
+        let scalars = compute_mf_lml_gradient_into(
+            d,
+            self.n_low,
+            self.n_high,
+            self.low_has_grad,
+            self.high_has_grad,
+            self.rho,
+            self.low_prior_mean,
+            self.low_kernel.family(),
+            self.low_kernel.variance(),
+            self.low_kernel.is_ard(),
+            &low_inv_l,
+            &low_inv_l2,
+            self.discrepancy_kernel.family(),
+            self.discrepancy_kernel.variance(),
+            self.discrepancy_kernel.is_ard(),
+            &disc_inv_l,
+            &disc_inv_l2,
+            self.low_value_noise,
+            self.low_grad_noise,
+            self.high_value_noise,
+            self.high_grad_noise,
+            &self.low_points,
+            &self.high_points,
+            &self.alpha,
+            &w,
+            &mut scratch,
+            &mut low_d_ls,
+            &mut disc_d_ls,
+        );
 
         MultiFidelityLmlGradient {
-            d_rho: 0.5 * d_rho + mean_d_rho,
+            d_rho: scalars.d_rho,
             low: GpLmlGradient {
-                d_log_variance: 0.5 * low_d_var,
+                d_log_variance: scalars.low_d_var,
                 d_log_length_scales: low_d_ls,
-                d_log_noise_variance: 0.5 * low_d_vnoise,
-                d_log_grad_noise_variance: 0.5 * low_d_gnoise,
+                d_log_noise_variance: scalars.low_d_vnoise,
+                d_log_grad_noise_variance: scalars.low_d_gnoise,
             },
             discrepancy: GpLmlGradient {
-                d_log_variance: 0.5 * disc_d_var,
+                d_log_variance: scalars.disc_d_var,
                 d_log_length_scales: disc_d_ls,
-                d_log_noise_variance: 0.5 * high_d_vnoise,
-                d_log_grad_noise_variance: 0.5 * high_d_gnoise,
+                d_log_noise_variance: scalars.high_d_vnoise,
+                d_log_grad_noise_variance: scalars.high_d_gnoise,
             },
         }
     }

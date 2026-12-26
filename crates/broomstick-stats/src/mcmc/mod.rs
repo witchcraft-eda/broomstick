@@ -22,9 +22,9 @@ pub use diagnostics::{effective_sample_size, split_rhat};
 pub use hmc::hmc_sample;
 #[cfg(feature = "differentiation")]
 pub use hmc::hmc_sample_tape;
-pub use nuts::nuts_sample;
 #[cfg(feature = "differentiation")]
 pub use nuts::nuts_sample_tape;
+pub use nuts::{NutsStepInfo, NutsWorkspace, nuts_sample, nuts_step_with_workspace};
 
 use warmup::cholesky_lower_spd;
 

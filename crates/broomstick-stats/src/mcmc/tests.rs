@@ -359,10 +359,10 @@ fn nuts_and_hmc_tape_match_exact_gradients_on_banana_and_mvn() {
     assert!((var1 - 0.97).abs() < 0.18, "tape Var[x1] = {var1}");
 
     let hmc_cfg = HmcConfig {
-        num_samples: 300,
-        num_warmup: 120,
+        num_samples: 1_000,
+        num_warmup: 200,
         step_size: 0.2,
-        num_leapfrog_steps: 6,
+        num_leapfrog_steps: 5,
         target_accept: 0.7,
         adapt_step_size: true,
         mass_matrix_adaptation: MassMatrixAdaptation::Diagonal,
@@ -381,8 +381,20 @@ fn nuts_and_hmc_tape_match_exact_gradients_on_banana_and_mvn() {
     .unwrap();
 
     let mean = hmc_rep.posterior_mean();
-    assert!((mean[0] - 2.0).abs() < 0.25);
-    assert!(mean[1].abs() < 0.25);
+    assert!(
+        (mean[0] - 2.0).abs() < 0.25,
+        "hmc mean={mean:?}, eps={}, accept={}, div={}",
+        hmc_rep.final_step_size,
+        hmc_rep.mean_accept_prob,
+        hmc_rep.divergences
+    );
+    assert!(
+        mean[1].abs() < 0.25,
+        "hmc mean={mean:?}, eps={}, accept={}, div={}",
+        hmc_rep.final_step_size,
+        hmc_rep.mean_accept_prob,
+        hmc_rep.divergences
+    );
 }
 
 #[test]
@@ -411,4 +423,139 @@ fn mcmc_small_smoke_miri() {
     assert_eq!(rep.divergences, 0);
     assert!(split_rhat(&[&rep.parameter_trace(0)]).unwrap() >= 1.0);
     assert!(effective_sample_size(&[&rep.parameter_trace(0)]).unwrap() > 0.0);
+}
+
+#[test]
+fn nuts_workspace_step_matches_nuts_sample_and_recovers_3d_mvn() {
+    let cov = vec![1.0, 0.8, -0.3, 0.8, 2.0, 0.4, -0.3, 0.4, 0.5];
+    let mm = MassMatrix::dense(3, cov).unwrap();
+
+    // 1. Exact bit-for-bit trajectory match against `nuts_sample` with fixed step & mass matrix.
+    let cfg = NutsConfig {
+        num_samples: 60,
+        num_warmup: 0,
+        initial_step_size: 0.25,
+        max_tree_depth: 7,
+        target_accept: 0.8,
+        adapt_step_size: false,
+        mass_matrix_adaptation: MassMatrixAdaptation::None,
+        initial_mass_matrix: Some(mm.clone()),
+        max_energy_error: 1_000.0,
+        seed: 2026_1226,
+    };
+
+    let init = [0.2, -0.5, 0.1];
+    let report = nuts_sample(&init, &cfg, mvn_3d_log_prob).unwrap();
+
+    let mut ws = NutsWorkspace::with_mass_matrix(3, 7, &mm, 2026_1226).unwrap();
+    let mut q = init;
+    let mut grad = [0.0_f64; 3];
+    let mut lp = mvn_3d_log_prob(&q, &mut grad);
+
+    for i in 0..60 {
+        let info = nuts_step_with_workspace(
+            &mut q,
+            &mut grad,
+            lp,
+            0.25,
+            1_000.0,
+            &mut ws,
+            mvn_3d_log_prob,
+        )
+        .unwrap();
+        lp = info.log_prob;
+
+        assert_eq!(&q[..], report.sample(i));
+        assert_eq!(lp, report.log_probs[i]);
+        assert!(!info.divergent);
+        assert!(info.n_leapfrog >= 1);
+        assert!(info.tree_depth >= 1 && info.tree_depth <= 7);
+    }
+
+    // 2. Long run via `nuts_step_with_workspace` recovers exact correlated MVN mean.
+    let mut ws2 = NutsWorkspace::new(3, 8, 9001).unwrap();
+    ws2.set_mass_matrix(&mm).unwrap();
+
+    let mut q2 = [0.0_f64; 3];
+    let mut g2 = [0.0_f64; 3];
+    let mut lp2 = mvn_3d_log_prob(&q2, &mut g2);
+    let mut sum = [0.0_f64; 3];
+    let n_draws = 1_500_usize;
+
+    for _ in 0..n_draws {
+        let info = nuts_step_with_workspace(
+            &mut q2,
+            &mut g2,
+            lp2,
+            0.35,
+            1_000.0,
+            &mut ws2,
+            mvn_3d_log_prob,
+        )
+        .unwrap();
+        lp2 = info.log_prob;
+
+        for d in 0..3 {
+            sum[d] += q2[d];
+        }
+    }
+
+    let expected_mean = [1.5, -2.0, 0.75];
+
+    for d in 0..3 {
+        let emp = sum[d] / (n_draws as f64);
+        assert!(
+            (emp - expected_mean[d]).abs() < 0.15,
+            "workspace mean[{d}] = {emp}, expected {}",
+            expected_mean[d]
+        );
+    }
+
+    // 3. Error validation.
+    assert!(NutsWorkspace::new(0, 5, 1).is_err());
+    assert!(NutsWorkspace::new(2, 0, 1).is_err());
+    assert!(NutsWorkspace::new(2, 17, 1).is_err());
+    assert!(
+        nuts_step_with_workspace(
+            &mut [0.0; 2],
+            &mut [0.0; 3],
+            0.0,
+            0.1,
+            100.0,
+            &mut ws2,
+            mvn_3d_log_prob
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn box_muller_rng_matches_standard_normal_moments_and_is_deterministic() {
+    let mut rng_a = Rng::new(123_456);
+    let mut rng_b = Rng::new(123_456);
+    let n = 20_000_usize;
+    let mut s1 = 0.0_f64;
+    let mut s2 = 0.0_f64;
+    let mut s4 = 0.0_f64;
+
+    for _ in 0..n {
+        let za = rng_a.std_normal();
+        let zb = rng_b.std_normal();
+        assert_eq!(za, zb);
+        assert!(za.is_finite());
+
+        s1 += za;
+        let z2 = za * za;
+        s2 += z2;
+        s4 += z2 * z2;
+    }
+
+    let nf = n as f64;
+    let mean = s1 / nf;
+    let var = s2 / nf - mean * mean;
+    let kurt = s4 / nf;
+
+    assert!(mean.abs() < 0.03, "Box-Muller mean = {mean}");
+    assert!((var - 1.0).abs() < 0.04, "Box-Muller var = {var}");
+    assert!((kurt - 3.0).abs() < 0.15, "Box-Muller kurtosis = {kurt}");
 }

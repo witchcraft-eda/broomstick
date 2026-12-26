@@ -29,7 +29,7 @@
 use alloc::vec::Vec;
 
 use broomstick_core::Float;
-use broomstick_interval::{EnclosureScalar, Interval, MultiTaylorModel};
+use broomstick_interval::{EnclosureScalar, Interval, MultiTaylorModel, Split};
 
 use crate::interval_newton::{IntervalNewtonError, IntervalNewtonOptions};
 
@@ -251,31 +251,45 @@ fn invert_matrix_f64<const D: usize>(mat: &[[f64; D]; D]) -> Option<[[f64; D]; D
     Some(inv)
 }
 
+#[derive(Clone, Copy)]
+enum EvalKind {
+    Box,
+    Point,
+}
+
 enum KrawczykOutcome<F: EnclosureScalar, const D: usize> {
     /// Proved no zero exists in the box.
     Empty,
-    /// Box contracted or retained, with certification flag and Jacobian for smear bisection.
+    /// Primary branch became empty after a Hansen–Sengupta extended-division split,
+    /// leaving one or more disjoint narrower sub-boxes to enqueue.
+    SplitOnly { splits: Vec<[Interval<F>; D]> },
+    /// Box contracted or retained, with certification flag, optional disjoint split
+    /// boxes from `Interval::div_split`, and Jacobian for smear bisection.
     Box {
         next: [Interval<F>; D],
+        splits: Vec<[Interval<F>; D]>,
         certified_unique: bool,
         contracted: bool,
         jac_box: [[Interval<F>; D]; D],
     },
 }
 
-/// Perform one mathematically sound Krawczyk step on box `x`.
+/// Perform one mathematically sound Krawczyk + Hansen–Sengupta Gauss–Seidel step on box `x`.
 fn krawczyk_step<F: Float + EnclosureScalar, const D: usize>(
     x: &[Interval<F>; D],
     already_unique: bool,
-    f: &mut impl FnMut(&[Interval<F>; D]) -> [Interval<F>; D],
+    f: &mut impl FnMut(&[Interval<F>; D], EvalKind) -> [Interval<F>; D],
     jac: &mut impl FnMut(&[Interval<F>; D]) -> [[Interval<F>; D]; D],
 ) -> KrawczykOutcome<F, D> {
     // Step 1: Outward-rounded zero-inclusion check 0 ∈ F(X).
-    let fx = f(x);
+    // Skip when `already_unique == true` because existence of a zero in `x` is already certified.
+    if !already_unique {
+        let fx = f(x, EvalKind::Box);
 
-    for iv in &fx {
-        if !iv.contains_zero() {
-            return KrawczykOutcome::Empty;
+        for iv in &fx {
+            if !iv.contains_zero() {
+                return KrawczykOutcome::Empty;
+            }
         }
     }
 
@@ -289,6 +303,7 @@ fn krawczyk_step<F: Float + EnclosureScalar, const D: usize>(
         let Some(m) = x[i].midpoint() else {
             return KrawczykOutcome::Box {
                 next: *x,
+                splits: Vec::new(),
                 certified_unique: already_unique,
                 contracted: false,
                 jac_box,
@@ -298,6 +313,7 @@ fn krawczyk_step<F: Float + EnclosureScalar, const D: usize>(
         let Ok(m_iv) = Interval::point(m) else {
             return KrawczykOutcome::Box {
                 next: *x,
+                splits: Vec::new(),
                 certified_unique: already_unique,
                 contracted: false,
                 jac_box,
@@ -310,6 +326,7 @@ fn krawczyk_step<F: Float + EnclosureScalar, const D: usize>(
             let Some(jm) = jac_box[i][j].midpoint() else {
                 return KrawczykOutcome::Box {
                     next: *x,
+                    splits: Vec::new(),
                     certified_unique: already_unique,
                     contracted: false,
                     jac_box,
@@ -321,38 +338,48 @@ fn krawczyk_step<F: Float + EnclosureScalar, const D: usize>(
     }
 
     // Step 3: Invert midpoint Jacobian in f64 for preconditioner Y ≈ J(m)^{-1}.
-    let Some(y_real) = invert_matrix_f64(&j_mid) else {
-        return KrawczykOutcome::Box {
-            next: *x,
-            certified_unique: already_unique,
-            contracted: false,
-            jac_box,
-        };
-    };
-
+    // If J(m) is singular, fall back to Y = I (still 100% sound and allows Hansen–Sengupta
+    // extended division to split zero-straddling diagonals!).
     let mut y_iv = [[Interval::<F>::ZERO; D]; D];
 
-    for i in 0..D {
-        for j in 0..D {
-            let Ok(pt) = Interval::point(F::from_f64(y_real[i][j])) else {
-                return KrawczykOutcome::Box {
-                    next: *x,
-                    certified_unique: already_unique,
-                    contracted: false,
-                    jac_box,
+    if let Some(y_real) = invert_matrix_f64(&j_mid) {
+        for i in 0..D {
+            for j in 0..D {
+                let Ok(pt) = Interval::point(F::from_f64(y_real[i][j])) else {
+                    return KrawczykOutcome::Box {
+                        next: *x,
+                        splits: Vec::new(),
+                        certified_unique: already_unique,
+                        contracted: false,
+                        jac_box,
+                    };
                 };
-            };
 
-            y_iv[i][j] = pt;
+                y_iv[i][j] = pt;
+            }
+        }
+    } else {
+        for (i, row) in y_iv.iter_mut().enumerate() {
+            row[i] = Interval::ONE;
         }
     }
 
-    // Step 4: Evaluate F(m) with outward rounding and form R = I - Y * J(X).
-    let fm = f(&mid_box);
-    let mut r_mat = [[Interval::<F>::ZERO; D]; D];
+    // Step 4: Evaluate F(m) at the point midpoint, form b = Y * F(m) and M = Y * J(X),
+    // and check the contraction norm ||I - M||_∞ < 1.
+    let fm = f(&mid_box, EvalKind::Point);
+    let mut b_vec = [Interval::<F>::ZERO; D];
+    let mut m_mat = [[Interval::<F>::ZERO; D]; D];
     let mut norm_strictly_lt_one = true;
 
     for i in 0..D {
+        let mut yf = Interval::<F>::ZERO;
+
+        for k in 0..D {
+            yf += y_iv[i][k] * fm[k];
+        }
+
+        b_vec[i] = yf;
+
         let mut row_mag_sum = Interval::<F>::ZERO;
 
         for j in 0..D {
@@ -362,14 +389,15 @@ fn krawczyk_step<F: Float + EnclosureScalar, const D: usize>(
                 prod_sum += y_iv[i][k] * jac_box[k][j];
             }
 
-            let entry = if i == j {
+            m_mat[i][j] = prod_sum;
+
+            let r_ij = if i == j {
                 Interval::ONE - prod_sum
             } else {
                 -prod_sum
             };
 
-            r_mat[i][j] = entry;
-            row_mag_sum += entry.abs();
+            row_mag_sum += r_ij.abs();
         }
 
         norm_strictly_lt_one &= row_mag_sum
@@ -377,35 +405,106 @@ fn krawczyk_step<F: Float + EnclosureScalar, const D: usize>(
             .is_some_and(|u| u.is_finite() && u < F::ONE);
     }
 
-    // Step 5: Compute K(X) = m - Y * F(m) + R * (X - m).
+    // Step 5: Compute K(X) = m - Y * F(m) + (I - M) * (X - m) for the Krawczyk uniqueness test.
     let delta: [Interval<F>; D] = core::array::from_fn(|j| x[j] - mid_box[j]);
     let mut k_box = [Interval::<F>::ZERO; D];
 
     for i in 0..D {
-        let mut yf = Interval::<F>::ZERO;
         let mut r_delta = Interval::<F>::ZERO;
 
-        for k in 0..D {
-            yf += y_iv[i][k] * fm[k];
-            r_delta += r_mat[i][k] * delta[k];
+        for j in 0..D {
+            let r_ij = if i == j {
+                Interval::ONE - m_mat[i][j]
+            } else {
+                -m_mat[i][j]
+            };
+
+            r_delta += r_ij * delta[j];
         }
 
-        k_box[i] = (mid_box[i] - yf) + r_delta;
+        k_box[i] = (mid_box[i] - b_vec[i]) + r_delta;
     }
 
-    // Step 6: Intersect K(X) ∩ X; empty intersection proves X is root-free!
-    let Some(next) = box_intersection(x, &k_box) else {
+    // Intersect K(X) ∩ X; empty intersection immediately certifies X is root-free!
+    let Some(mut cur) = box_intersection(x, &k_box) else {
         return KrawczykOutcome::Empty;
     };
 
-    // Step 7: Krawczyk–Moore–Brouwer–Banach uniqueness criterion:
+    // Krawczyk–Moore–Brouwer–Banach uniqueness criterion on original X:
     // K(X) ⊂ int(X) AND outward-rounded upper bound on ||I - Y J(X)||_∞ < 1.
     let newly_unique = norm_strictly_lt_one && box_strict_interior_subset(&k_box, x);
-    let contracted = next != *x;
+    let certified_unique = already_unique || newly_unique;
+
+    // Step 6: Hansen–Sengupta Gauss–Seidel contraction using M = Y * J(X):
+    // update `cur[i]` in-place as each row narrows, and apply `Interval::div_split`
+    // when `0 ∈ M_{ii}` to produce up to two disjoint narrower sub-boxes.
+    let mut splits: Vec<[Interval<F>; D]> = Vec::new();
+    let mut cur_alive = true;
+
+    for i in 0..D {
+        let mut sum = b_vec[i];
+
+        for j in 0..D {
+            if j == i {
+                continue;
+            }
+
+            sum += m_mat[i][j] * (cur[j] - mid_box[j]);
+        }
+
+        let rhs = -sum;
+
+        match rhs.div_split(m_mat[i][i]) {
+            Split::Empty => {
+                cur_alive = false;
+                break;
+            }
+            Split::One(q) => {
+                let inter = cur[i].intersection(mid_box[i] + q);
+
+                if inter.is_empty() {
+                    cur_alive = false;
+                    break;
+                }
+
+                cur[i] = inter;
+            }
+            Split::Two(q_lo, q_hi) => {
+                let left = cur[i].intersection(mid_box[i] + q_lo);
+                let right = cur[i].intersection(mid_box[i] + q_hi);
+
+                match (!left.is_empty(), !right.is_empty()) {
+                    (false, false) => {
+                        cur_alive = false;
+                        break;
+                    }
+                    (true, false) => cur[i] = left,
+                    (false, true) => cur[i] = right,
+                    (true, true) => {
+                        let mut second = cur;
+                        second[i] = right;
+                        splits.push(second);
+                        cur[i] = left;
+                    }
+                }
+            }
+        }
+    }
+
+    if !cur_alive {
+        return if splits.is_empty() {
+            KrawczykOutcome::Empty
+        } else {
+            KrawczykOutcome::SplitOnly { splits }
+        };
+    }
+
+    let contracted = cur != *x || !splits.is_empty();
 
     KrawczykOutcome::Box {
-        next,
-        certified_unique: already_unique || newly_unique,
+        next: cur,
+        splits,
+        certified_unique,
         contracted,
         jac_box,
     }
@@ -506,6 +605,15 @@ pub fn interval_newton_nd_all<F: Float + EnclosureScalar, const D: usize>(
     domain: [Interval<F>; D],
     options: IntervalNewtonOptions<F>,
     mut f: impl FnMut(&[Interval<F>; D]) -> [Interval<F>; D],
+    jac: impl FnMut(&[Interval<F>; D]) -> [[Interval<F>; D]; D],
+) -> Result<Vec<RootBoxStatus<F, D>>, IntervalNewtonError> {
+    interval_newton_nd_core(domain, options, |x, _| f(x), jac)
+}
+
+fn interval_newton_nd_core<F: Float + EnclosureScalar, const D: usize>(
+    domain: [Interval<F>; D],
+    options: IntervalNewtonOptions<F>,
+    mut f: impl FnMut(&[Interval<F>; D], EvalKind) -> [Interval<F>; D],
     mut jac: impl FnMut(&[Interval<F>; D]) -> [[Interval<F>; D]; D],
 ) -> Result<Vec<RootBoxStatus<F, D>>, IntervalNewtonError> {
     if !(2..=6).contains(&D) {
@@ -552,12 +660,38 @@ pub fn interval_newton_nd_all<F: Float + EnclosureScalar, const D: usize>(
 
             match krawczyk_step(&x, unique, &mut f, &mut jac) {
                 KrawczykOutcome::Empty => break,
+                KrawczykOutcome::SplitOnly { splits } => {
+                    if stack.len() + raw_results.len() + splits.len() > options.max_boxes {
+                        return Err(IntervalNewtonError::BoxLimitExceeded {
+                            limit: options.max_boxes,
+                        });
+                    }
+
+                    for s in splits {
+                        stack.push((s, false));
+                    }
+
+                    break;
+                }
                 KrawczykOutcome::Box {
                     next,
+                    splits,
                     certified_unique,
                     contracted,
                     jac_box,
                 } => {
+                    if !splits.is_empty() {
+                        if stack.len() + raw_results.len() + splits.len() + 1 > options.max_boxes {
+                            return Err(IntervalNewtonError::BoxLimitExceeded {
+                                limit: options.max_boxes,
+                            });
+                        }
+
+                        for s in splits {
+                            stack.push((s, false));
+                        }
+                    }
+
                     x = next;
                     unique = certified_unique;
                     let cur_width = box_max_width(&x).unwrap_or(F::INFINITY);
@@ -739,7 +873,8 @@ pub fn interval_newton_nd_all<F: Float + EnclosureScalar, const D: usize>(
 
 /// Convenience wrapper running [`interval_newton_nd_all`] where $\mathbf{f}(\mathbf{X})$
 /// is enclosed via certified [`MultiTaylorModel<F, D, ORD>`] to eliminate interval
-/// dependency blow-up on tightly coupled nonlinear expressions.
+/// dependency blow-up on tightly coupled nonlinear expressions, while evaluating
+/// midpoint residuals $F(\mathbf{m})$ via $O(1)$ point-interval evaluation.
 ///
 /// # Errors
 ///
@@ -750,16 +885,28 @@ pub fn interval_newton_nd_taylor<F: Float + EnclosureScalar, const D: usize, con
     mut f_tm: impl FnMut(&[MultiTaylorModel<F, D, ORD>; D]) -> [MultiTaylorModel<F, D, ORD>; D],
     jac: impl FnMut(&[Interval<F>; D]) -> [[Interval<F>; D]; D],
 ) -> Result<Vec<RootBoxStatus<F, D>>, IntervalNewtonError> {
-    let f_box = |x: &[Interval<F>; D]| -> [Interval<F>; D] {
-        let Ok(vars) = MultiTaylorModel::<F, D, ORD>::variables(*x) else {
-            return [Interval::entire(); D];
-        };
-        let models = f_tm(&vars);
+    interval_newton_nd_core(
+        domain,
+        options,
+        |x, kind| match kind {
+            EvalKind::Box => {
+                let Ok(vars) = MultiTaylorModel::<F, D, ORD>::variables(*x) else {
+                    return [Interval::entire(); D];
+                };
+                let models = f_tm(&vars);
 
-        core::array::from_fn(|i| models[i].enclosure())
-    };
+                core::array::from_fn(|i| models[i].enclosure())
+            }
+            EvalKind::Point => {
+                let vars: [MultiTaylorModel<F, D, ORD>; D] =
+                    core::array::from_fn(|i| MultiTaylorModel::from_interval(x[i]));
+                let models = f_tm(&vars);
 
-    interval_newton_nd_all(domain, options, f_box, jac)
+                core::array::from_fn(|i| models[i].enclosure())
+            }
+        },
+        jac,
+    )
 }
 
 #[cfg(test)]
@@ -958,6 +1105,68 @@ mod tests {
             assert!((m[0] * m[0] - 1.0 + 0.1 * m[1]).abs() < 1e-10);
             assert!((m[1] * m[1] - 1.0 + 0.1 * m[2]).abs() < 1e-10);
             assert!((m[2] * m[2] - 1.0 + 0.1 * m[0]).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn hansen_sengupta_div_split_and_unique_skip_work_cleanly() {
+        // Decoupled quadratic system on [-2, 2]^2 where 0 ∈ M_ii on the initial box
+        // (m = (0, 0), F(m) = (-1, -1), J(X) = diag(2*[-2,2], 2*[-2,2])):
+        // Hansen–Sengupta `div_split` immediately splits BOTH axes in a single sweep
+        // into disjoint quadrants and isolates all 4 roots (±1, ±1) without misses!
+        let c2 = Interval::point(2.0_f64).unwrap();
+        let domain = [
+            Interval::from_bounds(-2.0, 2.0).unwrap(),
+            Interval::from_bounds(-2.0, 2.0).unwrap(),
+        ];
+
+        let mut box_evals_after_unique_box = 0_usize;
+        let single_root_dom = [
+            Interval::from_bounds(0.95, 1.05).unwrap(),
+            Interval::from_bounds(0.95, 1.05).unwrap(),
+        ];
+        let opts = IntervalNewtonOptions::default().with_x_tolerance(1e-14);
+
+        // On a small box around (1, 1), step 1 certifies Unique (1 box eval), and all
+        // subsequent quadratic refinement steps MUST skip f(x) box evaluation!
+        let one_root = interval_newton_nd_core(
+            single_root_dom,
+            opts,
+            |x, kind| {
+                if matches!(kind, EvalKind::Box) {
+                    box_evals_after_unique_box += 1;
+                }
+                [x[0].square() - Interval::ONE, x[1].square() - Interval::ONE]
+            },
+            |x| [[c2 * x[0], Interval::ZERO], [Interval::ZERO, c2 * x[1]]],
+        )
+        .unwrap();
+
+        assert_eq!(one_root.len(), 1);
+        assert!(one_root[0].is_unique());
+        assert_eq!(
+            box_evals_after_unique_box, 1,
+            "expected exactly 1 box eval of f(x) before uniqueness skips subsequent f(x) evals"
+        );
+
+        // Verify full [-2, 2]^2 split produces all 4 unique roots (±1, ±1).
+        let four_roots = interval_newton_nd_all(
+            domain,
+            opts,
+            |x| [x[0].square() - Interval::ONE, x[1].square() - Interval::ONE],
+            |x| [[c2 * x[0], Interval::ZERO], [Interval::ZERO, c2 * x[1]]],
+        )
+        .unwrap();
+
+        assert_eq!(four_roots.len(), 4);
+        assert!(four_roots.iter().all(RootBoxStatus::is_unique));
+
+        for (r, &(ex, ey)) in
+            four_roots
+                .iter()
+                .zip(&[(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)])
+        {
+            assert!(r.bounds()[0].contains(ex) && r.bounds()[1].contains(ey));
         }
     }
 }

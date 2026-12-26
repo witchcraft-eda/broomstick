@@ -26,12 +26,15 @@ mod tests;
 
 #[cfg(feature = "alloc")]
 pub use active_learning::{
-    ActiveLearningCriterion, AkMcsStatus, AkSsLevelSelection, ak_mcs_status, ak_ss_select_level,
-    select_ak_mcs_batch,
+    ActiveLearningCriterion, AkMcsStatus, AkSsLevelSelection, ak_mcs_status,
+    ak_mcs_status_with_criterion, ak_ss_select_level, select_ak_mcs_batch,
 };
 pub use active_learning::{bichon_eff, bichon_eff_scaled, echard_u};
 #[cfg(feature = "alloc")]
-pub use multi_objective::{EhviValue, ehvi_2d, ehvi_3d, hypervolume_2d, hypervolume_3d, qnehvi};
+pub use multi_objective::{
+    Ehvi2dCache, Ehvi3dCache, EhviValue, QnehviWorkspace, ehvi_2d, ehvi_3d, hypervolume_2d,
+    hypervolume_3d, qnehvi,
+};
 #[cfg(feature = "alloc")]
 pub use single::{
     ConstrainedAcquisitionValue, constrained_expected_improvement,

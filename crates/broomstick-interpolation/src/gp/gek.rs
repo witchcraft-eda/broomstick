@@ -8,9 +8,11 @@ use broomstick_core::{Arithmetic as _, Elementary as _, Float as _};
 use crate::Error;
 
 use super::fit::{
-    build_lml_weight_matrix, cholesky_lower, dot_unrolled8, inv_chol_diag, maximize_lml_lbfgs,
-    solve_lower, solve_lower_inv_diag, solve_upper_transpose,
+    LmlObjective, build_lml_weight_matrix_into, cholesky_lower_into, dot_unrolled8,
+    fill_inv_chol_diag, inv_chol_diag, maximize_lml_lbfgs, solve_lower, solve_lower_inv_diag,
+    solve_upper_transpose, solve_upper_transpose_inv_diag,
 };
+use super::kernel::{GekLmlScratch, KernelFamily};
 use super::{
     GpFitOptions, GpKernel, GpLmlGradient, GpPrediction, GpPredictionWithGradient, GpWorkspace,
 };
@@ -161,25 +163,23 @@ impl<'de> serde::Deserialize<'de> for GradientEnhancedGp {
     }
 }
 
+struct ValidatedGekInputs {
+    dim: usize,
+    n: usize,
+    points: Vec<f64>,
+    prior_mean: f64,
+    observations: Vec<f64>,
+}
+
 impl GradientEnhancedGp {
-    /// Fit a Gradient-Enhanced Kriging surrogate to sites `points`, scalar targets
-    /// `values`, and exact gradients `gradients` (`gradients[i].len() == dim`),
-    /// using covariance `kernel`, value observation noise variance `value_noise >= 0`,
-    /// and gradient observation noise variance `grad_noise >= 0`.
-    ///
-    /// # Errors
-    ///
-    /// Rejects empty or mismatched shapes, non-finite coordinates/values/gradients,
-    /// invalid kernel or negative noise variances, or a non-SPD block covariance
-    /// matrix.
-    pub fn fit(
+    fn validate_fit_inputs(
         points: &[&[f64]],
         values: &[f64],
         gradients: &[&[f64]],
-        kernel: GpKernel,
+        kernel: &GpKernel,
         value_noise: f64,
         grad_noise: f64,
-    ) -> Result<Self, Error> {
+    ) -> Result<ValidatedGekInputs, Error> {
         if !value_noise.is_finite()
             || value_noise < 0.0
             || !grad_noise.is_finite()
@@ -250,16 +250,150 @@ impl GradientEnhancedGp {
             observations.extend_from_slice(grad);
         }
 
-        Self::from_validated(
+        Ok(ValidatedGekInputs {
             dim,
             n,
-            flat,
+            points: flat,
             prior_mean,
             observations,
+        })
+    }
+
+    /// Fit a Gradient-Enhanced Kriging surrogate to sites `points`, scalar targets
+    /// `values`, and exact gradients `gradients` (`gradients[i].len() == dim`),
+    /// using covariance `kernel`, value observation noise variance `value_noise >= 0`,
+    /// and gradient observation noise variance `grad_noise >= 0`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty or mismatched shapes, non-finite coordinates/values/gradients,
+    /// invalid kernel or negative noise variances, or a non-SPD block covariance
+    /// matrix.
+    pub fn fit(
+        points: &[&[f64]],
+        values: &[f64],
+        gradients: &[&[f64]],
+        kernel: GpKernel,
+        value_noise: f64,
+        grad_noise: f64,
+    ) -> Result<Self, Error> {
+        let inp =
+            Self::validate_fit_inputs(points, values, gradients, &kernel, value_noise, grad_noise)?;
+
+        Self::from_validated(
+            inp.dim,
+            inp.n,
+            inp.points,
+            inp.prior_mean,
+            inp.observations,
             kernel,
             value_noise,
             grad_noise,
         )
+    }
+
+    /// Construct a [`GradientEnhancedGp`] directly from a pre-factored lower
+    /// Cholesky factor `chol_l` ($m \times m$, row-major, $m = n (d + 1)$) and
+    /// dual weight vector `alpha` (length $m$), avoiding an $O(m^3)$ covariance
+    /// refactorization.
+    ///
+    /// `points` is the flattened `n * dim` training matrix (row-major) and
+    /// `observations` is the stacked length-$m$ observation vector ordered per
+    /// site as `[y_i - prior_mean, df_i/dx_0, ..., df_i/dx_{d-1}]`. The log
+    /// marginal likelihood is computed directly in $O(m)$ from
+    /// `(observations, chol_l, alpha)`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects zero `dim` or empty sample set, mismatched buffer lengths or
+    /// arithmetic overflow, invalid `kernel`, negative noise variances, any
+    /// non-finite scalar or buffer entry, or a non-positive Cholesky diagonal entry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_fitted_parts(
+        dim: usize,
+        points: Vec<f64>,
+        observations: Vec<f64>,
+        prior_mean: f64,
+        kernel: GpKernel,
+        value_noise: f64,
+        grad_noise: f64,
+        chol_l: Vec<f64>,
+        alpha: Vec<f64>,
+    ) -> Result<Self, Error> {
+        if dim == 0 || points.is_empty() || !points.len().is_multiple_of(dim) {
+            return Err(Error::Shape);
+        }
+
+        if !prior_mean.is_finite()
+            || !value_noise.is_finite()
+            || value_noise < 0.0
+            || !grad_noise.is_finite()
+            || grad_noise < 0.0
+        {
+            return Err(Error::NonFinite);
+        }
+
+        kernel.validate(dim)?;
+
+        let n = points.len() / dim;
+        let stride = dim.checked_add(1).ok_or(Error::Shape)?;
+        let m = n.checked_mul(stride).ok_or(Error::Shape)?;
+        let expected_mat = m.checked_mul(m).ok_or(Error::Shape)?;
+
+        if observations.len() != m || chol_l.len() != expected_mat || alpha.len() != m {
+            return Err(Error::Shape);
+        }
+
+        if !points.iter().all(|v| v.is_finite())
+            || !observations.iter().all(|v| v.is_finite())
+            || !chol_l.iter().all(|v| v.is_finite())
+            || !alpha.iter().all(|v| v.is_finite())
+        {
+            return Err(Error::NonFinite);
+        }
+
+        let mut log_det_half = 0.0_f64;
+
+        for i in 0..m {
+            let diag = chol_l[i * m + i];
+
+            if diag <= 0.0 {
+                return Err(Error::Shape);
+            }
+
+            log_det_half += diag.ln();
+        }
+
+        let (inv_length_scales, inv_length_scales_sq) = kernel.inv_length_scales(dim);
+        let inv_chol_diag = inv_chol_diag(m, &chol_l);
+        let mut tmp = vec![0.0_f64; m];
+
+        solve_lower_inv_diag(m, &chol_l, &inv_chol_diag, &observations, &mut tmp);
+
+        let data_fit = dot_unrolled8(&tmp, &tmp);
+        let log_marginal_likelihood =
+            -0.5 * data_fit - log_det_half - 0.5 * (m as f64) * core::f64::consts::TAU.ln();
+
+        if !log_marginal_likelihood.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        Ok(Self {
+            dim,
+            n_points: n,
+            kernel,
+            value_noise,
+            grad_noise,
+            prior_mean,
+            points,
+            observations,
+            chol_l,
+            alpha,
+            log_marginal_likelihood,
+            inv_length_scales,
+            inv_length_scales_sq,
+            inv_chol_diag,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -275,65 +409,36 @@ impl GradientEnhancedGp {
     ) -> Result<Self, Error> {
         let stride = dim + 1;
         let m = n * stride;
-        let mut gram = vec![0.0_f64; m.checked_mul(m).ok_or(Error::Shape)?];
-        let mut block = vec![0.0_f64; stride * stride];
-        let mut u_buf = vec![0.0_f64; dim];
-        let mut g_buf = vec![0.0_f64; dim];
+        let mm = m.checked_mul(m).ok_or(Error::Shape)?;
+        let (inv_length_scales, inv_length_scales_sq) = kernel.inv_length_scales(dim);
 
-        for i in 0..n {
-            let pi = &points[i * dim..(i + 1) * dim];
-            let row0 = i * stride;
-
-            for j in i..n {
-                let pj = &points[j * dim..(j + 1) * dim];
-                let col0 = j * stride;
-
-                kernel.eval_gek_block(pi, pj, &mut block, &mut u_buf, &mut g_buf);
-
-                if i == j {
-                    for r in 0..stride {
-                        for c in 0..stride {
-                            let mut val = block[r * stride + c];
-
-                            if r == c {
-                                val += if r == 0 { value_noise } else { grad_noise };
-                            }
-
-                            gram[(row0 + r) * m + (col0 + c)] = val;
-                        }
-                    }
-                } else {
-                    for r in 0..stride {
-                        for c in 0..stride {
-                            let val = block[r * stride + c];
-                            gram[(row0 + r) * m + (col0 + c)] = val;
-                            gram[(col0 + c) * m + (row0 + r)] = val;
-                        }
-                    }
-                }
-            }
-        }
-
-        let chol_l = cholesky_lower(m, &gram)?;
+        let mut gram = vec![0.0_f64; mm];
+        let mut chol_l = vec![0.0_f64; mm];
+        let mut inv_chol_diag = vec![0.0_f64; m];
         let mut tmp = vec![0.0_f64; m];
         let mut alpha = vec![0.0_f64; m];
+        let mut block = vec![0.0_f64; stride * stride];
+        let mut g_buf = vec![0.0_f64; dim];
 
-        solve_lower(m, &chol_l, &observations, &mut tmp);
-        solve_upper_transpose(m, &chol_l, &tmp, &mut alpha);
-
-        let mut data_fit = 0.0_f64;
-        let mut log_det_half = 0.0_f64;
-
-        for i in 0..m {
-            data_fit += observations[i] * alpha[i];
-            log_det_half += chol_l[i * m + i].ln();
-        }
-
-        let log_marginal_likelihood =
-            -0.5 * data_fit - log_det_half - 0.5 * (m as f64) * core::f64::consts::TAU.ln();
-
-        let (inv_length_scales, inv_length_scales_sq) = kernel.inv_length_scales(dim);
-        let inv_chol_diag = inv_chol_diag(m, &chol_l);
+        let log_marginal_likelihood = factor_gek_gram_into(
+            dim,
+            n,
+            kernel.family(),
+            kernel.variance(),
+            &inv_length_scales,
+            &inv_length_scales_sq,
+            value_noise,
+            grad_noise,
+            &points,
+            &observations,
+            &mut block,
+            &mut g_buf,
+            &mut gram,
+            &mut chol_l,
+            &mut inv_chol_diag,
+            &mut tmp,
+            &mut alpha,
+        )?;
 
         Ok(Self {
             dim,
@@ -370,19 +475,22 @@ impl GradientEnhancedGp {
     ) -> Result<Self, Error> {
         options.validate()?;
 
-        let initial = Self::fit(
+        let inp = Self::validate_fit_inputs(
             points,
             values,
             gradients,
-            initial_kernel.clone(),
+            &initial_kernel,
             value_noise,
             grad_noise,
         )?;
-        let dim = initial.dim;
-        let n = initial.n_points;
-        let flat = initial.points;
-        let prior_mean = initial.prior_mean;
-        let observations = initial.observations;
+        let dim = inp.dim;
+        let n = inp.n;
+        let flat = inp.points;
+        let prior_mean = inp.prior_mean;
+        let observations = inp.observations;
+        let stride = dim + 1;
+        let m = n * stride;
+        let mm = m.checked_mul(m).ok_or(Error::Shape)?;
 
         let n_ls = initial_kernel.length_scale_count();
         let opt_noise = options.optimize_noise;
@@ -394,8 +502,8 @@ impl GradientEnhancedGp {
         lo.push(options.min_variance.ln());
         hi.push(options.max_variance.ln());
 
-        for m in 0..n_ls {
-            theta.push(initial_kernel.length_scale_at(m).ln());
+        for k in 0..n_ls {
+            theta.push(initial_kernel.length_scale_at(k).ln());
             lo.push(options.min_length_scale.ln());
             hi.push(options.max_length_scale.ln());
         }
@@ -410,38 +518,55 @@ impl GradientEnhancedGp {
             hi.push(options.max_noise.ln());
         }
 
-        maximize_lml_lbfgs(theta, &lo, &hi, &options, |params| {
-            let variance = params[0].exp();
-            let ls: Vec<f64> = params[1..=n_ls].iter().map(|&v| v.exp()).collect();
-            let (vn, gn) = if opt_noise {
-                (params[1 + n_ls].exp(), params[2 + n_ls].exp())
-            } else {
-                (value_noise, grad_noise)
-            };
-            let kernel = initial_kernel.with_params(variance, &ls);
-            let gek = Self::from_validated(
-                dim,
-                n,
-                flat.clone(),
-                prior_mean,
-                observations.clone(),
-                kernel,
-                vn,
-                gn,
-            )?;
-            let lml = gek.log_marginal_likelihood();
-            let g = gek.log_marginal_likelihood_gradient();
-            let mut g_vec = Vec::with_capacity(params.len());
+        let mut ws = GekLmlWorkspace {
+            dim,
+            n,
+            m,
+            family: initial_kernel.family(),
+            is_ard: initial_kernel.is_ard(),
+            n_ls,
+            opt_noise,
+            initial_value_noise: value_noise,
+            initial_grad_noise: grad_noise,
+            points: flat,
+            observations,
+            gram: vec![0.0_f64; mm],
+            chol_l: vec![0.0_f64; mm],
+            inv_diag: vec![0.0_f64; m],
+            tmp: vec![0.0_f64; m],
+            alpha: vec![0.0_f64; m],
+            w: vec![0.0_f64; mm],
+            block: vec![0.0_f64; stride * stride],
+            inv_l: vec![0.0_f64; dim],
+            inv_l2: vec![0.0_f64; dim],
+            g_buf: vec![0.0_f64; dim],
+            ls_buf: vec![0.0_f64; n_ls],
+            d_log_ls: vec![0.0_f64; n_ls],
+            lml_scratch: GekLmlScratch::new(dim),
+            variance: initial_kernel.variance(),
+            value_noise,
+            grad_noise,
+            lml: 0.0,
+        };
 
-            g_vec.push(g.d_log_variance);
-            g_vec.extend_from_slice(&g.d_log_length_scales);
+        let _ = maximize_lml_lbfgs(theta, &lo, &hi, &options, &mut ws)?;
+        let kernel = initial_kernel.with_params(ws.variance, &ws.ls_buf);
 
-            if opt_noise {
-                g_vec.push(g.d_log_noise_variance);
-                g_vec.push(g.d_log_grad_noise_variance);
-            }
-
-            Ok((gek, lml, g_vec))
+        Ok(Self {
+            dim,
+            n_points: n,
+            kernel,
+            value_noise: ws.value_noise,
+            grad_noise: ws.grad_noise,
+            prior_mean,
+            points: ws.points,
+            observations: ws.observations,
+            chol_l: ws.chol_l,
+            alpha: ws.alpha,
+            log_marginal_likelihood: ws.lml,
+            inv_length_scales: ws.inv_l,
+            inv_length_scales_sq: ws.inv_l2,
+            inv_chol_diag: ws.inv_diag,
         })
     }
 
@@ -473,6 +598,13 @@ impl GradientEnhancedGp {
         &self.kernel
     }
 
+    /// Sample mean subtracted from scalar value observations prior to conditioning.
+    #[inline]
+    #[must_use]
+    pub const fn prior_mean(&self) -> f64 {
+        self.prior_mean
+    }
+
     /// Value observation noise variance $\sigma_n^2$.
     #[inline]
     #[must_use]
@@ -485,6 +617,37 @@ impl GradientEnhancedGp {
     #[must_use]
     pub const fn grad_noise(&self) -> f64 {
         self.grad_noise
+    }
+
+    /// Flattened row-major `len() * dim()` training sites.
+    #[inline]
+    #[must_use]
+    pub fn points(&self) -> &[f64] {
+        &self.points
+    }
+
+    /// Stacked observation vector of length `len() * (dim() + 1)`, ordered per site
+    /// as `[y_i - prior_mean, df_i/dx_0, ..., df_i/dx_{d-1}]`.
+    #[inline]
+    #[must_use]
+    pub fn observations(&self) -> &[f64] {
+        &self.observations
+    }
+
+    /// Row-major `m × m` (`m = len() * (dim() + 1)`) lower Cholesky factor $L$
+    /// of the joint block covariance matrix.
+    #[inline]
+    #[must_use]
+    pub fn cholesky_factor(&self) -> &[f64] {
+        &self.chol_l
+    }
+
+    /// Dual weight vector $\boldsymbol{\alpha} = K_{\text{gek}}^{-1} \mathbf{y}_{\text{obs}}$
+    /// of length `m = len() * (dim() + 1)`.
+    #[inline]
+    #[must_use]
+    pub fn alpha(&self) -> &[f64] {
+        &self.alpha
     }
 
     /// Joint value+gradient log marginal likelihood $\log p(\mathbf{y}, \nabla \mathbf{y} \mid X)$.
@@ -500,78 +663,43 @@ impl GradientEnhancedGp {
     pub fn log_marginal_likelihood_gradient(&self) -> GpLmlGradient {
         let d = self.dim;
         let n = self.n_points;
-        let stride = d + 1;
-        let m = n * stride;
-        let w = build_lml_weight_matrix(m, &self.chol_l, &self.alpha);
-        let is_ard = self.kernel.is_ard();
-        let n_ls = self.kernel.length_scale_count();
+        let m = n * (d + 1);
+        let mut w = vec![0.0_f64; m * m];
+        let mut buf = vec![0.0_f64; m];
 
-        let mut d_log_var = 0.0_f64;
-        let mut d_log_ls = vec![0.0_f64; n_ls];
-        let mut d_log_vnoise = 0.0_f64;
-        let mut d_log_gnoise = 0.0_f64;
+        build_lml_weight_matrix_into(
+            m,
+            &self.chol_l,
+            &self.alpha,
+            &self.inv_chol_diag,
+            &mut buf,
+            &mut w,
+        );
 
-        let mut block = vec![0.0_f64; stride * stride];
-        let mut dblock = vec![0.0_f64; stride * stride];
-        let mut u_buf = vec![0.0_f64; d];
-        let mut g_buf = vec![0.0_f64; d];
-
-        for i in 0..n {
-            let pi = &self.points[i * d..(i + 1) * d];
-            let row0 = i * stride;
-
-            d_log_vnoise += w[row0 * m + row0] * self.value_noise;
-
-            for r in 1..stride {
-                let idx = row0 + r;
-                d_log_gnoise += w[idx * m + idx] * self.grad_noise;
-            }
-
-            for j in i..n {
-                let pj = &self.points[j * d..(j + 1) * d];
-                let col0 = j * stride;
-                let sym = if i == j { 1.0 } else { 2.0 };
-
-                self.kernel
-                    .eval_gek_block(pi, pj, &mut block, &mut u_buf, &mut g_buf);
-
-                let mut var_dot = 0.0_f64;
-
-                for r in 0..stride {
-                    for c in 0..stride {
-                        var_dot += w[(row0 + r) * m + (col0 + c)] * block[r * stride + c];
-                    }
-                }
-
-                d_log_var += sym * var_dot;
-
-                for axis_m in 0..d {
-                    self.kernel
-                        .eval_gek_block_d_log_l(pi, pj, axis_m, &mut dblock, &mut g_buf);
-
-                    let mut ls_dot = 0.0_f64;
-
-                    for r in 0..stride {
-                        for c in 0..stride {
-                            ls_dot += w[(row0 + r) * m + (col0 + c)] * dblock[r * stride + c];
-                        }
-                    }
-
-                    let slot = if is_ard { axis_m } else { 0 };
-                    d_log_ls[slot] += sym * ls_dot;
-                }
-            }
-        }
-
-        for g in &mut d_log_ls {
-            *g *= 0.5;
-        }
+        let mut d_log_ls = vec![0.0_f64; self.kernel.length_scale_count()];
+        let mut scratch = GekLmlScratch::new(d);
+        let (d_log_variance, d_log_noise_variance, d_log_grad_noise_variance) =
+            compute_gek_lml_gradient_into(
+                d,
+                n,
+                self.kernel.family(),
+                self.kernel.variance(),
+                self.kernel.is_ard(),
+                &self.inv_length_scales,
+                &self.inv_length_scales_sq,
+                self.value_noise,
+                self.grad_noise,
+                &self.points,
+                &w,
+                &mut scratch,
+                &mut d_log_ls,
+            );
 
         GpLmlGradient {
-            d_log_variance: 0.5 * d_log_var,
+            d_log_variance,
             d_log_length_scales: d_log_ls,
-            d_log_noise_variance: 0.5 * d_log_vnoise,
-            d_log_grad_noise_variance: 0.5 * d_log_gnoise,
+            d_log_noise_variance,
+            d_log_grad_noise_variance,
         }
     }
 
@@ -849,5 +977,248 @@ impl GradientEnhancedGp {
         }
 
         out
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn factor_gek_gram_into(
+    dim: usize,
+    n: usize,
+    family: KernelFamily,
+    var: f64,
+    inv_l: &[f64],
+    inv_l2: &[f64],
+    value_noise: f64,
+    grad_noise: f64,
+    points: &[f64],
+    observations: &[f64],
+    block: &mut [f64],
+    g_buf: &mut [f64],
+    gram: &mut [f64],
+    chol_l: &mut [f64],
+    inv_diag: &mut [f64],
+    tmp: &mut [f64],
+    alpha: &mut [f64],
+) -> Result<f64, Error> {
+    let stride = dim + 1;
+    let m = n * stride;
+
+    for i in 0..n {
+        let pi = &points[i * dim..(i + 1) * dim];
+        let row0 = i * stride;
+
+        for j in i..n {
+            let pj = &points[j * dim..(j + 1) * dim];
+            let col0 = j * stride;
+
+            GpKernel::eval_gek_block_precomputed(family, var, inv_l, inv_l2, pi, pj, block, g_buf);
+
+            if i == j {
+                for r in 0..stride {
+                    for c in 0..stride {
+                        let mut val = block[r * stride + c];
+
+                        if r == c {
+                            val += if r == 0 { value_noise } else { grad_noise };
+                        }
+
+                        gram[(row0 + r) * m + (col0 + c)] = val;
+                    }
+                }
+            } else {
+                for r in 0..stride {
+                    for c in 0..stride {
+                        let val = block[r * stride + c];
+                        gram[(row0 + r) * m + (col0 + c)] = val;
+                        gram[(col0 + c) * m + (row0 + r)] = val;
+                    }
+                }
+            }
+        }
+    }
+
+    cholesky_lower_into(m, gram, chol_l)?;
+    fill_inv_chol_diag(m, chol_l, inv_diag);
+    solve_lower_inv_diag(m, chol_l, inv_diag, observations, tmp);
+    solve_upper_transpose_inv_diag(m, chol_l, inv_diag, tmp, alpha);
+
+    let data_fit = dot_unrolled8(tmp, tmp);
+    let mut log_det_half = 0.0_f64;
+
+    for i in 0..m {
+        log_det_half += chol_l[i * m + i].ln();
+    }
+
+    Ok(-0.5 * data_fit - log_det_half - 0.5 * (m as f64) * core::f64::consts::TAU.ln())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_gek_lml_gradient_into(
+    dim: usize,
+    n: usize,
+    family: KernelFamily,
+    var: f64,
+    is_ard: bool,
+    inv_l: &[f64],
+    inv_l2: &[f64],
+    value_noise: f64,
+    grad_noise: f64,
+    points: &[f64],
+    w: &[f64],
+    scratch: &mut GekLmlScratch,
+    d_log_ls: &mut [f64],
+) -> (f64, f64, f64) {
+    let stride = dim + 1;
+    let m = n * stride;
+
+    let mut d_log_var = 0.0_f64;
+    let mut d_log_vnoise = 0.0_f64;
+    let mut d_log_gnoise = 0.0_f64;
+    d_log_ls.fill(0.0);
+
+    for i in 0..n {
+        let pi = &points[i * dim..(i + 1) * dim];
+        let row0 = i * stride;
+
+        d_log_vnoise += w[row0 * m + row0] * value_noise;
+
+        for r in 1..stride {
+            let idx = row0 + r;
+            d_log_gnoise += w[idx * m + idx] * grad_noise;
+        }
+
+        for j in i..n {
+            let pj = &points[j * dim..(j + 1) * dim];
+            let col0 = j * stride;
+            let sym = if i == j { 1.0 } else { 2.0 };
+
+            let var_dot = GpKernel::accumulate_gek_lml_block(
+                family, var, is_ard, inv_l, inv_l2, pi, pj, w, m, row0, col0, true, true, sym,
+                d_log_ls, scratch,
+            );
+
+            d_log_var += sym * var_dot;
+        }
+    }
+
+    for g in d_log_ls.iter_mut() {
+        *g *= 0.5;
+    }
+
+    (0.5 * d_log_var, 0.5 * d_log_vnoise, 0.5 * d_log_gnoise)
+}
+
+struct GekLmlWorkspace {
+    dim: usize,
+    n: usize,
+    m: usize,
+    family: KernelFamily,
+    is_ard: bool,
+    n_ls: usize,
+    opt_noise: bool,
+    initial_value_noise: f64,
+    initial_grad_noise: f64,
+    points: Vec<f64>,
+    observations: Vec<f64>,
+    gram: Vec<f64>,
+    chol_l: Vec<f64>,
+    inv_diag: Vec<f64>,
+    tmp: Vec<f64>,
+    alpha: Vec<f64>,
+    w: Vec<f64>,
+    block: Vec<f64>,
+    inv_l: Vec<f64>,
+    inv_l2: Vec<f64>,
+    g_buf: Vec<f64>,
+    ls_buf: Vec<f64>,
+    d_log_ls: Vec<f64>,
+    lml_scratch: GekLmlScratch,
+    variance: f64,
+    value_noise: f64,
+    grad_noise: f64,
+    lml: f64,
+}
+
+impl LmlObjective for GekLmlWorkspace {
+    fn eval_value(&mut self, theta: &[f64]) -> Result<f64, Error> {
+        self.variance = theta[0].exp();
+
+        for (slot, &log_l) in self.ls_buf.iter_mut().zip(&theta[1..=self.n_ls]) {
+            *slot = log_l.exp();
+        }
+
+        if self.opt_noise {
+            self.value_noise = theta[1 + self.n_ls].exp();
+            self.grad_noise = theta[2 + self.n_ls].exp();
+        } else {
+            self.value_noise = self.initial_value_noise;
+            self.grad_noise = self.initial_grad_noise;
+        }
+
+        GpKernel::fill_inv_length_scales_from_slice(
+            self.is_ard,
+            &self.ls_buf,
+            &mut self.inv_l,
+            &mut self.inv_l2,
+        );
+
+        let lml = factor_gek_gram_into(
+            self.dim,
+            self.n,
+            self.family,
+            self.variance,
+            &self.inv_l,
+            &self.inv_l2,
+            self.value_noise,
+            self.grad_noise,
+            &self.points,
+            &self.observations,
+            &mut self.block,
+            &mut self.g_buf,
+            &mut self.gram,
+            &mut self.chol_l,
+            &mut self.inv_diag,
+            &mut self.tmp,
+            &mut self.alpha,
+        )?;
+
+        self.lml = lml;
+
+        Ok(lml)
+    }
+
+    fn eval_grad(&mut self, _theta: &[f64], grad: &mut [f64]) {
+        build_lml_weight_matrix_into(
+            self.m,
+            &self.chol_l,
+            &self.alpha,
+            &self.inv_diag,
+            &mut self.tmp,
+            &mut self.w,
+        );
+
+        let (d_log_var, d_log_vnoise, d_log_gnoise) = compute_gek_lml_gradient_into(
+            self.dim,
+            self.n,
+            self.family,
+            self.variance,
+            self.is_ard,
+            &self.inv_l,
+            &self.inv_l2,
+            self.value_noise,
+            self.grad_noise,
+            &self.points,
+            &self.w,
+            &mut self.lml_scratch,
+            &mut self.d_log_ls,
+        );
+
+        grad[0] = d_log_var;
+        grad[1..=self.n_ls].copy_from_slice(&self.d_log_ls);
+
+        if self.opt_noise {
+            grad[1 + self.n_ls] = d_log_vnoise;
+            grad[2 + self.n_ls] = d_log_gnoise;
+        }
     }
 }

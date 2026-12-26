@@ -804,3 +804,657 @@ fn multi_fidelity_gek_small_smoke_miri() {
     assert!((pred.mean - 1.1).abs() < 1e-2);
     assert!(pred.variance >= 0.0);
 }
+
+#[test]
+fn fused_gek_and_mf_gek_lml_gradients_match_reference_to_1e_12() {
+    use super::fit::build_lml_weight_matrix;
+
+    let pts_owned = halton_points::<4>(7, -0.85, 0.85);
+    let pts: Vec<&[f64]> = pts_owned.iter().map(|p| p.as_slice()).collect();
+
+    let eval_f = |x: &[f64]| -> (f64, [f64; 4]) {
+        let v = (1.1 * x[0]).sin() * (0.7 * x[1]).cos()
+            + 0.5 * (0.9 * x[2] - 0.6 * x[3]).exp()
+            + 0.3 * x[0] * x[3];
+        let g = [
+            1.1 * (1.1 * x[0]).cos() * (0.7 * x[1]).cos() + 0.3 * x[3],
+            -0.7 * (1.1 * x[0]).sin() * (0.7 * x[1]).sin(),
+            0.45 * (0.9 * x[2] - 0.6 * x[3]).exp(),
+            -0.3 * (0.9 * x[2] - 0.6 * x[3]).exp() + 0.3 * x[0],
+        ];
+        (v, g)
+    };
+
+    let mut ys = Vec::new();
+    let mut gs_owned = Vec::new();
+
+    for p in &pts_owned {
+        let (v, g) = eval_f(p);
+        ys.push(v);
+        gs_owned.push(g);
+    }
+
+    let gs: Vec<&[f64]> = gs_owned.iter().map(|g| g.as_slice()).collect();
+
+    let all_kernels = [
+        GpKernel::SquaredExponential {
+            length_scale: 1.15,
+            variance: 1.4,
+        },
+        GpKernel::Matern32 {
+            length_scale: 0.95,
+            variance: 1.2,
+        },
+        GpKernel::Matern52 {
+            length_scale: 1.3,
+            variance: 0.9,
+        },
+        GpKernel::ArdSquaredExponential {
+            length_scales: vec![0.7, 1.1, 1.4, 1.9],
+            variance: 1.4,
+        },
+        GpKernel::ArdMatern32 {
+            length_scales: vec![0.7, 1.1, 1.4, 1.9],
+            variance: 1.2,
+        },
+        GpKernel::ArdMatern52 {
+            length_scales: vec![0.7, 1.1, 1.4, 1.9],
+            variance: 0.9,
+        },
+    ];
+
+    // 1. Verify GradientEnhancedGp fused LML gradient vs reference eval_gek_block_d_log_l.
+    for kernel in &all_kernels {
+        let gek = GradientEnhancedGp::fit(&pts, &ys, &gs, kernel.clone(), 1e-4, 2e-4).unwrap();
+        let fused = gek.log_marginal_likelihood_gradient();
+
+        let d = gek.dim();
+        let n = gek.len();
+        let stride = d + 1;
+        let m = n * stride;
+        let w = build_lml_weight_matrix(m, gek.cholesky_factor(), gek.alpha());
+        let is_ard = kernel.is_ard();
+        let mut ref_var = 0.0_f64;
+        let mut ref_ls = vec![0.0_f64; kernel.length_scale_count()];
+        let mut block = vec![0.0_f64; stride * stride];
+        let mut dblock = vec![0.0_f64; stride * stride];
+        let mut u_buf = vec![0.0_f64; d];
+        let mut g_buf = vec![0.0_f64; d];
+
+        for i in 0..n {
+            let pi = &gek.points()[i * d..(i + 1) * d];
+            let row0 = i * stride;
+
+            for j in i..n {
+                let pj = &gek.points()[j * d..(j + 1) * d];
+                let col0 = j * stride;
+                let sym = if i == j { 1.0 } else { 2.0 };
+
+                kernel.eval_gek_block(pi, pj, &mut block, &mut u_buf, &mut g_buf);
+
+                let mut vdot = 0.0_f64;
+
+                for r in 0..stride {
+                    for c in 0..stride {
+                        vdot += w[(row0 + r) * m + (col0 + c)] * block[r * stride + c];
+                    }
+                }
+
+                ref_var += sym * vdot;
+
+                for axis_m in 0..d {
+                    kernel.eval_gek_block_d_log_l(pi, pj, axis_m, &mut dblock, &mut g_buf);
+
+                    let mut ldot = 0.0_f64;
+
+                    for r in 0..stride {
+                        for c in 0..stride {
+                            ldot += w[(row0 + r) * m + (col0 + c)] * dblock[r * stride + c];
+                        }
+                    }
+
+                    let slot = if is_ard { axis_m } else { 0 };
+                    ref_ls[slot] += sym * ldot;
+                }
+            }
+        }
+
+        ref_var *= 0.5;
+
+        for g in &mut ref_ls {
+            *g *= 0.5;
+        }
+
+        let var_rel = (fused.d_log_variance - ref_var).abs() / ref_var.abs().max(1.0);
+        assert!(
+            var_rel < 1e-12,
+            "GEK d_log_var parity failed for {kernel:?}: fused={}, ref={}, rel={var_rel:e}",
+            fused.d_log_variance,
+            ref_var
+        );
+
+        for (axis, (&fg, &rg)) in fused.d_log_length_scales.iter().zip(&ref_ls).enumerate() {
+            let rel = (fg - rg).abs() / rg.abs().max(1.0);
+            assert!(
+                rel < 1e-12,
+                "GEK d_log_l[{axis}] parity failed for {kernel:?}: fused={fg}, ref={rg}, rel={rel:e}"
+            );
+        }
+    }
+
+    // 2. Verify MultiFidelityGek fused LML gradient vs reference across all kernel families
+    //    and all 4 (low_has_grad, high_has_grad) combinations, including a shared low/high site.
+    let low_owned = pts_owned[..5].to_vec();
+    let mut high_owned = pts_owned[4..7].to_vec();
+    // Site 4 is shared between low and high (tests r == 0 in LH cross-block!).
+    high_owned[0] = low_owned[4];
+
+    let low_pts: Vec<&[f64]> = low_owned.iter().map(|p| p.as_slice()).collect();
+    let high_pts: Vec<&[f64]> = high_owned.iter().map(|p| p.as_slice()).collect();
+
+    let low_y = &ys[..5];
+    let low_g = &gs[..5];
+    let high_y: Vec<f64> = high_owned
+        .iter()
+        .map(|p| 1.45 * eval_f(p).0 + 0.2 * p[0])
+        .collect();
+    let high_g_owned: Vec<[f64; 4]> = high_owned
+        .iter()
+        .map(|p| {
+            let g = eval_f(p).1;
+            [1.45 * g[0] + 0.2, 1.45 * g[1], 1.45 * g[2], 1.45 * g[3]]
+        })
+        .collect();
+    let high_g: Vec<&[f64]> = high_g_owned.iter().map(|g| g.as_slice()).collect();
+
+    let combos = [(false, false), (true, false), (false, true), (true, true)];
+
+    for (low_has_grad, high_has_grad) in combos {
+        let obs_l = if low_has_grad {
+            FidelityObservations::with_gradients(&low_pts, low_y, low_g, 1e-4, 2e-4)
+        } else {
+            FidelityObservations::values_only(&low_pts, low_y, 1e-4)
+        };
+        let obs_h = if high_has_grad {
+            FidelityObservations::with_gradients(&high_pts, &high_y, &high_g, 3e-4, 4e-4)
+        } else {
+            FidelityObservations::values_only(&high_pts, &high_y, 3e-4)
+        };
+
+        for (k_idx, lk) in all_kernels.iter().enumerate() {
+            let dk = &all_kernels[(k_idx + 2) % all_kernels.len()];
+            let rho = 1.35;
+            let mf = MultiFidelityGek::fit(obs_l, obs_h, lk.clone(), dk.clone(), rho).unwrap();
+            let fused = mf.log_marginal_likelihood_gradient();
+
+            let d = mf.dim();
+            let full_s = d + 1;
+            let s_low = if low_has_grad { full_s } else { 1 };
+            let s_high = if high_has_grad { full_s } else { 1 };
+            let m_low = mf.low_len() * s_low;
+            let m = m_low + mf.high_len() * s_high;
+            let w = build_lml_weight_matrix(m, mf.cholesky_factor(), mf.alpha());
+            let rho2 = rho * rho;
+
+            let mut ref_d_rho = 0.0_f64;
+            let mut ref_low_var = 0.0_f64;
+            let mut ref_low_ls = vec![0.0_f64; lk.length_scale_count()];
+            let mut ref_disc_var = 0.0_f64;
+            let mut ref_disc_ls = vec![0.0_f64; dk.length_scale_count()];
+            let mut block = vec![0.0_f64; full_s * full_s];
+            let mut dblock = vec![0.0_f64; full_s * full_s];
+            let mut u_buf = vec![0.0_f64; d];
+            let mut g_buf = vec![0.0_f64; d];
+
+            let mut high_alpha_sum = 0.0_f64;
+
+            for j in 0..mf.high_len() {
+                high_alpha_sum += mf.alpha()[m_low + j * s_high];
+            }
+
+            let mean_d_rho = mf.low_prior_mean() * high_alpha_sum;
+
+            for i in 0..mf.low_len() {
+                let row0 = i * s_low;
+
+                for j in i..mf.low_len() {
+                    let col0 = j * s_low;
+                    let sym = if i == j { 1.0 } else { 2.0 };
+                    lk.eval_gek_block(low_pts[i], low_pts[j], &mut block, &mut u_buf, &mut g_buf);
+
+                    let mut dot = 0.0_f64;
+
+                    for r in 0..s_low {
+                        for c in 0..s_low {
+                            dot += w[(row0 + r) * m + (col0 + c)] * block[r * full_s + c];
+                        }
+                    }
+
+                    ref_low_var += sym * dot;
+
+                    for axis_m in 0..d {
+                        lk.eval_gek_block_d_log_l(
+                            low_pts[i],
+                            low_pts[j],
+                            axis_m,
+                            &mut dblock,
+                            &mut g_buf,
+                        );
+
+                        let mut ldot = 0.0_f64;
+
+                        for r in 0..s_low {
+                            for c in 0..s_low {
+                                ldot += w[(row0 + r) * m + (col0 + c)] * dblock[r * full_s + c];
+                            }
+                        }
+
+                        let slot = if lk.is_ard() { axis_m } else { 0 };
+                        ref_low_ls[slot] += sym * ldot;
+                    }
+                }
+            }
+
+            for (i, &pi) in low_pts.iter().enumerate() {
+                let row0 = i * s_low;
+
+                for (j, &pj) in high_pts.iter().enumerate() {
+                    let col0 = m_low + j * s_high;
+                    lk.eval_gek_block(pi, pj, &mut block, &mut u_buf, &mut g_buf);
+
+                    let mut dot = 0.0_f64;
+
+                    for r in 0..s_low {
+                        for c in 0..s_high {
+                            dot += w[(row0 + r) * m + (col0 + c)] * block[r * full_s + c];
+                        }
+                    }
+
+                    ref_d_rho += 2.0 * dot;
+                    ref_low_var += 2.0 * rho * dot;
+
+                    for axis_m in 0..d {
+                        lk.eval_gek_block_d_log_l(pi, pj, axis_m, &mut dblock, &mut g_buf);
+
+                        let mut ldot = 0.0_f64;
+
+                        for r in 0..s_low {
+                            for c in 0..s_high {
+                                ldot += w[(row0 + r) * m + (col0 + c)] * dblock[r * full_s + c];
+                            }
+                        }
+
+                        let slot = if lk.is_ard() { axis_m } else { 0 };
+                        ref_low_ls[slot] += 2.0 * rho * ldot;
+                    }
+                }
+            }
+
+            for i in 0..mf.high_len() {
+                let row0 = m_low + i * s_high;
+
+                for j in i..mf.high_len() {
+                    let col0 = m_low + j * s_high;
+                    let sym = if i == j { 1.0 } else { 2.0 };
+                    lk.eval_gek_block(high_pts[i], high_pts[j], &mut block, &mut u_buf, &mut g_buf);
+
+                    let mut dot_l = 0.0_f64;
+
+                    for r in 0..s_high {
+                        for c in 0..s_high {
+                            dot_l += w[(row0 + r) * m + (col0 + c)] * block[r * full_s + c];
+                        }
+                    }
+
+                    ref_d_rho += sym * 2.0 * rho * dot_l;
+                    ref_low_var += sym * rho2 * dot_l;
+
+                    for axis_m in 0..d {
+                        lk.eval_gek_block_d_log_l(
+                            high_pts[i],
+                            high_pts[j],
+                            axis_m,
+                            &mut dblock,
+                            &mut g_buf,
+                        );
+
+                        let mut ldot = 0.0_f64;
+
+                        for r in 0..s_high {
+                            for c in 0..s_high {
+                                ldot += w[(row0 + r) * m + (col0 + c)] * dblock[r * full_s + c];
+                            }
+                        }
+
+                        let slot = if lk.is_ard() { axis_m } else { 0 };
+                        ref_low_ls[slot] += sym * rho2 * ldot;
+                    }
+
+                    dk.eval_gek_block(high_pts[i], high_pts[j], &mut block, &mut u_buf, &mut g_buf);
+
+                    let mut dot_d = 0.0_f64;
+
+                    for r in 0..s_high {
+                        for c in 0..s_high {
+                            dot_d += w[(row0 + r) * m + (col0 + c)] * block[r * full_s + c];
+                        }
+                    }
+
+                    ref_disc_var += sym * dot_d;
+
+                    for axis_m in 0..d {
+                        dk.eval_gek_block_d_log_l(
+                            high_pts[i],
+                            high_pts[j],
+                            axis_m,
+                            &mut dblock,
+                            &mut g_buf,
+                        );
+
+                        let mut ddot = 0.0_f64;
+
+                        for r in 0..s_high {
+                            for c in 0..s_high {
+                                ddot += w[(row0 + r) * m + (col0 + c)] * dblock[r * full_s + c];
+                            }
+                        }
+
+                        let slot = if dk.is_ard() { axis_m } else { 0 };
+                        ref_disc_ls[slot] += sym * ddot;
+                    }
+                }
+            }
+
+            ref_d_rho = 0.5 * ref_d_rho + mean_d_rho;
+            ref_low_var *= 0.5;
+            ref_disc_var *= 0.5;
+
+            for g in &mut ref_low_ls {
+                *g *= 0.5;
+            }
+
+            for g in &mut ref_disc_ls {
+                *g *= 0.5;
+            }
+
+            let rel_rho = (fused.d_rho - ref_d_rho).abs() / ref_d_rho.abs().max(1.0);
+            assert!(
+                rel_rho < 1e-12,
+                "MF-GEK d_rho mismatch ({low_has_grad},{high_has_grad}) {lk:?}/{dk:?}: {} vs {ref_d_rho} (rel={rel_rho:e})",
+                fused.d_rho
+            );
+
+            let rel_lvar =
+                (fused.low.d_log_variance - ref_low_var).abs() / ref_low_var.abs().max(1.0);
+            assert!(rel_lvar < 1e-12, "MF-GEK low_var rel={rel_lvar:e}");
+
+            let rel_dvar = (fused.discrepancy.d_log_variance - ref_disc_var).abs()
+                / ref_disc_var.abs().max(1.0);
+            assert!(rel_dvar < 1e-12, "MF-GEK disc_var rel={rel_dvar:e}");
+
+            for (m_idx, (&fg, &rg)) in fused
+                .low
+                .d_log_length_scales
+                .iter()
+                .zip(&ref_low_ls)
+                .enumerate()
+            {
+                let rel = (fg - rg).abs() / rg.abs().max(1.0);
+                assert!(
+                    rel < 1e-12,
+                    "MF-GEK low_ls[{m_idx}] mismatch ({low_has_grad},{high_has_grad}) {lk:?}: {fg} vs {rg} (rel={rel:e})"
+                );
+            }
+
+            for (m_idx, (&fg, &rg)) in fused
+                .discrepancy
+                .d_log_length_scales
+                .iter()
+                .zip(&ref_disc_ls)
+                .enumerate()
+            {
+                let rel = (fg - rg).abs() / rg.abs().max(1.0);
+                assert!(
+                    rel < 1e-12,
+                    "MF-GEK disc_ls[{m_idx}] mismatch ({low_has_grad},{high_has_grad}) {dk:?}: {fg} vs {rg} (rel={rel:e})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn gp_and_gek_from_fitted_parts_round_trip_and_validation() {
+    let pts_owned = halton_points::<3>(8, -0.8, 0.8);
+    let pts: Vec<&[f64]> = pts_owned.iter().map(|p| p.as_slice()).collect();
+    let mut ys = Vec::new();
+    let mut gs_owned = Vec::new();
+
+    for p in &pts_owned {
+        ys.push((0.9 * p[0]).sin() + 0.5 * p[1] * p[2]);
+        gs_owned.push([0.9 * (0.9 * p[0]).cos(), 0.5 * p[2], 0.5 * p[1]]);
+    }
+
+    let gs: Vec<&[f64]> = gs_owned.iter().map(|g| g.as_slice()).collect();
+    let kernel = GpKernel::ArdMatern52 {
+        length_scales: vec![0.9, 1.2, 1.5],
+        variance: 1.3,
+    };
+    let query = [0.12, -0.34, 0.27];
+
+    // GP round-trip.
+    let gp = GaussianProcess::fit(&pts, &ys, kernel.clone(), 1e-5).unwrap();
+    let gp_rt = GaussianProcess::from_fitted_parts(
+        gp.dim(),
+        gp.points().to_vec(),
+        gp.centered_y().to_vec(),
+        gp.prior_mean(),
+        gp.kernel().clone(),
+        gp.noise_variance(),
+        gp.cholesky_factor().to_vec(),
+        gp.alpha().to_vec(),
+    )
+    .unwrap();
+
+    assert_eq!(gp, gp_rt);
+    assert_eq!(gp.predict(&query).unwrap(), gp_rt.predict(&query).unwrap());
+    assert_eq!(
+        gp.predict_with_gradient(&query).unwrap(),
+        gp_rt.predict_with_gradient(&query).unwrap()
+    );
+    assert_eq!(
+        gp.log_marginal_likelihood_gradient(),
+        gp_rt.log_marginal_likelihood_gradient()
+    );
+
+    // GP validation errors.
+    assert!(
+        GaussianProcess::from_fitted_parts(
+            0,
+            gp.points().to_vec(),
+            gp.centered_y().to_vec(),
+            gp.prior_mean(),
+            kernel.clone(),
+            1e-5,
+            gp.cholesky_factor().to_vec(),
+            gp.alpha().to_vec(),
+        )
+        .is_err()
+    );
+    assert!(
+        GaussianProcess::from_fitted_parts(
+            gp.dim(),
+            gp.points().to_vec(),
+            gp.centered_y().to_vec(),
+            gp.prior_mean(),
+            kernel.clone(),
+            -1e-5,
+            gp.cholesky_factor().to_vec(),
+            gp.alpha().to_vec(),
+        )
+        .is_err()
+    );
+    let mut bad_l = gp.cholesky_factor().to_vec();
+    bad_l[0] = 0.0;
+    assert!(
+        GaussianProcess::from_fitted_parts(
+            gp.dim(),
+            gp.points().to_vec(),
+            gp.centered_y().to_vec(),
+            gp.prior_mean(),
+            kernel.clone(),
+            1e-5,
+            bad_l,
+            gp.alpha().to_vec(),
+        )
+        .is_err()
+    );
+
+    // GEK round-trip.
+    let gek = GradientEnhancedGp::fit(&pts, &ys, &gs, kernel.clone(), 1e-5, 2e-5).unwrap();
+    let gek_rt = GradientEnhancedGp::from_fitted_parts(
+        gek.dim(),
+        gek.points().to_vec(),
+        gek.observations().to_vec(),
+        gek.prior_mean(),
+        gek.kernel().clone(),
+        gek.value_noise(),
+        gek.grad_noise(),
+        gek.cholesky_factor().to_vec(),
+        gek.alpha().to_vec(),
+    )
+    .unwrap();
+
+    assert_eq!(gek, gek_rt);
+    assert_eq!(
+        gek.predict(&query).unwrap(),
+        gek_rt.predict(&query).unwrap()
+    );
+    assert_eq!(
+        gek.predict_with_gradient(&query).unwrap(),
+        gek_rt.predict_with_gradient(&query).unwrap()
+    );
+    assert_eq!(
+        gek.log_marginal_likelihood_gradient(),
+        gek_rt.log_marginal_likelihood_gradient()
+    );
+
+    // GEK validation errors.
+    let mut nan_alpha = gek.alpha().to_vec();
+    nan_alpha[0] = f64::NAN;
+    assert!(
+        GradientEnhancedGp::from_fitted_parts(
+            gek.dim(),
+            gek.points().to_vec(),
+            gek.observations().to_vec(),
+            gek.prior_mean(),
+            kernel.clone(),
+            1e-5,
+            2e-5,
+            gek.cholesky_factor().to_vec(),
+            nan_alpha,
+        )
+        .is_err()
+    );
+    let mut bad_gek_l = gek.cholesky_factor().to_vec();
+    bad_gek_l[0] = -1.0;
+    assert!(
+        GradientEnhancedGp::from_fitted_parts(
+            gek.dim(),
+            gek.points().to_vec(),
+            gek.observations().to_vec(),
+            gek.prior_mean(),
+            kernel,
+            1e-5,
+            2e-5,
+            bad_gek_l,
+            gek.alpha().to_vec(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn fit_mle_and_weight_matrix_preserve_exact_invariants() {
+    use super::fit::{build_lml_weight_matrix, solve_lower, solve_upper_transpose};
+
+    let pts_owned = halton_points::<3>(10, -0.8, 0.8);
+    let pts: Vec<&[f64]> = pts_owned.iter().map(|p| p.as_slice()).collect();
+    let mut ys = Vec::new();
+    let mut gs_owned = Vec::new();
+
+    for p in &pts_owned {
+        let v = (1.1 * p[0]).sin() + 0.5 * (0.8 * p[1]).cos() + 0.2 * p[2] * p[2];
+        let g = [
+            1.1 * (1.1 * p[0]).cos(),
+            -0.4 * (0.8 * p[1]).sin(),
+            0.4 * p[2],
+        ];
+        ys.push(v);
+        gs_owned.push(g);
+    }
+
+    let gs: Vec<&[f64]> = gs_owned.iter().map(|g| g.as_slice()).collect();
+    let init = GpKernel::ArdMatern52 {
+        length_scales: vec![0.5, 0.5, 0.5],
+        variance: 0.5,
+    };
+
+    // Verify weight matrix W = alpha * alpha^T - K^{-1} matches naive column solves.
+    let base_gek = GradientEnhancedGp::fit(&pts, &ys, &gs, init.clone(), 1e-4, 2e-4).unwrap();
+    let m = base_gek.alpha().len();
+    let w_fast = build_lml_weight_matrix(m, base_gek.cholesky_factor(), base_gek.alpha());
+    let mut e = vec![0.0_f64; m];
+    let mut tmp = vec![0.0_f64; m];
+    let mut col = vec![0.0_f64; m];
+
+    for j in 0..m {
+        e.fill(0.0);
+        e[j] = 1.0;
+        solve_lower(m, base_gek.cholesky_factor(), &e, &mut tmp);
+        solve_upper_transpose(m, base_gek.cholesky_factor(), &tmp, &mut col);
+
+        for i in 0..m {
+            let expected = base_gek.alpha()[i] * base_gek.alpha()[j] - col[i];
+            let rel = (w_fast[i * m + j] - expected).abs() / expected.abs().max(1.0);
+            assert!(rel < 1e-12, "W[{i},{j}] rel err = {rel:e}");
+        }
+    }
+
+    // Verify workspace-reusing fit_mle returns cached (L, alpha, LML) matching fresh fit
+    // for GP, GEK (with noise optimization), and MF-GEK (including max_iters == 0 edge case).
+    let opts_noise = GpFitOptions::default()
+        .with_max_iters(30)
+        .with_optimize_noise(true, 1e-8, 1e-1);
+
+    let gp_mle = GaussianProcess::fit_mle(&pts, &ys, init.clone(), 1e-4, opts_noise).unwrap();
+    let gp_refit =
+        GaussianProcess::fit(&pts, &ys, gp_mle.kernel().clone(), gp_mle.noise_variance()).unwrap();
+    assert!((gp_mle.log_marginal_likelihood() - gp_refit.log_marginal_likelihood()).abs() < 1e-12);
+
+    let gek_mle =
+        GradientEnhancedGp::fit_mle(&pts, &ys, &gs, init.clone(), 1e-4, 2e-4, opts_noise).unwrap();
+    let gek_refit = GradientEnhancedGp::fit(
+        &pts,
+        &ys,
+        &gs,
+        gek_mle.kernel().clone(),
+        gek_mle.value_noise(),
+        gek_mle.grad_noise(),
+    )
+    .unwrap();
+    assert!(
+        (gek_mle.log_marginal_likelihood() - gek_refit.log_marginal_likelihood()).abs() < 1e-12
+    );
+    assert!(gek_mle.log_marginal_likelihood() >= base_gek.log_marginal_likelihood());
+
+    let gp_zero = GaussianProcess::fit_mle(
+        &pts,
+        &ys,
+        init,
+        1e-4,
+        GpFitOptions::default().with_max_iters(0),
+    )
+    .unwrap();
+    assert!(gp_zero.log_marginal_likelihood().is_finite());
+}

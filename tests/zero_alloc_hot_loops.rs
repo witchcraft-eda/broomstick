@@ -1,14 +1,19 @@
 //! Counting-allocator verification ensuring zero heap allocations (`alloc_count == 0`)
 //! across all post-init `broomstick` hot kernels (`simd::elem`, `dot2`, `Sobol`, `OwenSobol`,
-//! `GaussianProcess`, and `GradientEnhancedGp`).
+//! `GaussianProcess`, `GradientEnhancedGp`, `Ehvi2dCache`, `Ehvi3dCache`, `QnehviWorkspace`,
+//! `NutsWorkspace`, `MultiTaylorModel`, and `ReverseTape`).
 
 #![cfg(all(feature = "full", feature = "std"))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use broomstick::differentiation::{ReverseTape, TapeNode};
 use broomstick::interpolation::{GaussianProcess, GpKernel, GradientEnhancedGp};
+use broomstick::interval::{Interval, MultiTaylorModel};
 use broomstick::simd;
+use broomstick::stats::acquisition::{Ehvi2dCache, Ehvi3dCache, ObjectiveSense, QnehviWorkspace};
+use broomstick::stats::mcmc::{NutsWorkspace, nuts_step_with_workspace};
 use broomstick::stats::qmc::{OwenSobol, OwenSobolFixed, Sobol, SobolFixed};
 use broomstick::sum::{Neumaier, SumAlgorithm, dot2};
 
@@ -195,4 +200,159 @@ fn broomstick_hot_loops_perform_zero_heap_allocations() {
             }
         },
     );
+
+    // BS25b: Ehvi2dCache, Ehvi3dCache, and box-clipped QnehviWorkspace.
+    let front_2d: Vec<[f64; 2]> = (0..32)
+        .map(|i| {
+            let t = (i as f64 + 0.5) / 32.0;
+            [0.2 + 1.8 * t, 0.2 + 1.8 * (1.0 - t).sqrt()]
+        })
+        .collect();
+    let front_3d: Vec<[f64; 3]> = (0..40)
+        .map(|i| {
+            let a = (i as f64 + 0.5) / 40.0;
+            let b = ((i * 7 % 40) as f64 + 0.5) / 40.0;
+            let x = 0.2 + 1.6 * a;
+            let y = 0.2 + 1.6 * b;
+            let z = 0.2 + 1.6 * (2.0 - a - b).max(0.05);
+            [x, y, z]
+        })
+        .collect();
+
+    let ehvi2 = Ehvi2dCache::new(
+        &front_2d,
+        [3.0, 3.0],
+        [ObjectiveSense::Minimize, ObjectiveSense::Minimize],
+    )
+    .unwrap();
+    let ehvi3 = Ehvi3dCache::new(
+        &front_3d,
+        [3.0, 3.0, 3.0],
+        [
+            ObjectiveSense::Minimize,
+            ObjectiveSense::Minimize,
+            ObjectiveSense::Minimize,
+        ],
+    )
+    .unwrap();
+    let mut qnehvi_ws_2d = QnehviWorkspace::new(2, 4, 32, 0x1234_5678).unwrap();
+    let mut qnehvi_ws_3d = QnehviWorkspace::new(3, 4, 32, 0x8765_4321).unwrap();
+
+    let means_2d = [[0.7, 0.8], [0.9, 0.6], [0.5, 1.1], [1.2, 0.5]];
+    let stds_2d = [[0.2, 0.25], [0.15, 0.2], [0.3, 0.15], [0.18, 0.22]];
+    let means_3d = [
+        [0.6, 0.7, 0.8],
+        [0.9, 0.5, 0.9],
+        [0.5, 1.0, 0.6],
+        [0.8, 0.8, 0.5],
+    ];
+    let stds_3d = [
+        [0.2, 0.25, 0.2],
+        [0.15, 0.2, 0.25],
+        [0.22, 0.18, 0.2],
+        [0.2, 0.2, 0.18],
+    ];
+
+    assert_zero_allocs(
+        "Ehvi2dCache + Ehvi3dCache evaluate/grad/qnehvi_with_workspace",
+        || {
+            for _ in 0..16 {
+                let _ = ehvi2.evaluate([0.75, 0.85], [0.2, 0.25]).unwrap();
+                let _ = ehvi2
+                    .evaluate_with_gradient([0.75, 0.85], [0.2, 0.25])
+                    .unwrap();
+                let _ = ehvi2
+                    .qnehvi_with_workspace(&means_2d, &stds_2d, &mut qnehvi_ws_2d)
+                    .unwrap();
+
+                let _ = ehvi3.evaluate([0.75, 0.85, 0.9], [0.2, 0.25, 0.2]).unwrap();
+                let _ = ehvi3
+                    .evaluate_with_gradient([0.75, 0.85, 0.9], [0.2, 0.25, 0.2])
+                    .unwrap();
+                let _ = ehvi3
+                    .qnehvi_with_workspace(&means_3d, &stds_3d, &mut qnehvi_ws_3d)
+                    .unwrap();
+            }
+        },
+    );
+
+    // BS25b: Warm NUTS draws via flat iterative NutsWorkspace.
+    let mut nuts_ws = NutsWorkspace::new(4, 6, 0xCAFE_BABE_1234).unwrap();
+    let mut q_nuts = [0.4_f64, -0.3, 0.2, -0.5];
+    let mut grad_nuts = [0.0_f64; 4];
+    let target_log_prob = |q: &[f64], g: &mut [f64]| -> f64 {
+        let mut lp = 0.0;
+
+        for i in 0..q.len() {
+            let scale = 1.0 + 0.5 * (i as f64);
+            lp -= 0.5 * scale * q[i] * q[i];
+            g[i] = -scale * q[i];
+        }
+
+        lp
+    };
+    let mut lp_nuts = target_log_prob(&q_nuts, &mut grad_nuts);
+
+    assert_zero_allocs("NUTS warm draws via NutsWorkspace", || {
+        for _ in 0..32 {
+            let info = nuts_step_with_workspace(
+                &mut q_nuts,
+                &mut grad_nuts,
+                lp_nuts,
+                0.35,
+                1_000.0,
+                &mut nuts_ws,
+                target_log_prob,
+            )
+            .unwrap();
+            lp_nuts = info.log_prob;
+        }
+    });
+
+    // BS25b: MultiTaylorModel zero-alloc hot ops & zero metadata allocations.
+    let dom = [
+        Interval::from_bounds(-1.0_f64, 1.5).unwrap(),
+        Interval::from_bounds(0.25, 2.0).unwrap(),
+        Interval::from_bounds(-0.5, 0.75).unwrap(),
+        Interval::from_bounds(0.1, 0.9).unwrap(),
+    ];
+    let [tx, ty, tz, tw] = MultiTaylorModel::<f64, 4, 4>::variables(dom).unwrap();
+    let tm_a =
+        (&(&tx * &ty) + &(&tz * &tw)).add_remainder(Interval::from_bounds(-1e-6, 1e-6).unwrap());
+    let tm_b =
+        (&(&tx - &tz) * &(&ty + &tw)).add_remainder(Interval::from_bounds(-2e-6, 3e-6).unwrap());
+    let mut tm_out = MultiTaylorModel::<f64, 4, 4>::constant(0.0).unwrap();
+    let tm_factor = Interval::from_bounds(0.75, 1.25).unwrap();
+
+    assert_zero_allocs(
+        "MultiTaylorModel poly_enclosure + eval_point + *_into",
+        || {
+            for _ in 0..16 {
+                let _ = tm_a.poly_enclosure();
+                let _ = tm_a.enclosure();
+                let _ = tm_a.eval_point([0.2, -0.3, 0.5, -0.1]).unwrap();
+                tm_a.add_into(&tm_b, &mut tm_out);
+                tm_a.sub_into(&tm_b, &mut tm_out);
+                tm_a.mul_into(&tm_b, &mut tm_out);
+                tm_a.scale_into(tm_factor, &mut tm_out);
+                tm_a.neg_into(&mut tm_out);
+            }
+        },
+    );
+
+    // BS25b: ReverseTape zero-alloc scratch evaluation & backward sweep.
+    assert_eq!(std::mem::size_of::<TapeNode<f64>>(), 24);
+    let mut nodes = [TapeNode::<f64>::empty(); 64];
+    let mut adjoints = [0.0_f64; 64];
+
+    assert_zero_allocs("ReverseTape from_scratch forward + backward_into", || {
+        for k in 0..32 {
+            let tape = ReverseTape::from_scratch(&mut nodes);
+            let x0 = tape.var(0.5 + 0.01 * (k as f64));
+            let x1 = tape.var(1.2 - 0.01 * (k as f64));
+            let shifted = (x0 + 3.0) * (x1 - 0.25);
+            let out = shifted.exp_m1() + x0.powi(3);
+            tape.backward_into(out, &mut adjoints).unwrap();
+        }
+    });
 }

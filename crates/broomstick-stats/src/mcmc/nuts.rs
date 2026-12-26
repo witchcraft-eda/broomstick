@@ -14,19 +14,27 @@ use super::warmup::{
     DualAveraging, PreparedMetric, Rng, WelfordCovariance, find_reasonable_step_size, is_uturn,
     leapfrog_step, log_sum_exp_pair, warmup_window_boundaries,
 };
-use super::{MassMatrixAdaptation, McmcSampleReport, NutsConfig};
+use super::{MassMatrix, MassMatrixAdaptation, McmcSampleReport, NutsConfig};
 
-struct Subtree {
-    q_minus: Vec<f64>,
-    p_minus: Vec<f64>,
-    grad_minus: Vec<f64>,
-    lp_minus: f64,
-    q_plus: Vec<f64>,
-    p_plus: Vec<f64>,
-    grad_plus: Vec<f64>,
-    lp_plus: f64,
-    q_prop: Vec<f64>,
-    grad_prop: Vec<f64>,
+/// Transition diagnostics returned by a single zero-allocation NUTS step
+/// ([`nuts_step_with_workspace`] / [`NutsWorkspace::step`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct NutsStepInfo {
+    /// Updated unnormalized log posterior density $\log \pi(\mathbf{q}')$.
+    pub log_prob: f64,
+    /// Mean Metropolis acceptance statistic across all leapfrog steps in the trajectory.
+    pub accept_prob: f64,
+    /// Final binary trajectory tree depth reached (`1..=max_tree_depth`).
+    pub tree_depth: usize,
+    /// Number of leapfrog gradient evaluations performed in this transition.
+    pub n_leapfrog: usize,
+    /// Whether a numerical Hamiltonian divergence occurred during the trajectory.
+    pub divergent: bool,
+}
+
+struct SubtreeSummary {
+    lp_end: f64,
     lp_prop: f64,
     log_sum_weight: f64,
     valid: bool,
@@ -35,186 +43,523 @@ struct Subtree {
     n_leapfrog: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_nuts_tree<F>(
-    q: &[f64],
-    p: &[f64],
-    grad: &[f64],
-    lp: f64,
-    direction: f64,
-    depth: usize,
+/// Pre-allocated flat iterative checkpoint workspace for zero-allocation NUTS
+/// transitions ([`nuts_step_with_workspace`]).
+///
+/// Allocates all trajectory endpoints (`q_minus`/`p_minus`/`grad_minus`,
+/// `q_plus`/`p_plus`/`grad_plus`), proposal/leapfrog scratch buffers, and the
+/// depth-indexed U-turn checkpoint stack of size `(max_tree_depth + 1) * dim`
+/// once at construction so every subsequent NUTS draw performs **0 heap
+/// allocations**.
+pub struct NutsWorkspace {
+    dim: usize,
+    max_tree_depth: usize,
+    metric: PreparedMetric,
+    rng: Rng,
+    q_minus: Vec<f64>,
+    p_minus: Vec<f64>,
+    grad_minus: Vec<f64>,
+    q_plus: Vec<f64>,
+    p_plus: Vec<f64>,
+    grad_plus: Vec<f64>,
+    q_cur: Vec<f64>,
+    p_cur: Vec<f64>,
+    grad_cur: Vec<f64>,
+    q_start: Vec<f64>,
+    p_start: Vec<f64>,
+    q_prop: Vec<f64>,
+    grad_prop: Vec<f64>,
+    vel_scratch: Vec<f64>,
+    ckpt_start_q: Vec<f64>,
+    ckpt_start_p: Vec<f64>,
+    ckpt_end_q: Vec<f64>,
+    ckpt_end_p: Vec<f64>,
+}
+
+impl NutsWorkspace {
+    /// Allocate a flat iterative NUTS workspace with an identity inverse mass
+    /// matrix for `dim >= 1` and `1 <= max_tree_depth <= 16`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects `dim == 0` or `max_tree_depth` outside `1..=16`.
+    pub fn new(dim: usize, max_tree_depth: usize, seed: u64) -> Result<Self, StatsError> {
+        Self::from_prepared(dim, max_tree_depth, PreparedMetric::Identity { dim }, seed)
+    }
+
+    /// Allocate a flat iterative NUTS workspace with a pre-factorized inverse
+    /// mass matrix `mass_matrix` for `dim >= 1` and `1 <= max_tree_depth <= 16`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid `dim`, `max_tree_depth`, or an incompatible / non-SPD `mass_matrix`.
+    pub fn with_mass_matrix(
+        dim: usize,
+        max_tree_depth: usize,
+        mass_matrix: &MassMatrix,
+        seed: u64,
+    ) -> Result<Self, StatsError> {
+        if dim == 0 {
+            return Err(StatsError::InvalidDimension {
+                requested: 0,
+                max: usize::MAX,
+            });
+        }
+
+        let metric = PreparedMetric::from_mass_matrix(mass_matrix, dim)?;
+
+        Self::from_prepared(dim, max_tree_depth, metric, seed)
+    }
+
+    fn from_prepared(
+        dim: usize,
+        max_tree_depth: usize,
+        metric: PreparedMetric,
+        seed: u64,
+    ) -> Result<Self, StatsError> {
+        if dim == 0 {
+            return Err(StatsError::InvalidDimension {
+                requested: 0,
+                max: usize::MAX,
+            });
+        }
+
+        if max_tree_depth == 0 || max_tree_depth > 16 {
+            return Err(StatsError::InvalidSampleCount);
+        }
+
+        let ckpt_len = (max_tree_depth + 1)
+            .checked_mul(dim)
+            .ok_or(StatsError::InvalidSampleCount)?;
+
+        Ok(Self {
+            dim,
+            max_tree_depth,
+            metric,
+            rng: Rng::new(seed),
+            q_minus: vec![0.0_f64; dim],
+            p_minus: vec![0.0_f64; dim],
+            grad_minus: vec![0.0_f64; dim],
+            q_plus: vec![0.0_f64; dim],
+            p_plus: vec![0.0_f64; dim],
+            grad_plus: vec![0.0_f64; dim],
+            q_cur: vec![0.0_f64; dim],
+            p_cur: vec![0.0_f64; dim],
+            grad_cur: vec![0.0_f64; dim],
+            q_start: vec![0.0_f64; dim],
+            p_start: vec![0.0_f64; dim],
+            q_prop: vec![0.0_f64; dim],
+            grad_prop: vec![0.0_f64; dim],
+            vel_scratch: vec![0.0_f64; dim],
+            ckpt_start_q: vec![0.0_f64; ckpt_len],
+            ckpt_start_p: vec![0.0_f64; ckpt_len],
+            ckpt_end_q: vec![0.0_f64; ckpt_len],
+            ckpt_end_p: vec![0.0_f64; ckpt_len],
+        })
+    }
+
+    /// Parameter-space dimensionality `dim`.
+    #[inline]
+    #[must_use]
+    pub const fn dim(&self) -> usize {
+        self.dim
+    }
+
+    /// Maximum binary trajectory tree depth supported by this workspace.
+    #[inline]
+    #[must_use]
+    pub const fn max_tree_depth(&self) -> usize {
+        self.max_tree_depth
+    }
+
+    /// Replace and pre-factorize the inverse mass matrix used by subsequent
+    /// [`Self::step`] calls.
+    ///
+    /// # Errors
+    ///
+    /// Rejects incompatible dimensions or non-SPD dense matrices.
+    pub fn set_mass_matrix(&mut self, mass_matrix: &MassMatrix) -> Result<(), StatsError> {
+        self.metric = PreparedMetric::from_mass_matrix(mass_matrix, self.dim)?;
+
+        Ok(())
+    }
+
+    /// Execute a single multinomial NUTS transition in place with **zero heap
+    /// allocations**.
+    ///
+    /// `q`, `grad`, and `log_prob` must contain the current Markov chain state
+    /// and its valid unnormalized log-density and gradient. On return, `q` and
+    /// `grad` hold the next state and [`NutsStepInfo`] reports the updated
+    /// `log_prob` and transition diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Rejects mismatched `q`/`grad` lengths relative to `self.dim()`, or
+    /// non-finite / non-positive `step_size` or `max_energy_error`.
+    pub fn step<F>(
+        &mut self,
+        q: &mut [f64],
+        grad: &mut [f64],
+        log_prob: f64,
+        step_size: f64,
+        max_energy_error: f64,
+        mut log_prob_and_grad: F,
+    ) -> Result<NutsStepInfo, StatsError>
+    where
+        F: FnMut(&[f64], &mut [f64]) -> f64,
+    {
+        if q.len() != self.dim {
+            return Err(StatsError::LengthMismatch {
+                expected: self.dim,
+                actual: q.len(),
+            });
+        }
+
+        if grad.len() != self.dim {
+            return Err(StatsError::LengthMismatch {
+                expected: self.dim,
+                actual: grad.len(),
+            });
+        }
+
+        if !log_prob.is_finite()
+            || !step_size.is_finite()
+            || step_size <= 0.0
+            || !max_energy_error.is_finite()
+            || max_energy_error <= 0.0
+        {
+            return Err(StatsError::InvalidParameter);
+        }
+
+        Ok(self.step_unchecked(
+            q,
+            grad,
+            log_prob,
+            step_size,
+            max_energy_error,
+            &mut log_prob_and_grad,
+        ))
+    }
+
+    /// Flat iterative depth-`depth` binary subtree builder using the pre-allocated
+    /// checkpoint stack (`ckpt_start_*`, `ckpt_end_*`) and online multinomial
+    /// proposal sampling — performs strictly 0 heap allocations.
+    #[allow(clippy::too_many_arguments)]
+    fn build_subtree_iterative<F>(
+        &mut self,
+        direction: f64,
+        depth: usize,
+        lp_frontier: f64,
+        step_size: f64,
+        h0: f64,
+        max_energy_error: f64,
+        log_prob_and_grad: &mut F,
+    ) -> SubtreeSummary
+    where
+        F: FnMut(&[f64], &mut [f64]) -> f64,
+    {
+        let dim = self.dim;
+
+        if direction < 0.0 {
+            self.q_cur.copy_from_slice(&self.q_minus);
+            self.p_cur.copy_from_slice(&self.p_minus);
+            self.grad_cur.copy_from_slice(&self.grad_minus);
+        } else {
+            self.q_cur.copy_from_slice(&self.q_plus);
+            self.p_cur.copy_from_slice(&self.p_plus);
+            self.grad_cur.copy_from_slice(&self.grad_plus);
+        }
+
+        let num_leaves = 1_usize << depth;
+        let mut lp_cur = lp_frontier;
+        let mut sub_log_w = f64::NEG_INFINITY;
+        let mut lp_prop = f64::NEG_INFINITY;
+        let mut accept_sum = 0.0_f64;
+        let mut n_leapfrog = 0_usize;
+        let mut divergent = false;
+        let mut valid = true;
+
+        for leaf_idx in 0..num_leaves {
+            let ok = leapfrog_step(
+                &mut self.q_cur,
+                &mut self.p_cur,
+                &mut self.grad_cur,
+                &mut self.vel_scratch,
+                &mut lp_cur,
+                direction * step_size,
+                &self.metric,
+                log_prob_and_grad,
+            );
+            n_leapfrog += 1;
+
+            let (log_w, accept_stat, leaf_div) = if ok {
+                let h1 = -lp_cur + self.metric.kinetic_energy(&self.p_cur);
+                let delta_h = h1 - h0;
+
+                if !delta_h.is_finite() || delta_h > max_energy_error {
+                    (f64::NEG_INFINITY, 0.0, true)
+                } else {
+                    (-delta_h, (-delta_h).min(0.0).exp(), false)
+                }
+            } else {
+                (f64::NEG_INFINITY, 0.0, true)
+            };
+
+            accept_sum += accept_stat;
+
+            if leaf_div {
+                divergent = true;
+                valid = false;
+                break;
+            }
+
+            // Online multinomial within-subtree sampling proportional to Boltzmann weights
+            // (exact distribution match to recursive binary subtree merges).
+            if sub_log_w == f64::NEG_INFINITY {
+                sub_log_w = log_w;
+                self.q_prop.copy_from_slice(&self.q_cur);
+                self.grad_prop.copy_from_slice(&self.grad_cur);
+                lp_prop = lp_cur;
+            } else {
+                let new_log_w = log_sum_exp_pair(sub_log_w, log_w);
+                let p_accept = (log_w - new_log_w).exp();
+
+                if self.rng.uniform01() < p_accept {
+                    self.q_prop.copy_from_slice(&self.q_cur);
+                    self.grad_prop.copy_from_slice(&self.grad_cur);
+                    lp_prop = lp_cur;
+                }
+
+                sub_log_w = new_log_w;
+            }
+
+            // Current merging subtree starts at leaf `leaf_idx` and ends at `q_cur`/`p_cur`.
+            self.q_start.copy_from_slice(&self.q_cur);
+            self.p_start.copy_from_slice(&self.p_cur);
+
+            let merges = (leaf_idx + 1).trailing_zeros() as usize;
+            let mut turned = false;
+
+            for level in 0..merges {
+                let off = level * dim;
+                let f_start_q = &self.ckpt_start_q[off..off + dim];
+                let f_start_p = &self.ckpt_start_p[off..off + dim];
+                let f_end_q = &self.ckpt_end_q[off..off + dim];
+                let f_end_p = &self.ckpt_end_p[off..off + dim];
+
+                let s_start_q = &self.q_start;
+                let s_start_p = &self.p_start;
+                let s_end_q = &self.q_cur;
+                let s_end_p = &self.p_cur;
+
+                // Time-reversible full-subtree AND symmetric inner-boundary U-turn checks.
+                let turning = if direction > 0.0 {
+                    if level == 0 {
+                        is_uturn(f_start_q, f_start_p, s_end_q, s_end_p)
+                    } else {
+                        is_uturn(f_start_q, f_start_p, s_end_q, s_end_p)
+                            || is_uturn(f_start_q, f_start_p, s_start_q, s_start_p)
+                            || is_uturn(f_end_q, f_end_p, s_end_q, s_end_p)
+                    }
+                } else if level == 0 {
+                    is_uturn(s_end_q, s_end_p, f_start_q, f_start_p)
+                } else {
+                    is_uturn(s_end_q, s_end_p, f_start_q, f_start_p)
+                        || is_uturn(s_end_q, s_end_p, f_end_q, f_end_p)
+                        || is_uturn(s_start_q, s_start_p, f_start_q, f_start_p)
+                };
+
+                if turning {
+                    turned = true;
+                    break;
+                }
+
+                // Merged subtree starts at `first.start` and still ends at `q_cur`/`p_cur`.
+                self.q_start.copy_from_slice(f_start_q);
+                self.p_start.copy_from_slice(f_start_p);
+            }
+
+            if turned {
+                valid = false;
+                break;
+            }
+
+            if merges < depth {
+                let off = merges * dim;
+                self.ckpt_start_q[off..off + dim].copy_from_slice(&self.q_start);
+                self.ckpt_start_p[off..off + dim].copy_from_slice(&self.p_start);
+                self.ckpt_end_q[off..off + dim].copy_from_slice(&self.q_cur);
+                self.ckpt_end_p[off..off + dim].copy_from_slice(&self.p_cur);
+            }
+        }
+
+        SubtreeSummary {
+            lp_end: lp_cur,
+            lp_prop,
+            log_sum_weight: sub_log_w,
+            valid,
+            divergent,
+            accept_sum,
+            n_leapfrog,
+        }
+    }
+
+    fn step_unchecked<F>(
+        &mut self,
+        q: &mut [f64],
+        grad: &mut [f64],
+        mut lp: f64,
+        step_size: f64,
+        max_energy_error: f64,
+        log_prob_and_grad: &mut F,
+    ) -> NutsStepInfo
+    where
+        F: FnMut(&[f64], &mut [f64]) -> f64,
+    {
+        self.metric
+            .sample_momentum(&mut self.rng, &mut self.p_minus);
+        let h0 = -lp + self.metric.kinetic_energy(&self.p_minus);
+
+        self.q_minus.copy_from_slice(q);
+        self.grad_minus.copy_from_slice(grad);
+        let mut lp_minus = lp;
+
+        self.q_plus.copy_from_slice(q);
+        self.p_plus.copy_from_slice(&self.p_minus);
+        self.grad_plus.copy_from_slice(grad);
+        let mut lp_plus = lp;
+
+        let mut log_w_tree = 0.0_f64;
+        let mut tree_depth = 0_usize;
+        let mut iter_accept_sum = 0.0_f64;
+        let mut iter_n_leapfrog = 0_usize;
+        let mut iter_divergent = false;
+
+        for depth in 0..self.max_tree_depth {
+            let direction = if (self.rng.next_u64() & 1) == 0 {
+                -1.0
+            } else {
+                1.0
+            };
+            let lp_frontier = if direction < 0.0 { lp_minus } else { lp_plus };
+
+            let sub = self.build_subtree_iterative(
+                direction,
+                depth,
+                lp_frontier,
+                step_size,
+                h0,
+                max_energy_error,
+                log_prob_and_grad,
+            );
+
+            iter_accept_sum += sub.accept_sum;
+            iter_n_leapfrog += sub.n_leapfrog;
+            iter_divergent |= sub.divergent;
+            tree_depth = depth + 1;
+
+            if !sub.valid {
+                break;
+            }
+
+            // Biased progressive sampling (Betancourt 2017, Prop. A.1):
+            // accept valid subtree proposal with prob min(1, w_sub / w_tree).
+            let accept_sub = (sub.log_sum_weight - log_w_tree).min(0.0).exp();
+
+            if self.rng.uniform01() < accept_sub {
+                q.copy_from_slice(&self.q_prop);
+                grad.copy_from_slice(&self.grad_prop);
+                lp = sub.lp_prop;
+            }
+
+            let turning = if direction < 0.0 {
+                // `sub.minus` is `q_cur`/`p_cur`; `sub.plus` is `q_start`/`p_start`.
+                let inner_turn = is_uturn(&self.q_cur, &self.p_cur, &self.q_minus, &self.p_minus)
+                    || is_uturn(&self.q_start, &self.p_start, &self.q_plus, &self.p_plus);
+
+                self.q_minus.copy_from_slice(&self.q_cur);
+                self.p_minus.copy_from_slice(&self.p_cur);
+                self.grad_minus.copy_from_slice(&self.grad_cur);
+                lp_minus = sub.lp_end;
+
+                inner_turn || is_uturn(&self.q_minus, &self.p_minus, &self.q_plus, &self.p_plus)
+            } else {
+                // `sub.minus` is `q_start`/`p_start`; `sub.plus` is `q_cur`/`p_cur`.
+                let inner_turn =
+                    is_uturn(&self.q_minus, &self.p_minus, &self.q_start, &self.p_start)
+                        || is_uturn(&self.q_plus, &self.p_plus, &self.q_cur, &self.p_cur);
+
+                self.q_plus.copy_from_slice(&self.q_cur);
+                self.p_plus.copy_from_slice(&self.p_cur);
+                self.grad_plus.copy_from_slice(&self.grad_cur);
+                lp_plus = sub.lp_end;
+
+                inner_turn || is_uturn(&self.q_minus, &self.p_minus, &self.q_plus, &self.p_plus)
+            };
+
+            log_w_tree = log_sum_exp_pair(log_w_tree, sub.log_sum_weight);
+
+            if turning {
+                break;
+            }
+        }
+
+        let accept_prob = if iter_n_leapfrog > 0 {
+            iter_accept_sum / (iter_n_leapfrog as f64)
+        } else {
+            0.0
+        };
+
+        NutsStepInfo {
+            log_prob: lp,
+            accept_prob,
+            tree_depth,
+            n_leapfrog: iter_n_leapfrog,
+            divergent: iter_divergent,
+        }
+    }
+}
+
+/// Execute a single multinomial NUTS transition in place using a pre-allocated
+/// [`NutsWorkspace`] with **zero heap allocations**.
+///
+/// `q`, `grad`, and `log_prob` must hold the current state and its valid
+/// unnormalized log-density and gradient. On return, `q` and `grad` are updated
+/// in place to the next Markov chain state and [`NutsStepInfo`] reports the
+/// updated `log_prob` and transition diagnostics.
+///
+/// # Errors
+///
+/// Rejects mismatched `q`/`grad` lengths relative to `workspace.dim()`, or
+/// non-finite / non-positive `step_size` or `max_energy_error`.
+pub fn nuts_step_with_workspace<F>(
+    q: &mut [f64],
+    grad: &mut [f64],
+    log_prob: f64,
     step_size: f64,
-    h0: f64,
     max_energy_error: f64,
-    metric: &PreparedMetric,
-    rng: &mut Rng,
-    vel_scratch: &mut [f64],
-    log_prob_and_grad: &mut F,
-) -> Subtree
+    workspace: &mut NutsWorkspace,
+    log_prob_and_grad: F,
+) -> Result<NutsStepInfo, StatsError>
 where
     F: FnMut(&[f64], &mut [f64]) -> f64,
 {
-    if depth == 0 {
-        let mut q1 = q.to_vec();
-        let mut p1 = p.to_vec();
-        let mut grad1 = grad.to_vec();
-        let mut lp1 = lp;
-
-        let ok = leapfrog_step(
-            &mut q1,
-            &mut p1,
-            &mut grad1,
-            vel_scratch,
-            &mut lp1,
-            direction * step_size,
-            metric,
-            log_prob_and_grad,
-        );
-
-        let (log_w, accept_stat, divergent) = if ok {
-            let h1 = -lp1 + metric.kinetic_energy(&p1);
-            let delta_h = h1 - h0;
-
-            if !delta_h.is_finite() || delta_h > max_energy_error {
-                (f64::NEG_INFINITY, 0.0, true)
-            } else {
-                (-delta_h, (-delta_h).min(0.0).exp(), false)
-            }
-        } else {
-            (f64::NEG_INFINITY, 0.0, true)
-        };
-
-        return Subtree {
-            q_minus: q1.clone(),
-            p_minus: p1.clone(),
-            grad_minus: grad1.clone(),
-            lp_minus: lp1,
-            q_plus: q1.clone(),
-            p_plus: p1,
-            grad_plus: grad1.clone(),
-            lp_plus: lp1,
-            q_prop: q1,
-            grad_prop: grad1,
-            lp_prop: lp1,
-            log_sum_weight: log_w,
-            valid: !divergent,
-            divergent,
-            accept_sum: accept_stat,
-            n_leapfrog: 1,
-        };
-    }
-
-    let first = build_nuts_tree(
+    workspace.step(
         q,
-        p,
         grad,
-        lp,
-        direction,
-        depth - 1,
+        log_prob,
         step_size,
-        h0,
         max_energy_error,
-        metric,
-        rng,
-        vel_scratch,
         log_prob_and_grad,
-    );
-
-    if !first.valid {
-        return first;
-    }
-
-    let second = if direction < 0.0 {
-        build_nuts_tree(
-            &first.q_minus,
-            &first.p_minus,
-            &first.grad_minus,
-            first.lp_minus,
-            direction,
-            depth - 1,
-            step_size,
-            h0,
-            max_energy_error,
-            metric,
-            rng,
-            vel_scratch,
-            log_prob_and_grad,
-        )
-    } else {
-        build_nuts_tree(
-            &first.q_plus,
-            &first.p_plus,
-            &first.grad_plus,
-            first.lp_plus,
-            direction,
-            depth - 1,
-            step_size,
-            h0,
-            max_energy_error,
-            metric,
-            rng,
-            vel_scratch,
-            log_prob_and_grad,
-        )
-    };
-
-    let (left, right) = if direction < 0.0 {
-        (second, first)
-    } else {
-        (first, second)
-    };
-
-    let log_sum_weight = log_sum_exp_pair(left.log_sum_weight, right.log_sum_weight);
-    let accept_sum = left.accept_sum + right.accept_sum;
-    let n_leapfrog = left.n_leapfrog + right.n_leapfrog;
-    let divergent = left.divergent || right.divergent;
-
-    // Multinomial within-subtree proposal selection proportional to Boltzmann weights.
-    let choose_right = if !left.valid {
-        true
-    } else if !right.valid || log_sum_weight == f64::NEG_INFINITY {
-        false
-    } else {
-        let p_right = (right.log_sum_weight - log_sum_weight).exp();
-        rng.uniform01() < p_right
-    };
-
-    let (q_prop, grad_prop, lp_prop) = if choose_right {
-        (right.q_prop, right.grad_prop, right.lp_prop)
-    } else {
-        (left.q_prop, left.grad_prop, left.lp_prop)
-    };
-
-    // Time-reversible full-tree AND symmetric inner-boundary U-turn criteria.
-    let turning = is_uturn(&left.q_minus, &left.p_minus, &right.q_plus, &right.p_plus)
-        || is_uturn(&left.q_minus, &left.p_minus, &right.q_minus, &right.p_minus)
-        || is_uturn(&left.q_plus, &left.p_plus, &right.q_plus, &right.p_plus);
-
-    let valid = left.valid && right.valid && !turning;
-
-    Subtree {
-        q_minus: left.q_minus,
-        p_minus: left.p_minus,
-        grad_minus: left.grad_minus,
-        lp_minus: left.lp_minus,
-        q_plus: right.q_plus,
-        p_plus: right.p_plus,
-        grad_plus: right.grad_plus,
-        lp_plus: right.lp_plus,
-        q_prop,
-        grad_prop,
-        lp_prop,
-        log_sum_weight,
-        valid,
-        divergent,
-        accept_sum,
-        n_leapfrog,
-    }
+    )
 }
 
 /// Draw posterior samples using the multinomial No-U-Turn Sampler (NUTS) with
 /// Nesterov dual-averaging step-size tuning and Stan-style windowed diagonal or
 /// dense mass-matrix warmup.
+///
+/// Internally uses a flat iterative [`NutsWorkspace`] so all post-warmup draws
+/// perform zero per-step heap allocations.
 ///
 /// `log_prob_and_grad(q, grad_out)` writes $\nabla_{\mathbf{q}} \log \pi(\mathbf{q})$
 /// into `grad_out` and returns the unnormalized log posterior density $\log \pi(\mathbf{q})$.
@@ -255,12 +600,13 @@ where
         return Err(StatsError::InvalidParameter);
     }
 
-    let mut metric = match &config.initial_mass_matrix {
+    let initial_metric = match &config.initial_mass_matrix {
         Some(mm) => PreparedMetric::from_mass_matrix(mm, dim)?,
         None => PreparedMetric::Identity { dim },
     };
 
-    let mut rng = Rng::new(config.seed);
+    let mut ws =
+        NutsWorkspace::from_prepared(dim, config.max_tree_depth, initial_metric, config.seed)?;
     let mut q = initial.to_vec();
     let mut grad = vec![0.0_f64; dim];
     let mut lp = log_prob_and_grad(&q, &mut grad);
@@ -275,8 +621,8 @@ where
             lp,
             &grad,
             config.initial_step_size,
-            &metric,
-            &mut rng,
+            &ws.metric,
+            &mut ws.rng,
             &mut log_prob_and_grad,
         )
     } else {
@@ -292,9 +638,6 @@ where
         config.mass_matrix_adaptation == MassMatrixAdaptation::Dense,
     );
 
-    let mut p0 = vec![0.0_f64; dim];
-    let mut vel_scratch = vec![0.0_f64; dim];
-
     let mut samples = Vec::with_capacity(config.num_samples * dim);
     let mut log_probs = Vec::with_capacity(config.num_samples);
     let mut accept_sum_total = 0.0_f64;
@@ -307,117 +650,19 @@ where
     for iter in 0..total_iters {
         let in_warmup = iter < config.num_warmup;
 
-        metric.sample_momentum(&mut rng, &mut p0);
-        let h0 = -lp + metric.kinetic_energy(&p0);
-
-        let mut q_minus = q.clone();
-        let mut p_minus = p0.clone();
-        let mut grad_minus = grad.clone();
-        let mut lp_minus = lp;
-
-        let mut q_plus = q.clone();
-        let mut p_plus = p0.clone();
-        let mut grad_plus = grad.clone();
-        let mut lp_plus = lp;
-
-        let mut log_w_tree = 0.0_f64; // exp(-(H0 - H0)) = 1
-        let mut tree_depth = 0_usize;
-        let mut iter_accept_sum = 0.0_f64;
-        let mut iter_n_leapfrog = 0_usize;
-        let mut iter_divergent = false;
-
-        for depth in 0..config.max_tree_depth {
-            let direction = if (rng.next_u64() & 1) == 0 { -1.0 } else { 1.0 };
-
-            let sub = if direction < 0.0 {
-                build_nuts_tree(
-                    &q_minus,
-                    &p_minus,
-                    &grad_minus,
-                    lp_minus,
-                    direction,
-                    depth,
-                    eps,
-                    h0,
-                    config.max_energy_error,
-                    &metric,
-                    &mut rng,
-                    &mut vel_scratch,
-                    &mut log_prob_and_grad,
-                )
-            } else {
-                build_nuts_tree(
-                    &q_plus,
-                    &p_plus,
-                    &grad_plus,
-                    lp_plus,
-                    direction,
-                    depth,
-                    eps,
-                    h0,
-                    config.max_energy_error,
-                    &metric,
-                    &mut rng,
-                    &mut vel_scratch,
-                    &mut log_prob_and_grad,
-                )
-            };
-
-            iter_accept_sum += sub.accept_sum;
-            iter_n_leapfrog += sub.n_leapfrog;
-            iter_divergent |= sub.divergent;
-            tree_depth = depth + 1;
-
-            // Biased progressive sampling (Betancourt 2017, Prop. A.1):
-            // accept valid subtree proposal with prob min(1, w_sub / w_tree).
-            if sub.valid {
-                let accept_sub = (sub.log_sum_weight - log_w_tree).min(0.0).exp();
-
-                if rng.uniform01() < accept_sub {
-                    q.copy_from_slice(&sub.q_prop);
-                    grad.copy_from_slice(&sub.grad_prop);
-                    lp = sub.lp_prop;
-                }
-            }
-
-            let turning = if direction < 0.0 {
-                let inner_turn = is_uturn(&sub.q_minus, &sub.p_minus, &q_minus, &p_minus)
-                    || is_uturn(&sub.q_plus, &sub.p_plus, &q_plus, &p_plus);
-
-                q_minus = sub.q_minus;
-                p_minus = sub.p_minus;
-                grad_minus = sub.grad_minus;
-                lp_minus = sub.lp_minus;
-
-                inner_turn || is_uturn(&q_minus, &p_minus, &q_plus, &p_plus)
-            } else {
-                let inner_turn = is_uturn(&q_minus, &p_minus, &sub.q_minus, &sub.p_minus)
-                    || is_uturn(&q_plus, &p_plus, &sub.q_plus, &sub.p_plus);
-
-                q_plus = sub.q_plus;
-                p_plus = sub.p_plus;
-                grad_plus = sub.grad_plus;
-                lp_plus = sub.lp_plus;
-
-                inner_turn || is_uturn(&q_minus, &p_minus, &q_plus, &p_plus)
-            };
-
-            log_w_tree = log_sum_exp_pair(log_w_tree, sub.log_sum_weight);
-
-            if !sub.valid || turning {
-                break;
-            }
-        }
-
-        let mean_accept_iter = if iter_n_leapfrog > 0 {
-            iter_accept_sum / (iter_n_leapfrog as f64)
-        } else {
-            0.0
-        };
+        let info = ws.step_unchecked(
+            &mut q,
+            &mut grad,
+            lp,
+            eps,
+            config.max_energy_error,
+            &mut log_prob_and_grad,
+        );
+        lp = info.log_prob;
 
         if in_warmup {
             if config.adapt_step_size {
-                eps = dual_avg.update(mean_accept_iter);
+                eps = dual_avg.update(info.accept_prob);
             }
 
             if adapt_metric && iter >= slow_start && window_idx < window_ends.len() {
@@ -425,7 +670,7 @@ where
 
                 if iter + 1 == window_ends[window_idx] {
                     if let Some(new_metric) = welford.build_metric() {
-                        metric = new_metric;
+                        ws.metric = new_metric;
                     }
 
                     welford.reset();
@@ -437,8 +682,8 @@ where
                             lp,
                             &grad,
                             eps,
-                            &metric,
-                            &mut rng,
+                            &ws.metric,
+                            &mut ws.rng,
                             &mut log_prob_and_grad,
                         );
                         dual_avg.reset(eps);
@@ -452,11 +697,11 @@ where
         } else {
             samples.extend_from_slice(&q);
             log_probs.push(lp);
-            accept_sum_total += mean_accept_iter;
-            depth_sum_total += tree_depth;
-            total_leapfrog_steps += iter_n_leapfrog;
+            accept_sum_total += info.accept_prob;
+            depth_sum_total += info.tree_depth;
+            total_leapfrog_steps += info.n_leapfrog;
 
-            if iter_divergent {
+            if info.divergent {
                 divergences += 1;
             }
         }
@@ -468,7 +713,7 @@ where
         samples,
         log_probs,
         final_step_size: eps,
-        final_mass_matrix: metric.to_mass_matrix(),
+        final_mass_matrix: ws.metric.to_mass_matrix(),
         mean_accept_prob: accept_sum_total / (config.num_samples as f64),
         divergences,
         mean_tree_depth: (depth_sum_total as f64) / (config.num_samples as f64),
@@ -476,6 +721,7 @@ where
     })
 }
 
+/// Run multinomial NUTS ([`nuts_sample`]) with exact gradients computed
 /// automatically via a reusable zero-warm-allocation [`ReverseTape`].
 ///
 /// # Errors

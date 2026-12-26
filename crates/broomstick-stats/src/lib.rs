@@ -39,7 +39,8 @@ pub use acquisition::{
 #[cfg(feature = "alloc")]
 pub use acquisition::{
     ActiveLearningCriterion, AkMcsStatus, AkSsLevelSelection, ConstrainedAcquisitionValue,
-    EhviValue, ak_mcs_status, ak_ss_select_level, constrained_expected_improvement, ehvi_2d,
+    Ehvi2dCache, Ehvi3dCache, EhviValue, QnehviWorkspace, ak_mcs_status,
+    ak_mcs_status_with_criterion, ak_ss_select_level, constrained_expected_improvement, ehvi_2d,
     ehvi_3d, hypervolume_2d, hypervolume_3d, log_constrained_expected_improvement, qnehvi,
     select_ak_mcs_batch,
 };
@@ -57,8 +58,9 @@ pub use extreme::{Gev, Gpd};
 pub use extreme::{PotFit, fit_pot_mle, fit_pot_pwm};
 #[cfg(feature = "alloc")]
 pub use mcmc::{
-    HmcConfig, MassMatrix, MassMatrixAdaptation, McmcSampleReport, NutsConfig,
-    effective_sample_size, hmc_sample, nuts_sample, split_rhat,
+    HmcConfig, MassMatrix, MassMatrixAdaptation, McmcSampleReport, NutsConfig, NutsStepInfo,
+    NutsWorkspace, effective_sample_size, hmc_sample, nuts_sample, nuts_step_with_workspace,
+    split_rhat,
 };
 #[cfg(feature = "differentiation")]
 pub use mcmc::{hmc_sample_tape, nuts_sample_tape};

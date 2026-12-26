@@ -8,6 +8,8 @@ use broomstick_core::{Arithmetic as _, Elementary as _, Float as _};
 
 use crate::StatsError;
 
+#[cfg(feature = "alloc")]
+use super::normal_pdf;
 use super::{AcquisitionValue, ObjectiveSense, expected_improvement};
 
 /// Echard's learning function $U(x) = |\mu(x) - t| / \sigma(x)$ (Echard et al. 2011)
@@ -196,18 +198,58 @@ pub struct AkMcsStatus {
     pub worst_index: usize,
 }
 
-/// Evaluate AK-MCS convergence diagnostics over surrogate predictions `(means, stds)`
-/// for a candidate pool of size `M` with failure region $g(x) \le \text{threshold}$.
-///
-/// # Errors
-///
-/// Rejects empty pools, mismatched lengths, or non-finite / negative `stds`.
+/// Standardized unit-scale expected improvement $\mathbb{E}[\max(0, Z + z)] = z \Phi(z) + \phi(z)$.
 #[cfg(feature = "alloc")]
-pub fn ak_mcs_status(
+#[inline]
+fn ei_unit(z: f64) -> f64 {
+    (z * normal_cdf(z) + normal_pdf(z)).max(0.0)
+}
+
+/// Exact value-only scaled Bichon `EFF` factor
+/// $g_\alpha(u) = \mathbb{E}[\max(0, \alpha - |Z + u|)]$ for $u = |\mu - t|/\sigma \ge 0$,
+/// evaluated in the negative tail to avoid catastrophic cancellation at large $u$.
+#[cfg(feature = "alloc")]
+#[inline]
+fn eff_unit_value(u: f64, band_sigma: f64) -> f64 {
+    if u - band_sigma >= 40.0 {
+        return 0.0;
+    }
+
+    (ei_unit(band_sigma - u) - 2.0 * ei_unit(-u) + ei_unit(-band_sigma - u)).max(0.0)
+}
+
+/// Rigorous zero-transcendental upper bound on `eff_unit_value(u, band_sigma)` for
+/// exact branch-and-bound pruning of `max_eff`.
+#[cfg(feature = "alloc")]
+#[inline]
+fn eff_unit_upper_bound(u: f64, band_sigma: f64, g0_upper: f64) -> f64 {
+    if u <= band_sigma {
+        return g0_upper;
+    }
+
+    let d = u - band_sigma;
+
+    if d >= 40.0 {
+        return 0.0;
+    }
+
+    // For d >= 0: g_alpha(alpha + d) < alpha * Phi(-d) <= 0.5 * alpha * exp(-d^2 / 2)
+    // <= 0.5 * alpha / (1 + x + x^2/2 + x^3/6 + x^4/24) where x = 0.5 * d^2.
+    let x = 0.5 * d * d;
+    let x2 = x * x;
+    let denom = 1.0 + x + 0.5 * x2 + (1.0 / 6.0) * x2 * x + (1.0 / 24.0) * x2 * x2;
+    let tail_bound = (0.5 * band_sigma / denom) * (1.0 + 1e-12);
+
+    tail_bound.min(g0_upper)
+}
+
+#[cfg(feature = "alloc")]
+fn ak_mcs_status_inner(
     means: &[f64],
     stds: &[f64],
     threshold: f64,
     u_target: f64,
+    eff_band_sigma: Option<f64>,
 ) -> Result<AkMcsStatus, StatsError> {
     let m = means.len();
 
@@ -226,10 +268,21 @@ pub fn ak_mcs_status(
         return Err(StatsError::InvalidParameter);
     }
 
+    let g0_upper = if let Some(alpha) = eff_band_sigma {
+        if !alpha.is_finite() || alpha <= 0.0 {
+            return Err(StatsError::InvalidParameter);
+        }
+
+        eff_unit_value(0.0, alpha) * (1.0 + 1e-12)
+    } else {
+        0.0
+    };
+
     let mut min_u = f64::INFINITY;
-    let mut max_eff = 0.0_f64;
     let mut worst_index = 0_usize;
     let mut fail_count = 0_usize;
+    let mut best_bound = 0.0_f64;
+    let mut best_bound_idx = 0_usize;
 
     for i in 0..m {
         let mu = means[i];
@@ -258,11 +311,55 @@ pub fn ak_mcs_status(
             worst_index = i;
         }
 
-        if sd > 0.0 {
-            let eff = bichon_eff_scaled(mu, sd, threshold, 2.0)?.value;
+        if let Some(alpha) = eff_band_sigma
+            && sd > 0.0
+        {
+            let bound = sd * eff_unit_upper_bound(u, alpha, g0_upper);
 
-            if eff > max_eff {
-                max_eff = eff;
+            if bound > best_bound {
+                best_bound = bound;
+                best_bound_idx = i;
+            }
+        }
+    }
+
+    let mut max_eff = 0.0_f64;
+
+    if let Some(alpha) = eff_band_sigma
+        && best_bound > 0.0
+    {
+        for &seed_idx in &[worst_index, best_bound_idx] {
+            let sd = stds[seed_idx];
+
+            if sd > 0.0 {
+                let u = (means[seed_idx] - threshold).abs() / sd;
+                let eff = sd * eff_unit_value(u, alpha);
+
+                if eff > max_eff {
+                    max_eff = eff;
+                }
+            }
+        }
+
+        if best_bound > max_eff {
+            for i in 0..m {
+                let sd = stds[i];
+
+                if sd <= 0.0 || sd * g0_upper <= max_eff {
+                    continue;
+                }
+
+                let u = (means[i] - threshold).abs() / sd;
+
+                if sd * eff_unit_upper_bound(u, alpha, g0_upper) <= max_eff {
+                    continue;
+                }
+
+                let eff = sd * eff_unit_value(u, alpha);
+
+                if eff > max_eff {
+                    max_eff = eff;
+                }
             }
         }
     }
@@ -284,6 +381,56 @@ pub fn ak_mcs_status(
         converged_u: min_u >= u_target,
         worst_index,
     })
+}
+
+/// Evaluate AK-MCS convergence diagnostics over surrogate predictions `(means, stds)`
+/// for a candidate pool of size `M` with failure region $g(x) \le \text{threshold}$.
+///
+/// Computes exact `max_eff` (with $\varepsilon = 2\sigma$) lazily via exact
+/// upper-bound branch-and-bound pruning, skipping `EFF` evaluations for
+/// non-competitive pool samples. When using [`ActiveLearningCriterion::EchardU`]
+/// and `max_eff` is not needed, prefer [`ak_mcs_status_with_criterion`].
+///
+/// # Errors
+///
+/// Rejects empty pools, mismatched lengths, or non-finite / negative `stds`.
+#[cfg(feature = "alloc")]
+pub fn ak_mcs_status(
+    means: &[f64],
+    stds: &[f64],
+    threshold: f64,
+    u_target: f64,
+) -> Result<AkMcsStatus, StatsError> {
+    ak_mcs_status_inner(means, stds, threshold, u_target, Some(2.0))
+}
+
+/// Criterion-aware AK-MCS convergence diagnostics over surrogate predictions
+/// `(means, stds)` for a candidate pool of size `M` with failure region
+/// $g(x) \le \text{threshold}$.
+///
+/// Under [`ActiveLearningCriterion::EchardU`], Bichon `EFF` evaluation is skipped
+/// completely (`max_eff = 0.0`), keeping the pass pure floating-point arithmetic
+/// with zero `normal_cdf` calls. Under [`ActiveLearningCriterion::BichonEff`],
+/// exact `max_eff` is computed lazily for the configured `band_sigma` via exact
+/// branch-and-bound pruning.
+///
+/// # Errors
+///
+/// Rejects empty pools, mismatched lengths, invalid `band_sigma`, or non-finite / negative `stds`.
+#[cfg(feature = "alloc")]
+pub fn ak_mcs_status_with_criterion(
+    means: &[f64],
+    stds: &[f64],
+    threshold: f64,
+    u_target: f64,
+    criterion: ActiveLearningCriterion,
+) -> Result<AkMcsStatus, StatsError> {
+    let band_sigma = match criterion {
+        ActiveLearningCriterion::EchardU => None,
+        ActiveLearningCriterion::BichonEff { band_sigma } => Some(band_sigma),
+    };
+
+    ak_mcs_status_inner(means, stds, threshold, u_target, band_sigma)
 }
 
 /// Select a diverse batch of up to `batch_size` candidate indices near the
@@ -369,7 +516,8 @@ pub fn select_ak_mcs_batch(
                 if sd == 0.0 {
                     0.0
                 } else {
-                    bichon_eff_scaled(mu, sd, threshold, band_sigma)?.value
+                    let u = (mu - threshold).abs() / sd;
+                    sd * eff_unit_value(u, band_sigma)
                 }
             }
         };
@@ -461,12 +609,12 @@ pub fn ak_ss_select_level(
     }
 
     let mut sorted_means = means.to_vec();
-    sorted_means.sort_by(f64::total_cmp);
-
     let k_idx = ((p0 * (sorted_means.len() as f64)).floor() as usize).min(sorted_means.len() - 1);
-    let intermediate_threshold = sorted_means[k_idx].max(final_threshold);
+    let (_, kth_mean, _) = sorted_means.select_nth_unstable_by(k_idx, f64::total_cmp);
+    let intermediate_threshold = (*kth_mean).max(final_threshold);
 
-    let status = ak_mcs_status(means, stds, intermediate_threshold, u_target)?;
+    let status =
+        ak_mcs_status_with_criterion(means, stds, intermediate_threshold, u_target, criterion)?;
     let next_indices = select_ak_mcs_batch(
         candidates,
         means,

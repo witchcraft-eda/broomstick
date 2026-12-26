@@ -1,3 +1,4 @@
+use alloc::vec;
 use alloc::vec::Vec;
 
 #[cfg(not(feature = "std"))]
@@ -71,6 +72,29 @@ pub(super) enum KernelFamily {
     SquaredExponential,
     Matern32,
     Matern52,
+}
+
+/// Reusable $O(d)$ scratch buffers for fused GEK/MF-GEK LML gradient contractions.
+pub(super) struct GekLmlScratch {
+    u2: Vec<f64>,
+    g: Vec<f64>,
+    b: Vec<f64>,
+    d_diag: Vec<f64>,
+    r_dot: Vec<f64>,
+    c_dot: Vec<f64>,
+}
+
+impl GekLmlScratch {
+    pub(super) fn new(dim: usize) -> Self {
+        Self {
+            u2: vec![0.0_f64; dim],
+            g: vec![0.0_f64; dim],
+            b: vec![0.0_f64; dim],
+            d_diag: vec![0.0_f64; dim],
+            r_dot: vec![0.0_f64; dim],
+            c_dot: vec![0.0_f64; dim],
+        }
+    }
 }
 
 impl GpKernel {
@@ -215,15 +239,40 @@ impl GpKernel {
         }
     }
 
+    /// Fill pre-allocated inverse length-scale buffers `(1 / l_q, 1 / l_q^2)` from
+    /// either a 1-element isotropic slice or a `dim`-element ARD slice.
+    #[inline]
+    pub(super) fn fill_inv_length_scales_from_slice(
+        is_ard: bool,
+        length_scales: &[f64],
+        inv_l: &mut [f64],
+        inv_l2: &mut [f64],
+    ) {
+        if is_ard {
+            for ((&l, il_slot), il2_slot) in length_scales
+                .iter()
+                .zip(inv_l.iter_mut())
+                .zip(inv_l2.iter_mut())
+            {
+                *il_slot = 1.0 / l;
+                *il2_slot = 1.0 / (l * l);
+            }
+        } else {
+            let l = length_scales[0];
+            inv_l.fill(1.0 / l);
+            inv_l2.fill(1.0 / (l * l));
+        }
+    }
+
     /// Precompute per-axis inverse length scales `(1 / l_q, 1 / l_q^2)` of length `dim`.
     pub(super) fn inv_length_scales(&self, dim: usize) -> (Vec<f64>, Vec<f64>) {
         let mut inv_l = Vec::with_capacity(dim);
         let mut inv_l2 = Vec::with_capacity(dim);
 
         for axis in 0..dim {
-            let il = 1.0 / self.length_scale_at(axis);
-            inv_l.push(il);
-            inv_l2.push(il * il);
+            let l = self.length_scale_at(axis);
+            inv_l.push(1.0 / l);
+            inv_l2.push(1.0 / (l * l));
         }
 
         (inv_l, inv_l2)
@@ -478,33 +527,152 @@ impl GpKernel {
         val
     }
 
-    /// Evaluate $\partial k(\mathbf{a}, \mathbf{b}) / \partial \log \ell_{\text{axis}}$
-    /// into `out` (`len == dim`).
-    pub(super) fn eval_d_log_length_scales(&self, a: &[f64], b: &[f64], out: &mut [f64]) {
+    /// Fused evaluation of $k(\mathbf{a}, \mathbf{b})$ and
+    /// $\partial k(\mathbf{a}, \mathbf{b}) / \partial \log \ell_{\text{axis}}$
+    /// into `out` (`len == dim`) using precomputed `inv_l[q] = 1 / l_q`.
+    #[inline]
+    pub(super) fn eval_val_and_d_log_length_scales_precomputed(
+        family: KernelFamily,
+        var: f64,
+        inv_l: &[f64],
+        a: &[f64],
+        b: &[f64],
+        out: &mut [f64],
+    ) -> f64 {
         let mut r2 = 0.0_f64;
 
-        for (axis, (&ai, &bi)) in a.iter().zip(b.iter()).enumerate() {
-            let u = (ai - bi) / self.length_scale_at(axis);
+        for (((&ai, &bi), &il), slot) in a.iter().zip(b).zip(inv_l).zip(out.iter_mut()) {
+            let u = (ai - bi) * il;
             let u2 = u * u;
             r2 += u2;
-            out[axis] = u2;
+            *slot = u2;
         }
 
-        let var = self.variance();
-        let factor = match self.family() {
-            KernelFamily::SquaredExponential => var * (-0.5 * r2).exp(),
+        let (val, factor) = match family {
+            KernelFamily::SquaredExponential => {
+                let k = var * (-0.5 * r2).exp();
+                (k, k)
+            }
             KernelFamily::Matern32 => {
                 let s = SQRT_3 * r2.sqrt();
-                3.0 * var * (-s).exp()
+                let e = var * (-s).exp();
+                (e * (1.0 + s), 3.0 * e)
             }
             KernelFamily::Matern52 => {
                 let s = SQRT_5 * r2.sqrt();
-                (5.0 / 3.0) * var * (1.0 + s) * (-s).exp()
+                let e = var * (-s).exp();
+                let one_p_s = 1.0 + s;
+                (
+                    e * (one_p_s + (s * s) * (1.0 / 3.0)),
+                    (5.0 / 3.0) * e * one_p_s,
+                )
             }
         };
 
         for slot in out.iter_mut() {
             *slot *= factor;
+        }
+
+        val
+    }
+
+    /// Evaluate the $(d+1) \times (d+1)$ Gradient-Enhanced Kriging covariance block
+    /// between sites $\mathbf{a}$ and $\mathbf{b}$ using precomputed inverse length
+    /// scales `inv_l[q] = 1 / l_q` and `inv_l2[q] = 1 / l_q^2`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn eval_gek_block_precomputed(
+        family: KernelFamily,
+        var: f64,
+        inv_l: &[f64],
+        inv_l2: &[f64],
+        a: &[f64],
+        b: &[f64],
+        out: &mut [f64],
+        g_buf: &mut [f64],
+    ) {
+        let d = a.len();
+        let stride = d + 1;
+        let mut r2 = 0.0_f64;
+
+        for axis in 0..d {
+            let diff = a[axis] - b[axis];
+            let u = diff * inv_l[axis];
+            r2 += u * u;
+            g_buf[axis] = diff * inv_l2[axis];
+        }
+
+        let r = r2.sqrt();
+
+        match family {
+            KernelFamily::SquaredExponential => {
+                let k = var * (-0.5 * r2).exp();
+                out[0] = k;
+
+                for p in 0..d {
+                    let gp_k = g_buf[p] * k;
+                    out[(p + 1) * stride] = -gp_k;
+                    out[p + 1] = gp_k;
+                }
+
+                for p in 0..d {
+                    let gp = g_buf[p];
+                    let row = (p + 1) * stride;
+
+                    for q in 0..d {
+                        let diag = if p == q { inv_l2[p] } else { 0.0 };
+                        out[row + (q + 1)] = (diag - gp * g_buf[q]) * k;
+                    }
+                }
+            }
+            KernelFamily::Matern32 => {
+                let s = SQRT_3 * r;
+                let e = var * (-s).exp();
+                let three_e = 3.0 * e;
+                out[0] = e * (1.0 + s);
+
+                for p in 0..d {
+                    let gp = g_buf[p];
+                    out[(p + 1) * stride] = -three_e * gp;
+                    out[p + 1] = three_e * gp;
+                }
+
+                let off_scale = if r > 0.0 { SQRT_3 / r } else { 0.0 };
+
+                for p in 0..d {
+                    let gp = g_buf[p];
+                    let row = (p + 1) * stride;
+
+                    for q in 0..d {
+                        let diag = if p == q { inv_l2[p] } else { 0.0 };
+                        out[row + (q + 1)] = three_e * (diag - off_scale * gp * g_buf[q]);
+                    }
+                }
+            }
+            KernelFamily::Matern52 => {
+                let s = SQRT_5 * r;
+                let e = var * (-s).exp();
+                let one_p_s = 1.0 + s;
+                out[0] = e * (one_p_s + (s * s) * (1.0 / 3.0));
+
+                let c = (5.0 / 3.0) * e;
+                let c_one_p_s = c * one_p_s;
+
+                for p in 0..d {
+                    let gp = g_buf[p];
+                    out[(p + 1) * stride] = -c_one_p_s * gp;
+                    out[p + 1] = c_one_p_s * gp;
+                }
+
+                for p in 0..d {
+                    let gp = g_buf[p];
+                    let row = (p + 1) * stride;
+
+                    for q in 0..d {
+                        let diag = if p == q { one_p_s * inv_l2[p] } else { 0.0 };
+                        out[row + (q + 1)] = c * (diag - 5.0 * gp * g_buf[q]);
+                    }
+                }
+            }
         }
     }
 
@@ -519,98 +687,252 @@ impl GpKernel {
         a: &[f64],
         b: &[f64],
         out: &mut [f64],
-        u_buf: &mut [f64],
+        inv_l_buf: &mut [f64],
         g_buf: &mut [f64],
     ) {
         let d = a.len();
-        let stride = d + 1;
-        let mut r2 = 0.0_f64;
+        let mut inv_l2 = vec![0.0_f64; d];
 
         for axis in 0..d {
-            let l = self.length_scale_at(axis);
-            let u = (a[axis] - b[axis]) / l;
-            r2 += u * u;
-            u_buf[axis] = u;
-            g_buf[axis] = u / l;
+            let il = 1.0 / self.length_scale_at(axis);
+            inv_l_buf[axis] = il;
+            inv_l2[axis] = il * il;
+        }
+
+        Self::eval_gek_block_precomputed(
+            self.family(),
+            self.variance(),
+            inv_l_buf,
+            &inv_l2,
+            a,
+            b,
+            out,
+            g_buf,
+        );
+    }
+
+    /// Fused $O(d^2)$ contraction of a GEK/MF-GEK subblock $W_{ij}$ against both
+    /// $K_{ij}$ and all $d$ length-scale derivatives $\partial K_{ij} / \partial \log \ell_m$
+    /// simultaneously.
+    ///
+    /// Accumulates `scale * tr(W_ij^T * dK_ij / d log l_m)` into `d_log_ls`
+    /// (`len == dim` for ARD, `len == 1` for isotropic) and returns the raw
+    /// unscaled variance contraction `tr(W_ij^T * K_ij)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn accumulate_gek_lml_block(
+        family: KernelFamily,
+        var: f64,
+        is_ard: bool,
+        inv_l: &[f64],
+        inv_l2: &[f64],
+        a: &[f64],
+        b: &[f64],
+        w: &[f64],
+        w_stride: usize,
+        row0: usize,
+        col0: usize,
+        has_row_grad: bool,
+        has_col_grad: bool,
+        scale: f64,
+        d_log_ls: &mut [f64],
+        scratch: &mut GekLmlScratch,
+    ) -> f64 {
+        let d = a.len();
+        let w00 = w[row0 * w_stride + col0];
+
+        let mut r2 = 0.0_f64;
+        let mut all_g_zero = true;
+
+        for axis in 0..d {
+            let diff = a[axis] - b[axis];
+            let u = diff * inv_l[axis];
+            let u2 = u * u;
+            let g = diff * inv_l2[axis];
+
+            r2 += u2;
+            scratch.u2[axis] = u2;
+            scratch.g[axis] = g;
+
+            if g != 0.0 {
+                all_g_zero = false;
+            }
+        }
+
+        // Fast O(d) path for coincident sites (r == 0, including every i == j diagonal block).
+        if r2 == 0.0 && all_g_zero {
+            let mut s_diag = 0.0_f64;
+
+            if has_row_grad && has_col_grad {
+                for p in 0..d {
+                    let dp = w[(row0 + p + 1) * w_stride + (col0 + p + 1)] * inv_l2[p];
+                    scratch.d_diag[p] = dp;
+                    s_diag += dp;
+                }
+            }
+
+            let (var_dot, diag_deriv_coeff) = match family {
+                KernelFamily::SquaredExponential => (var * (w00 + s_diag), -2.0 * var),
+                KernelFamily::Matern32 => (var * (w00 + 3.0 * s_diag), -6.0 * var),
+                KernelFamily::Matern52 => (var * (w00 + (5.0 / 3.0) * s_diag), -(10.0 / 3.0) * var),
+            };
+
+            if has_row_grad && has_col_grad {
+                let factor = scale * diag_deriv_coeff;
+
+                if is_ard {
+                    for m in 0..d {
+                        d_log_ls[m] += factor * scratch.d_diag[m];
+                    }
+                } else {
+                    d_log_ls[0] += factor * s_diag;
+                }
+            }
+
+            return var_dot;
+        }
+
+        // Cross value-gradient contraction: b_p = (W_{0, p+1} - W_{p+1, 0}) * g_p.
+        let mut s_cross = 0.0_f64;
+
+        if has_row_grad || has_col_grad {
+            let row0_base = row0 * w_stride + col0;
+
+            for p in 0..d {
+                let w_0p = if has_col_grad {
+                    w[row0_base + (p + 1)]
+                } else {
+                    0.0
+                };
+                let w_p0 = if has_row_grad {
+                    w[(row0 + p + 1) * w_stride + col0]
+                } else {
+                    0.0
+                };
+                let bp = (w_0p - w_p0) * scratch.g[p];
+                scratch.b[p] = bp;
+                s_cross += bp;
+            }
+        } else {
+            scratch.b[..d].fill(0.0);
+        }
+
+        // Gradient-gradient block contractions in one sequential O(d^2) sweep.
+        let mut s_diag = 0.0_f64;
+        let mut s_gg = 0.0_f64;
+
+        if has_row_grad && has_col_grad {
+            scratch.c_dot[..d].fill(0.0);
+
+            for p in 0..d {
+                let gp = scratch.g[p];
+                let w_row = &w[(row0 + p + 1) * w_stride + col0 + 1..];
+                let dp = w_row[p] * inv_l2[p];
+                scratch.d_diag[p] = dp;
+                s_diag += dp;
+
+                let mut row_dot = 0.0_f64;
+
+                for q in 0..d {
+                    let wpq = w_row[q];
+                    row_dot += wpq * scratch.g[q];
+                    scratch.c_dot[q] += wpq * gp;
+                }
+
+                let rp = gp * row_dot;
+                scratch.r_dot[p] = rp;
+                s_gg += rp;
+            }
+
+            for m in 0..d {
+                scratch.r_dot[m] += scratch.g[m] * scratch.c_dot[m];
+            }
+        } else {
+            scratch.d_diag[..d].fill(0.0);
+            scratch.r_dot[..d].fill(0.0);
         }
 
         let r = r2.sqrt();
-        let var = self.variance();
 
-        match self.family() {
+        match family {
             KernelFamily::SquaredExponential => {
                 let k = var * (-0.5 * r2).exp();
-                out[0] = k;
+                let var_dot = k * (w00 + s_cross + s_diag - s_gg);
+                let two_k = 2.0 * k;
 
-                for p in 0..d {
-                    let gp = g_buf[p];
-                    out[(p + 1) * stride] = -gp * k;
-                    out[p + 1] = gp * k;
-                }
-
-                for p in 0..d {
-                    let inv_l2 = 1.0 / (self.length_scale_at(p) * self.length_scale_at(p));
-                    let gp = g_buf[p];
-
-                    for q in 0..d {
-                        let diag = if p == q { inv_l2 } else { 0.0 };
-                        out[(p + 1) * stride + (q + 1)] = (diag - gp * g_buf[q]) * k;
+                if is_ard {
+                    for m in 0..d {
+                        let tm = scratch.u2[m] * var_dot
+                            + two_k * (scratch.r_dot[m] - scratch.b[m] - scratch.d_diag[m]);
+                        d_log_ls[m] += scale * tm;
                     }
+                } else {
+                    let sum_t = r2 * var_dot + two_k * (2.0 * s_gg - s_cross - s_diag);
+                    d_log_ls[0] += scale * sum_t;
                 }
+
+                var_dot
             }
             KernelFamily::Matern32 => {
                 let s = SQRT_3 * r;
                 let e = var * (-s).exp();
-                out[0] = e * (1.0 + s);
+                let inv_r = if r > 0.0 { 1.0 / r } else { 0.0 };
+                let s3_inv_r = SQRT_3 * inv_r;
+                let inv_r2 = inv_r * inv_r;
+                let s3_inv_r3 = s3_inv_r * inv_r2;
 
-                for p in 0..d {
-                    let gp = g_buf[p];
-                    out[(p + 1) * stride] = -3.0 * e * gp;
-                    out[p + 1] = 3.0 * e * gp;
-                }
+                let var_dot = e * (1.0 + s) * w00 + 3.0 * e * (s_cross + s_diag - s3_inv_r * s_gg);
+                let c_u2 = 3.0
+                    * e
+                    * (w00 + s3_inv_r * (s_cross + s_diag) - (3.0 * inv_r2 + s3_inv_r3) * s_gg);
+                let six_e = 6.0 * e;
 
-                let off_scale = if r > 0.0 { SQRT_3 / r } else { 0.0 };
-
-                for p in 0..d {
-                    let inv_l2 = 1.0 / (self.length_scale_at(p) * self.length_scale_at(p));
-                    let gp = g_buf[p];
-
-                    for q in 0..d {
-                        let diag = if p == q { inv_l2 } else { 0.0 };
-                        out[(p + 1) * stride + (q + 1)] =
-                            3.0 * e * (diag - off_scale * gp * g_buf[q]);
+                if is_ard {
+                    for m in 0..d {
+                        let tm = scratch.u2[m] * c_u2
+                            + six_e
+                                * (s3_inv_r * scratch.r_dot[m] - scratch.b[m] - scratch.d_diag[m]);
+                        d_log_ls[m] += scale * tm;
                     }
+                } else {
+                    let sum_t = r2 * c_u2 + six_e * (2.0 * s3_inv_r * s_gg - s_cross - s_diag);
+                    d_log_ls[0] += scale * sum_t;
                 }
+
+                var_dot
             }
             KernelFamily::Matern52 => {
                 let s = SQRT_5 * r;
                 let e = var * (-s).exp();
                 let one_p_s = 1.0 + s;
-                out[0] = e * (one_p_s + (s * s) / 3.0);
-
                 let c = (5.0 / 3.0) * e;
+                let s5_inv_r = if r > 0.0 { SQRT_5 / r } else { 0.0 };
 
-                for p in 0..d {
-                    let gp = g_buf[p];
-                    out[(p + 1) * stride] = -c * one_p_s * gp;
-                    out[p + 1] = c * one_p_s * gp;
-                }
+                let var_dot = e * (one_p_s + (s * s) * (1.0 / 3.0)) * w00
+                    + c * (one_p_s * (s_cross + s_diag) - 5.0 * s_gg);
+                let c_u2 = c * (one_p_s * w00 + 5.0 * (s_cross + s_diag - s5_inv_r * s_gg));
+                let two_one_p_s = 2.0 * one_p_s;
 
-                for p in 0..d {
-                    let inv_l2 = 1.0 / (self.length_scale_at(p) * self.length_scale_at(p));
-                    let gp = g_buf[p];
-
-                    for q in 0..d {
-                        let diag = if p == q { one_p_s * inv_l2 } else { 0.0 };
-                        out[(p + 1) * stride + (q + 1)] = c * (diag - 5.0 * gp * g_buf[q]);
+                if is_ard {
+                    for m in 0..d {
+                        let tm = scratch.u2[m] * c_u2
+                            + c * (10.0 * scratch.r_dot[m]
+                                - two_one_p_s * (scratch.b[m] + scratch.d_diag[m]));
+                        d_log_ls[m] += scale * tm;
                     }
+                } else {
+                    let sum_t = r2 * c_u2 + c * (20.0 * s_gg - two_one_p_s * (s_cross + s_diag));
+                    d_log_ls[0] += scale * sum_t;
                 }
+
+                var_dot
             }
         }
     }
 
-    /// Evaluate the exact derivative of the $(d+1)\times(d+1)$ GEK block between
-    /// $\mathbf{a}$ and $\mathbf{b}$ with respect to $\log \ell_m$ (`axis_m`).
+    /// Reference single-axis derivative of the $(d+1)\times(d+1)$ GEK block between
+    /// $\mathbf{a}$ and $\mathbf{b}$ with respect to $\log \ell_m$ (`axis_m`), retained
+    /// for unit-test parity verification against [`Self::accumulate_gek_lml_block`].
+    #[cfg(test)]
     pub(super) fn eval_gek_block_d_log_l(
         &self,
         a: &[f64],

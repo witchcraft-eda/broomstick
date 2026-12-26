@@ -2,6 +2,27 @@
 
 All notable changes to the Broomstick workspace are documented in this file.
 
+## [Unreleased]
+
+### Changed & Added
+- **Convergence Speed, Surrogate/B&B & Allocation Optimization Pass** (Phase 7 · `BS25b`):
+  - **`broomstick-interval`**:
+    - Added compile-time `const` tiered monomial & packed `(i, j) -> k` multiplication tables (`multi_taylor/table.rs`, pure `#![no_std]` + `#![forbid(unsafe_code)]`) eliminating per-operation `enumerate_monomials` allocations and `O(D)` binomial indexing in `MultiTaylorModel`, plus zero-alloc destination methods (`add_into`, `sub_into`, `mul_into`, `scale_into`, `neg_into`), zero-remainder `poly_enclosure` skipping in `Mul`, and scoped hardware-rounding `Batch::run` execution.
+    - Implemented `x86_64` SSE2 upward-rounding `hardware::Batch` using `stmxcsr`/`ldmxcsr` (`_MM_ROUND_UP`) with sign-flip negation and unwind-safe `Drop` restoration (matching `aarch64` FPCR).
+    - Upgraded `ode_flowpipe::integrate_flowpipe` to progressive order-by-order `O(K²)` jet evaluation and order-`K` PI step-size control (`h_new = 0.85 * h * (tol / max_rem_rad)^(1 / TIME_ORD)`).
+    - Upgraded `global_opt` with `O(1)` `min_finished_lb` tracking, Taylor-smear axis splitting, single-pass `separable_quadratic_parts`, `O(T)` `eval_point` incumbent pre-filtering, Baumann/Hansen 1D quadratic domain reduction, `2×2` Hessian principal-minor non-convexity rejection, and reduced-dimension Hansen–Sengupta Krawczyk on boundary faces.
+  - **`broomstick-roots`**:
+    - Upgraded `interval_newton_nd` from Jacobi Krawczyk to in-place Hansen–Sengupta Gauss–Seidel contraction with `Interval::div_split` zero-splitting, skipped redundant `f(x)` evaluations on already-unique boxes, and switched `interval_newton_nd_taylor` midpoints to `O(1)` constant-model point-interval evaluation.
+  - **`broomstick-interpolation`**:
+    - Fused `GradientEnhancedGp` and `MultiFidelityGek` LML length-scale trace contractions from `O(N² d³)` to a single `O(N² d²)` pass per site pair; optimized `build_lml_weight_matrix_into` with lower-start `i = j` and row-major unrolled-8 AXPY sweeps; split `maximize_lml_lbfgs` into value-only Armijo trials vs. accepted-step gradients with reusable LML workspaces; exposed validated `from_fitted_parts` constructors and `cholesky_factor`/`alpha` accessors.
+    - Upgraded `rational::aaa` to maintain the Cauchy matrix `C` and thin `L = Q R` factorization incrementally (`O(N m³) -> O(N m²)`) via DGKS/Givens row downdates and `CGS2` column appends, plus zero-division value-only evaluation in Froissart cleanup and Lawson IRLS refinement.
+  - **`broomstick-stats`**:
+    - Upgraded `hypervolume_3d` from `O(P² log P)` to `O(P log P)` via descending-`z` incremental 2D Pareto staircase sweep and added zero-allocation `Ehvi2dCache`, `Ehvi3dCache`, and box-clipped `QnehviWorkspace` for exact 2D/3D EHVI, gradients, and `qNEHVI`.
+    - Added lazy `ak_mcs_status_with_criterion` (skipping `bichon_eff_scaled` under `EchardU`) and exact branch-and-bound pruning in `ak_mcs_status`.
+    - Replaced recursive `Subtree` allocations in `mcmc::nuts` with a flat iterative checkpoint `NutsWorkspace` / `nuts_step_with_workspace` (`0` warm heap allocations per draw), hoisted `WelfordCovariance` scratch, and switched `Rng::std_normal` to `#![no_std]` paired Box–Muller.
+  - **`broomstick-differentiation`**:
+    - Shrunk `TapeNode<f64>` from `40 B -> 24 B` (`[u32; 2]` parents with `u32::MAX` sentinel), eliminated `RefCell` on `TapeStorage::Scratch`, made scalar shifts (`RevVar + F`, `RevVar - F`, `F + RevVar`) zero-node, eliminated duplicate transcendentals in `powi`/`powf`/`pow_var`/`exp_m1`, and restricted `backward_into` sweeps to `adjoints[..=output.id()]`.
+
 ## [0.5.0]
 
 ### Added

@@ -6,6 +6,8 @@
 //! environment with gradual underflow for string-based converters invoked from
 //! an enclosing non-default FP environment.
 
+#[cfg(feature = "alloc")]
+use super::Interval;
 use super::{EnclosureScalar, kernel as k};
 use k::Endpoint;
 
@@ -17,7 +19,7 @@ use k::Endpoint;
 /// value through the exit barrier so the compiler cannot hoist dependent
 /// parsing before the environment switch or sink it after restoration.
 pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T) -> T {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
     {
         struct Restore {
             saved: u64,
@@ -86,7 +88,7 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
         result
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
     {
         // Default x86_64 MXCSR: all SIMD FP exceptions masked (bits 7..=12 = 0x1F80),
         // round-to-nearest-even (bits 13..=14 = 0), gradual underflow (FTZ=0, DAZ=0).
@@ -170,12 +172,12 @@ pub fn with_nearest<T>(lower: &str, upper: &str, f: impl FnOnce(&str, &str) -> T
         result
     }
 
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[cfg(not(all(any(target_arch = "aarch64", target_arch = "x86_64"), not(miri))))]
     f(lower, upper)
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Operation {
+pub(crate) enum Operation {
     Add,
     Sub,
     Mul,
@@ -184,9 +186,11 @@ pub(super) enum Operation {
 
 /// Possession of this private token guarantees upward rounding with gradual
 /// underflow. Its lifetime contains a complete library-controlled kernel.
-pub(super) struct Batch {
-    #[cfg(target_arch = "aarch64")]
+pub(crate) struct Batch {
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
     saved: u64,
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    saved: u32,
     // The rounding state belongs to this thread; neither the token nor a
     // reference to it may cross a thread boundary. This marker allocates nothing.
     thread: core::marker::PhantomData<*mut ()>,
@@ -194,8 +198,8 @@ pub(super) struct Batch {
 
 impl Batch {
     #[inline]
-    pub(super) fn new() -> Self {
-        #[cfg(target_arch = "aarch64")]
+    pub(crate) fn new() -> Self {
+        #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), not(miri)))]
         {
             let saved = arch::control();
             arch::set_control(arch::UPWARD);
@@ -206,20 +210,28 @@ impl Batch {
             }
         }
 
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(not(all(any(target_arch = "aarch64", target_arch = "x86_64"), not(miri))))]
         Self {
             thread: core::marker::PhantomData,
         }
     }
 
+    /// Execute a library-controlled kernel inside a scoped directed-rounding `Batch`.
+    #[cfg(feature = "alloc")]
     #[inline]
-    pub(super) fn calculate<F: EnclosureScalar>(
+    pub(crate) fn run<R>(f: impl FnOnce(&Self) -> R) -> R {
+        let batch = Self::new();
+        f(&batch)
+    }
+
+    #[inline]
+    pub(crate) fn calculate<F: EnclosureScalar>(
         &self,
         a: (Endpoint<F>, Endpoint<F>),
         b: (Endpoint<F>, Endpoint<F>),
         op: Operation,
     ) -> (Endpoint<F>, Endpoint<F>) {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), not(miri)))]
         if [a.0, a.1, b.0, b.1].into_iter().all(k::is_finite) {
             let bits = self.direct::<F>(
                 [a.0.to_bits(), a.1.to_bits()],
@@ -246,7 +258,37 @@ impl Batch {
         }
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(feature = "alloc")]
+    #[inline]
+    pub(crate) fn add<F: EnclosureScalar>(&self, a: Interval<F>, b: Interval<F>) -> Interval<F> {
+        Interval::raw(
+            a.bounds
+                .zip(b.bounds)
+                .map(|(a, b)| self.calculate(a, b, Operation::Add)),
+        )
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    pub(crate) fn sub<F: EnclosureScalar>(&self, a: Interval<F>, b: Interval<F>) -> Interval<F> {
+        Interval::raw(
+            a.bounds
+                .zip(b.bounds)
+                .map(|(a, b)| self.calculate(a, b, Operation::Sub)),
+        )
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    pub(crate) fn mul<F: EnclosureScalar>(&self, a: Interval<F>, b: Interval<F>) -> Interval<F> {
+        Interval::raw(
+            a.bounds
+                .zip(b.bounds)
+                .map(|(a, b)| self.calculate(a, b, Operation::Mul)),
+        )
+    }
+
+    #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), not(miri)))]
     #[inline(always)]
     fn direct<F: EnclosureScalar>(&self, a: [u64; 2], b: [u64; 2], op: Operation) -> [u64; 2] {
         // SAFETY: a private Batch token holds the mode throughout this call.
@@ -264,12 +306,12 @@ impl Batch {
 impl Drop for Batch {
     #[inline]
     fn drop(&mut self) {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), not(miri)))]
         arch::set_control(self.saved);
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(miri)))]
 mod arch {
     use core::arch::{aarch64::*, asm};
 
@@ -418,6 +460,253 @@ mod arch {
     );
 }
 
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+mod arch {
+    use core::arch::asm;
+
+    use super::Operation;
+
+    // Mask all SIMD FP exceptions (0x1F80), set round-toward-+inf (RC = 10 -> 2 << 13),
+    // and keep gradual underflow enabled (FTZ = 0, DAZ = 0).
+    pub(super) const UPWARD: u32 = 0x1F80 | (2 << 13);
+
+    pub(super) fn control() -> u32 {
+        let mut value: u32 = 0;
+
+        // SAFETY: reads this thread's MXCSR control register into a local stack
+        // slot and acts as a compiler barrier across the control-word read.
+        unsafe {
+            asm!(
+                "stmxcsr [{ptr}]",
+                ptr = in(reg) &mut value,
+                options(nostack, preserves_flags)
+            );
+        }
+
+        value
+    }
+
+    pub(super) fn set_control(value: u32) {
+        // SAFETY: updates only this thread's MXCSR rounding/FTZ/DAZ control bits
+        // (with traps masked when entering UPWARD or restoring the saved word).
+        unsafe {
+            asm!(
+                "ldmxcsr [{ptr}]",
+                ptr = in(reg) &value,
+                options(nostack, preserves_flags)
+            );
+        }
+    }
+
+    // Every math block returns opaque INTEGER registers so LLVM never sees a
+    // floating result-to-bits cast that it could fold or hoist under default RNE
+    // assumptions (especially under FTZ/DAZ and link-time optimization).
+    #[inline(always)]
+    pub(super) unsafe fn single(a: [u32; 2], b: [u32; 2], op: Operation) -> [u32; 2] {
+        const SIGN: u32 = 1 << 31;
+
+        let out_pair: u64;
+
+        match op {
+            Operation::Add | Operation::Sub => {
+                let x_pair = u64::from(a[0] ^ SIGN) | (u64::from(a[1]) << 32);
+                let y_pair = match op {
+                    Operation::Sub => u64::from(b[1]) | (u64::from(b[0] ^ SIGN) << 32),
+                    _ => u64::from(b[0] ^ SIGN) | (u64::from(b[1]) << 32),
+                };
+
+                // SAFETY: caller holds a private Batch token guaranteeing MXCSR
+                // upward rounding with gradual underflow; operands are finite binary32
+                // encodings, and SSE2 is baseline on x86_64.
+                unsafe {
+                    asm!(
+                        "movq {x}, {x_pair}",
+                        "movq {y}, {y_pair}",
+                        "addps {x}, {y}",
+                        "movq {out_pair}, {x}",
+                        x_pair = in(reg) x_pair,
+                        y_pair = in(reg) y_pair,
+                        x = out(xmm_reg) _,
+                        y = out(xmm_reg) _,
+                        out_pair = lateout(reg) out_pair,
+                        options(nomem, nostack, preserves_flags)
+                    );
+                }
+            }
+            Operation::Mul | Operation::Div => {
+                let x0_pair = u64::from(a[0] ^ SIGN) | (u64::from(a[0]) << 32);
+                let x1_pair = u64::from(a[1] ^ SIGN) | (u64::from(a[1]) << 32);
+                let y0_pair = u64::from(b[0]) | (u64::from(b[0]) << 32);
+                let y1_pair = u64::from(b[1]) | (u64::from(b[1]) << 32);
+
+                macro_rules! corners_ps {
+                    ($op:literal) => {
+                        // SAFETY: caller holds a private Batch token guaranteeing
+                        // MXCSR upward rounding with gradual underflow; operands are
+                        // finite binary32 encodings (divisor excludes zero for Div).
+                        // `punpcklqdq` broadcasts divisor lanes into lanes 2..=3 so
+                        // `divps` never produces 0.0/0.0 in unused upper lanes.
+                        unsafe {
+                            asm!(
+                                "movq {x0}, {x0_pair}",
+                                "movq {x1}, {x1_pair}",
+                                "movq {y0}, {y0_pair}",
+                                "punpcklqdq {y0}, {y0}",
+                                "movq {y1}, {y1_pair}",
+                                "punpcklqdq {y1}, {y1}",
+                                "movaps {q}, {x0}",
+                                concat!($op, " {q}, {y1}"),
+                                "movaps {r}, {x1}",
+                                concat!($op, " {r}, {y0}"),
+                                "movaps {s}, {x1}",
+                                concat!($op, " {s}, {y1}"),
+                                concat!($op, " {x0}, {y0}"),
+                                "maxps {x0}, {q}",
+                                "maxps {r}, {s}",
+                                "maxps {x0}, {r}",
+                                "movq {out_pair}, {x0}",
+                                x0_pair = in(reg) x0_pair,
+                                x1_pair = in(reg) x1_pair,
+                                y0_pair = in(reg) y0_pair,
+                                y1_pair = in(reg) y1_pair,
+                                x0 = out(xmm_reg) _,
+                                x1 = out(xmm_reg) _,
+                                y0 = out(xmm_reg) _,
+                                y1 = out(xmm_reg) _,
+                                q = out(xmm_reg) _,
+                                r = out(xmm_reg) _,
+                                s = out(xmm_reg) _,
+                                out_pair = lateout(reg) out_pair,
+                                options(nomem, nostack, preserves_flags)
+                            );
+                        }
+                    };
+                }
+
+                match op {
+                    Operation::Mul => corners_ps!("mulps"),
+                    _ => corners_ps!("divps"),
+                }
+            }
+        }
+
+        [out_pair as u32, (out_pair >> 32) as u32]
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn double(a: [u64; 2], b: [u64; 2], op: Operation) -> [u64; 2] {
+        const SIGN: u64 = 1 << 63;
+
+        let lo: u64;
+        let hi: u64;
+
+        match op {
+            Operation::Add | Operation::Sub => {
+                let x0 = a[0] ^ SIGN;
+                let x1 = a[1];
+                let (y0, y1) = match op {
+                    Operation::Sub => (b[1], b[0] ^ SIGN),
+                    _ => (b[0] ^ SIGN, b[1]),
+                };
+
+                // SAFETY: caller holds a private Batch token guaranteeing MXCSR
+                // upward rounding with gradual underflow; operands are finite binary64
+                // encodings, and SSE2 is baseline on x86_64.
+                unsafe {
+                    asm!(
+                        "movq {x}, {x0}",
+                        "movq {t}, {x1}",
+                        "punpcklqdq {x}, {t}",
+                        "movq {y}, {y0}",
+                        "movq {t}, {y1}",
+                        "punpcklqdq {y}, {t}",
+                        "addpd {x}, {y}",
+                        "movq {lo}, {x}",
+                        "unpckhpd {x}, {x}",
+                        "movq {hi}, {x}",
+                        x0 = in(reg) x0,
+                        x1 = in(reg) x1,
+                        y0 = in(reg) y0,
+                        y1 = in(reg) y1,
+                        x = out(xmm_reg) _,
+                        y = out(xmm_reg) _,
+                        t = out(xmm_reg) _,
+                        lo = lateout(reg) lo,
+                        hi = lateout(reg) hi,
+                        options(nomem, nostack, preserves_flags)
+                    );
+                }
+            }
+            Operation::Mul | Operation::Div => {
+                let a0_neg = a[0] ^ SIGN;
+                let a0 = a[0];
+                let a1_neg = a[1] ^ SIGN;
+                let a1 = a[1];
+                let b0 = b[0];
+                let b1 = b[1];
+
+                macro_rules! corners_pd {
+                    ($op:literal) => {
+                        // SAFETY: caller holds a private Batch token guaranteeing
+                        // MXCSR upward rounding with gradual underflow; operands are
+                        // finite binary64 encodings (divisor excludes zero for Div).
+                        unsafe {
+                            asm!(
+                                "movq {x0}, {a0_neg}",
+                                "movq {q}, {a0}",
+                                "punpcklqdq {x0}, {q}",
+                                "movq {x1}, {a1_neg}",
+                                "movq {q}, {a1}",
+                                "punpcklqdq {x1}, {q}",
+                                "movq {y0}, {b0}",
+                                "punpcklqdq {y0}, {y0}",
+                                "movq {y1}, {b1}",
+                                "punpcklqdq {y1}, {y1}",
+                                "movapd {q}, {x0}",
+                                concat!($op, " {q}, {y1}"),
+                                "movapd {r}, {x1}",
+                                concat!($op, " {r}, {y0}"),
+                                "movapd {s}, {x1}",
+                                concat!($op, " {s}, {y1}"),
+                                concat!($op, " {x0}, {y0}"),
+                                "maxpd {x0}, {q}",
+                                "maxpd {r}, {s}",
+                                "maxpd {x0}, {r}",
+                                "movq {lo}, {x0}",
+                                "unpckhpd {x0}, {x0}",
+                                "movq {hi}, {x0}",
+                                a0_neg = in(reg) a0_neg,
+                                a0 = in(reg) a0,
+                                a1_neg = in(reg) a1_neg,
+                                a1 = in(reg) a1,
+                                b0 = in(reg) b0,
+                                b1 = in(reg) b1,
+                                x0 = out(xmm_reg) _,
+                                x1 = out(xmm_reg) _,
+                                y0 = out(xmm_reg) _,
+                                y1 = out(xmm_reg) _,
+                                q = out(xmm_reg) _,
+                                r = out(xmm_reg) _,
+                                s = out(xmm_reg) _,
+                                lo = lateout(reg) lo,
+                                hi = lateout(reg) hi,
+                                options(nomem, nostack, preserves_flags)
+                            );
+                        }
+                    };
+                }
+
+                match op {
+                    Operation::Mul => corners_pd!("mulpd"),
+                    _ => corners_pd!("divpd"),
+                }
+            }
+        }
+
+        [lo, hi]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -428,7 +717,7 @@ mod tests {
         assert_eq!(parsed, (1.25, 2.5));
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
     #[test]
     fn control_is_restored_on_unwind() {
         let original = super::arch::control();
@@ -449,7 +738,7 @@ mod tests {
         assert_eq!(super::arch::control(), original);
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
     #[test]
     fn nearest_scope_restores_an_enclosing_scope_on_success_and_unwind() {
         let original = super::arch::control();
@@ -474,7 +763,34 @@ mod tests {
         assert_eq!(super::arch::control(), original);
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[test]
+    fn x86_64_batch_control_is_restored_on_unwind() {
+        let original = super::arch::control();
+
+        for mode in [
+            original,
+            0x1F80 | (1 << 13),
+            0x1F80 | (3 << 13) | (1 << 15) | (1 << 6),
+        ] {
+            super::arch::set_control(mode);
+            let saved = super::arch::control();
+
+            let result = std::panic::catch_unwind(|| {
+                let _batch = super::Batch::new();
+                assert_eq!(super::arch::control() & 0xFFC0, super::arch::UPWARD);
+                panic!("x86_64 batch unwind");
+            });
+
+            assert!(result.is_err());
+            assert_eq!(super::arch::control() & 0xFFC0, saved & 0xFFC0);
+        }
+
+        super::arch::set_control(original);
+        assert_eq!(super::arch::control() & 0xFFC0, original & 0xFFC0);
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
     #[test]
     fn x86_64_nearest_scope_restores_mxcsr_on_success_and_unwind() {
         const DEFAULT_MXCSR: u32 = 0x1F80;

@@ -14,12 +14,20 @@
 use alloc::vec;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
+use core::cell::Cell;
+#[cfg(feature = "alloc")]
 use core::cell::RefCell;
 use core::fmt;
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use broomstick_core::Float;
 use broomstick_core::special::{erf as core_erf, erfc as core_erfc};
+
+/// Sentinel parent index denoting an unused parent slot in [`TapeNode`].
+const NO_PARENT: u32 = u32::MAX;
+
+/// Maximum number of nodes addressable by `u32` parent indices (`u32::MAX` is reserved as sentinel).
+const MAX_TAPE_NODES: usize = u32::MAX as usize;
 
 /// Errors produced by reverse-mode tape execution and adjoint sweeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -50,12 +58,13 @@ pub enum ReverseError {
 
 /// Single elementary operation node stored on a Wengert reverse-mode tape.
 ///
-/// Construct caller-owned stack scratch via `[TapeNode::empty(); N]`.
+/// Compact 24-byte layout for `f64` (16 bytes for `f32`): two local partial
+/// derivatives and two `u32` parent indices using `u32::MAX` as the absent-parent
+/// sentinel. Construct caller-owned stack scratch via `[TapeNode::empty(); N]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TapeNode<F> {
-    parents: [usize; 2],
     partials: [F; 2],
-    arity: u8,
+    parents: [u32; 2],
 }
 
 impl<F: Float> TapeNode<F> {
@@ -64,9 +73,8 @@ impl<F: Float> TapeNode<F> {
     #[must_use]
     pub const fn empty() -> Self {
         Self {
-            parents: [0, 0],
             partials: [F::ZERO, F::ZERO],
-            arity: 0,
+            parents: [NO_PARENT, NO_PARENT],
         }
     }
 }
@@ -102,91 +110,189 @@ impl TapeCheckpoint {
 
 enum TapeStorage<'a, F> {
     Scratch {
-        nodes: &'a mut [TapeNode<F>],
-        len: usize,
-        overflowed: bool,
+        nodes: &'a [Cell<TapeNode<F>>],
+        len: Cell<usize>,
+        overflowed: Cell<bool>,
     },
     #[cfg(feature = "alloc")]
-    Owned(Vec<TapeNode<F>>),
+    Owned {
+        nodes: RefCell<Vec<TapeNode<F>>>,
+        overflowed: Cell<bool>,
+    },
 }
 
 impl<F: Float> TapeStorage<'_, F> {
     #[inline]
     fn len(&self) -> usize {
         match self {
-            Self::Scratch { len, .. } => *len,
+            Self::Scratch { len, .. } => len.get(),
             #[cfg(feature = "alloc")]
-            Self::Owned(v) => v.len(),
+            Self::Owned { nodes, .. } => nodes.borrow().len(),
         }
     }
 
     #[inline]
     fn capacity(&self) -> usize {
         match self {
-            Self::Scratch { nodes, .. } => nodes.len(),
+            Self::Scratch { nodes, .. } => nodes.len().min(MAX_TAPE_NODES),
             #[cfg(feature = "alloc")]
-            Self::Owned(v) => v.capacity(),
+            Self::Owned { nodes, .. } => nodes.borrow().capacity().min(MAX_TAPE_NODES),
         }
     }
 
     #[inline]
     fn overflowed(&self) -> bool {
         match self {
-            Self::Scratch { overflowed, .. } => *overflowed,
+            Self::Scratch { overflowed, .. } => overflowed.get(),
             #[cfg(feature = "alloc")]
-            Self::Owned(_) => false,
+            Self::Owned { overflowed, .. } => overflowed.get(),
         }
     }
 
     #[inline]
-    fn nodes(&self) -> &[TapeNode<F>] {
-        match self {
-            Self::Scratch { nodes, len, .. } => &nodes[..*len],
-            #[cfg(feature = "alloc")]
-            Self::Owned(v) => v.as_slice(),
-        }
-    }
-
-    #[inline]
-    fn push(&mut self, node: TapeNode<F>) -> usize {
+    fn push(&self, node: TapeNode<F>) -> u32 {
         match self {
             Self::Scratch {
                 nodes,
                 len,
                 overflowed,
             } => {
-                if *len < nodes.len() {
-                    let id = *len;
-                    nodes[id] = node;
-                    *len += 1;
-                    id
+                let id = len.get();
+
+                if id < nodes.len() && id < MAX_TAPE_NODES {
+                    nodes[id].set(node);
+                    len.set(id + 1);
+                    id as u32
                 } else {
-                    *overflowed = true;
+                    overflowed.set(true);
                     0
                 }
             }
             #[cfg(feature = "alloc")]
-            Self::Owned(v) => {
+            Self::Owned { nodes, overflowed } => {
+                let mut v = nodes.borrow_mut();
                 let id = v.len();
-                v.push(node);
-                id
+
+                if id < MAX_TAPE_NODES {
+                    v.push(node);
+                    id as u32
+                } else {
+                    overflowed.set(true);
+                    0
+                }
             }
         }
     }
 
     #[inline]
-    fn truncate(&mut self, new_len: usize) {
+    fn push_pair(&self, first: TapeNode<F>, second: TapeNode<F>) -> (u32, u32) {
+        match self {
+            Self::Scratch {
+                nodes,
+                len,
+                overflowed,
+            } => {
+                let id0 = len.get();
+                let id1 = id0.saturating_add(1);
+
+                if id1 < nodes.len() && id1 < MAX_TAPE_NODES {
+                    nodes[id0].set(first);
+                    nodes[id1].set(second);
+                    len.set(id1 + 1);
+                    (id0 as u32, id1 as u32)
+                } else {
+                    overflowed.set(true);
+                    (0, 0)
+                }
+            }
+            #[cfg(feature = "alloc")]
+            Self::Owned { nodes, overflowed } => {
+                let mut v = nodes.borrow_mut();
+                let id0 = v.len();
+                let id1 = id0.saturating_add(1);
+
+                if id1 < MAX_TAPE_NODES {
+                    v.push(first);
+                    v.push(second);
+                    (id0 as u32, id1 as u32)
+                } else {
+                    overflowed.set(true);
+                    (0, 0)
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn truncate(&self, new_len: usize) {
         match self {
             Self::Scratch {
                 len, overflowed, ..
             } => {
-                if new_len <= *len {
-                    *len = new_len;
-                    *overflowed = false;
+                if new_len <= len.get() {
+                    len.set(new_len);
+                    overflowed.set(false);
                 }
             }
             #[cfg(feature = "alloc")]
-            Self::Owned(v) => v.truncate(new_len),
+            Self::Owned { nodes, overflowed } => {
+                let mut v = nodes.borrow_mut();
+
+                if new_len <= v.len() {
+                    v.truncate(new_len);
+                    overflowed.set(false);
+                }
+            }
+        }
+    }
+    #[inline]
+    fn sweep_range(&self, end_inclusive: usize, adjoints: &mut [F]) {
+        match self {
+            Self::Scratch { nodes, .. } => {
+                let active_nodes = &nodes[..=end_inclusive];
+                let active_adj = &mut adjoints[..=end_inclusive];
+
+                for i in (0..=end_inclusive).rev() {
+                    let adj = active_adj[i];
+
+                    if adj == F::ZERO {
+                        continue;
+                    }
+
+                    propagate_node(active_nodes[i].get(), adj, active_adj);
+                }
+            }
+            #[cfg(feature = "alloc")]
+            Self::Owned { nodes, .. } => {
+                let borrowed = nodes.borrow();
+                let active_nodes = &borrowed[..=end_inclusive];
+                let active_adj = &mut adjoints[..=end_inclusive];
+
+                for i in (0..=end_inclusive).rev() {
+                    let adj = active_adj[i];
+
+                    if adj == F::ZERO {
+                        continue;
+                    }
+
+                    propagate_node(active_nodes[i], adj, active_adj);
+                }
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn propagate_node<F: Float>(node: TapeNode<F>, adj: F, adjoints: &mut [F]) {
+    let p0 = node.parents[0];
+
+    if p0 != NO_PARENT {
+        adjoints[p0 as usize] += adj * node.partials[0];
+
+        let p1 = node.parents[1];
+
+        if p1 != NO_PARENT {
+            adjoints[p1 as usize] += adj * node.partials[1];
         }
     }
 }
@@ -197,7 +303,7 @@ impl<F: Float> TapeStorage<'_, F> {
 /// operation, or [`ReverseTape::with_capacity`] (under `alloc`) for reusable
 /// zero-warm-allocation gradient evaluation.
 pub struct ReverseTape<'a, F> {
-    storage: RefCell<TapeStorage<'a, F>>,
+    storage: TapeStorage<'a, F>,
 }
 
 impl<'a, F: Float> ReverseTape<'a, F> {
@@ -206,11 +312,11 @@ impl<'a, F: Float> ReverseTape<'a, F> {
     #[must_use]
     pub fn from_scratch(nodes: &'a mut [TapeNode<F>]) -> Self {
         Self {
-            storage: RefCell::new(TapeStorage::Scratch {
-                nodes,
-                len: 0,
-                overflowed: false,
-            }),
+            storage: TapeStorage::Scratch {
+                nodes: Cell::from_mut(nodes).as_slice_of_cells(),
+                len: Cell::new(0),
+                overflowed: Cell::new(false),
+            },
         }
     }
 
@@ -218,7 +324,7 @@ impl<'a, F: Float> ReverseTape<'a, F> {
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
-        self.storage.borrow().len()
+        self.storage.len()
     }
 
     /// Whether no nodes have been recorded yet.
@@ -232,20 +338,20 @@ impl<'a, F: Float> ReverseTape<'a, F> {
     #[inline]
     #[must_use]
     pub fn capacity(&self) -> usize {
-        self.storage.borrow().capacity()
+        self.storage.capacity()
     }
 
-    /// Whether a fixed scratch tape ran out of space during forward recording.
+    /// Whether a tape ran out of node capacity during forward recording.
     #[inline]
     #[must_use]
     pub fn overflowed(&self) -> bool {
-        self.storage.borrow().overflowed()
+        self.storage.overflowed()
     }
 
     /// Clear all recorded nodes while preserving allocated capacity for zero-alloc reuse.
     #[inline]
     pub fn reset(&self) {
-        self.storage.borrow_mut().truncate(0);
+        self.storage.truncate(0);
     }
 
     /// Capture a checkpoint at the current tape length.
@@ -259,14 +365,14 @@ impl<'a, F: Float> ReverseTape<'a, F> {
     /// all earlier variables and allocated capacity.
     #[inline]
     pub fn rewind(&self, cp: TapeCheckpoint) {
-        self.storage.borrow_mut().truncate(cp.len);
+        self.storage.truncate(cp.len);
     }
 
     /// Record a leaf independent variable on the tape.
     #[inline]
     #[must_use]
     pub fn var(&self, value: F) -> RevVar<'_, 'a, F> {
-        let id = self.storage.borrow_mut().push(TapeNode::empty());
+        let id = self.storage.push(TapeNode::empty());
 
         RevVar {
             id,
@@ -283,11 +389,10 @@ impl<'a, F: Float> ReverseTape<'a, F> {
     }
 
     #[inline]
-    fn push_unary(&self, parent: usize, partial: F, value: F) -> RevVar<'_, 'a, F> {
-        let id = self.storage.borrow_mut().push(TapeNode {
-            parents: [parent, 0],
+    fn push_unary(&self, parent: u32, partial: F, value: F) -> RevVar<'_, 'a, F> {
+        let id = self.storage.push(TapeNode {
             partials: [partial, F::ZERO],
-            arity: 1,
+            parents: [parent, NO_PARENT],
         });
 
         RevVar {
@@ -298,11 +403,44 @@ impl<'a, F: Float> ReverseTape<'a, F> {
     }
 
     #[inline]
-    fn push_binary(&self, p0: usize, d0: F, p1: usize, d1: F, value: F) -> RevVar<'_, 'a, F> {
-        let id = self.storage.borrow_mut().push(TapeNode {
-            parents: [p0, p1],
+    fn push_unary_pair(
+        &self,
+        parent: u32,
+        partial_a: F,
+        value_a: F,
+        partial_b: F,
+        value_b: F,
+    ) -> (RevVar<'_, 'a, F>, RevVar<'_, 'a, F>) {
+        let (id_a, id_b) = self.storage.push_pair(
+            TapeNode {
+                partials: [partial_a, F::ZERO],
+                parents: [parent, NO_PARENT],
+            },
+            TapeNode {
+                partials: [partial_b, F::ZERO],
+                parents: [parent, NO_PARENT],
+            },
+        );
+
+        (
+            RevVar {
+                id: id_a,
+                value: value_a,
+                tape: self,
+            },
+            RevVar {
+                id: id_b,
+                value: value_b,
+                tape: self,
+            },
+        )
+    }
+
+    #[inline]
+    fn push_binary(&self, p0: u32, d0: F, p1: u32, d1: F, value: F) -> RevVar<'_, 'a, F> {
+        let id = self.storage.push(TapeNode {
             partials: [d0, d1],
-            arity: 2,
+            parents: [p0, p1],
         });
 
         RevVar {
@@ -313,65 +451,44 @@ impl<'a, F: Float> ReverseTape<'a, F> {
     }
 
     /// Run a reverse adjoint sweep seeded with `adjoints[output.id()] = 1.0`,
-    /// writing partial derivatives for every node into `adjoints[..self.len()]`
-    /// with **zero heap allocation**.
+    /// zeroing and populating `adjoints[..=output.id()]` with **zero heap
+    /// allocation**.
     ///
     /// # Errors
     ///
-    /// Returns [`ReverseError::CapacityExceeded`] if a scratch tape overflowed,
+    /// Returns [`ReverseError::CapacityExceeded`] if the tape overflowed,
     /// [`ReverseError::InvalidVariable`] if `output` is out of bounds, or
-    /// [`ReverseError::LengthMismatch`] if `adjoints.len() < self.len()`.
+    /// [`ReverseError::LengthMismatch`] if `adjoints.len() <= output.id()`.
     pub fn backward_into(
         &self,
         output: RevVar<'_, 'a, F>,
         adjoints: &mut [F],
     ) -> Result<(), ReverseError> {
-        let storage = self.storage.borrow();
-
-        if storage.overflowed() {
+        if self.storage.overflowed() {
             return Err(ReverseError::CapacityExceeded {
-                capacity: storage.capacity(),
+                capacity: self.storage.capacity(),
             });
         }
 
-        let len = storage.len();
+        let len = self.storage.len();
+        let out_id = output.id as usize;
 
-        if output.id >= len {
-            return Err(ReverseError::InvalidVariable { id: output.id, len });
+        if out_id >= len {
+            return Err(ReverseError::InvalidVariable { id: out_id, len });
         }
 
-        if adjoints.len() < len {
+        if adjoints.len() <= out_id {
             return Err(ReverseError::LengthMismatch {
-                expected: len,
+                expected: out_id + 1,
                 actual: adjoints.len(),
             });
         }
 
-        for slot in &mut adjoints[..len] {
-            *slot = F::ZERO;
-        }
+        let active_adj = &mut adjoints[..=out_id];
+        active_adj.fill(F::ZERO);
+        active_adj[out_id] = F::ONE;
 
-        adjoints[output.id] = F::ONE;
-
-        let nodes = storage.nodes();
-
-        for i in (0..=output.id).rev() {
-            let adj = adjoints[i];
-
-            if adj == F::ZERO {
-                continue;
-            }
-
-            let node = nodes[i];
-
-            if node.arity >= 1 {
-                adjoints[node.parents[0]] += adj * node.partials[0];
-            }
-
-            if node.arity == 2 {
-                adjoints[node.parents[1]] += adj * node.partials[1];
-            }
-        }
+        self.storage.sweep_range(out_id, adjoints);
 
         Ok(())
     }
@@ -386,15 +503,13 @@ impl<'a, F: Float> ReverseTape<'a, F> {
     ///
     /// Returns [`ReverseError::CapacityExceeded`] or [`ReverseError::LengthMismatch`].
     pub fn propagate_adjoints(&self, adjoints: &mut [F]) -> Result<(), ReverseError> {
-        let storage = self.storage.borrow();
-
-        if storage.overflowed() {
+        if self.storage.overflowed() {
             return Err(ReverseError::CapacityExceeded {
-                capacity: storage.capacity(),
+                capacity: self.storage.capacity(),
             });
         }
 
-        let len = storage.len();
+        let len = self.storage.len();
 
         if adjoints.len() < len {
             return Err(ReverseError::LengthMismatch {
@@ -403,31 +518,15 @@ impl<'a, F: Float> ReverseTape<'a, F> {
             });
         }
 
-        let nodes = storage.nodes();
-
-        for i in (0..len).rev() {
-            let adj = adjoints[i];
-
-            if adj == F::ZERO {
-                continue;
-            }
-
-            let node = nodes[i];
-
-            if node.arity >= 1 {
-                adjoints[node.parents[0]] += adj * node.partials[0];
-            }
-
-            if node.arity == 2 {
-                adjoints[node.parents[1]] += adj * node.partials[1];
-            }
+        if len > 0 {
+            self.storage.sweep_range(len - 1, adjoints);
         }
 
         Ok(())
     }
 
     /// Extract the gradient with respect to `inputs` into `grad`, using caller
-    /// `adjoints` scratch (`adjoints.len() >= self.len()`) with zero heap allocation.
+    /// `adjoints` scratch (`adjoints.len() > output.id()`) with zero heap allocation.
     ///
     /// # Errors
     ///
@@ -449,13 +548,20 @@ impl<'a, F: Float> ReverseTape<'a, F> {
         self.backward_into(output, adjoints)?;
 
         let len = self.len();
+        let out_id = output.id as usize;
 
         for (slot, &var) in grad.iter_mut().zip(inputs) {
-            if var.id >= len {
-                return Err(ReverseError::InvalidVariable { id: var.id, len });
+            let vid = var.id as usize;
+
+            if vid >= len {
+                return Err(ReverseError::InvalidVariable { id: vid, len });
             }
 
-            *slot = adjoints[var.id];
+            *slot = if vid <= out_id {
+                adjoints[vid]
+            } else {
+                F::ZERO
+            };
         }
 
         Ok(())
@@ -469,7 +575,10 @@ impl<F: Float> ReverseTape<'static, F> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            storage: RefCell::new(TapeStorage::Owned(Vec::new())),
+            storage: TapeStorage::Owned {
+                nodes: RefCell::new(Vec::new()),
+                overflowed: Cell::new(false),
+            },
         }
     }
 
@@ -479,7 +588,10 @@ impl<F: Float> ReverseTape<'static, F> {
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            storage: RefCell::new(TapeStorage::Owned(Vec::with_capacity(capacity))),
+            storage: TapeStorage::Owned {
+                nodes: RefCell::new(Vec::with_capacity(capacity)),
+                overflowed: Cell::new(false),
+            },
         }
     }
 
@@ -508,7 +620,7 @@ impl<F: Float> ReverseTape<'static, F> {
         adjoint_scratch: &mut Vec<F>,
         grad: &mut [F],
     ) -> Result<(), ReverseError> {
-        let needed = self.len();
+        let needed = (output.id as usize) + 1;
 
         if adjoint_scratch.len() < needed {
             adjoint_scratch.resize(needed, F::ZERO);
@@ -531,7 +643,7 @@ impl<F: Float> Default for ReverseTape<'static, F> {
 /// `Copy`, lightweight (index + primal value + tape reference), and supports
 /// standard arithmetic operators and elementary functions.
 pub struct RevVar<'t, 'a, F> {
-    id: usize,
+    id: u32,
     value: F,
     tape: &'t ReverseTape<'a, F>,
 }
@@ -559,7 +671,7 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[inline]
     #[must_use]
     pub const fn id(self) -> usize {
-        self.id
+        self.id as usize
     }
 
     /// Primal scalar value.
@@ -616,18 +728,30 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[inline]
     #[must_use]
     pub fn powi(self, n: i32) -> Self {
-        if n == 0 {
-            return self.tape.constant(F::ONE);
+        match n {
+            0 => self.tape.constant(F::ONE),
+            1 => self,
+            2 => {
+                let v = self.value * self.value;
+                let d = (F::ONE + F::ONE) * self.value;
+
+                self.tape.push_unary(self.id, d, v)
+            }
+            -1 => self.recip(),
+            n if n > 0 => {
+                let p_nm1 = self.value.powi(n - 1);
+                let v = p_nm1 * self.value;
+                let d = F::from_f64(f64::from(n)) * p_nm1;
+
+                self.tape.push_unary(self.id, d, v)
+            }
+            _ => {
+                let v = self.value.powi(n);
+                let d = F::from_f64(f64::from(n)) * (v / self.value);
+
+                self.tape.push_unary(self.id, d, v)
+            }
         }
-
-        if n == 1 {
-            return self;
-        }
-
-        let v = self.value.powi(n);
-        let d = F::from_f64(f64::from(n)) * self.value.powi(n - 1);
-
-        self.tape.push_unary(self.id, d, v)
     }
 
     /// Real power `self^p`.
@@ -638,8 +762,16 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
             return self.tape.constant(F::ONE);
         }
 
+        if p == F::ONE {
+            return self;
+        }
+
         let v = self.value.powf(p);
-        let d = p * self.value.powf(p - F::ONE);
+        let d = if self.value != F::ZERO {
+            p * (v / self.value)
+        } else {
+            p * self.value.powf(p - F::ONE)
+        };
 
         self.tape.push_unary(self.id, d, v)
     }
@@ -649,7 +781,11 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[must_use]
     pub fn pow_var(self, exp: Self) -> Self {
         let v = self.value.powf(exp.value);
-        let d_base = exp.value * self.value.powf(exp.value - F::ONE);
+        let d_base = if self.value != F::ZERO {
+            exp.value * (v / self.value)
+        } else {
+            exp.value * self.value.powf(exp.value - F::ONE)
+        };
         let d_exp = v * self.value.ln();
 
         self.tape.push_binary(self.id, d_base, exp.id, d_exp, v)
@@ -676,7 +812,7 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[must_use]
     pub fn exp_m1(self) -> Self {
         let v = self.value.exp_m1();
-        self.tape.push_unary(self.id, self.value.exp(), v)
+        self.tape.push_unary(self.id, v + F::ONE, v)
     }
 
     /// Natural logarithm `ln(self)`.
@@ -736,10 +872,7 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     pub fn sin_cos(self) -> (Self, Self) {
         let (s, c) = self.value.sin_cos();
 
-        (
-            self.tape.push_unary(self.id, c, s),
-            self.tape.push_unary(self.id, -s, c),
-        )
+        self.tape.push_unary_pair(self.id, c, s, -s, c)
     }
 
     /// Tangent `tan(self)`.
@@ -927,7 +1060,11 @@ impl<'t, 'a, F: Float> Add<F> for RevVar<'t, 'a, F> {
 
     #[inline]
     fn add(self, rhs: F) -> Self {
-        self.tape.push_unary(self.id, F::ONE, self.value + rhs)
+        Self {
+            id: self.id,
+            value: self.value + rhs,
+            tape: self.tape,
+        }
     }
 }
 
@@ -936,7 +1073,11 @@ impl<'t, 'a, F: Float> Sub<F> for RevVar<'t, 'a, F> {
 
     #[inline]
     fn sub(self, rhs: F) -> Self {
-        self.tape.push_unary(self.id, F::ONE, self.value - rhs)
+        Self {
+            id: self.id,
+            value: self.value - rhs,
+            tape: self.tape,
+        }
     }
 }
 
@@ -966,7 +1107,11 @@ macro_rules! impl_left_scalar_rev {
 
             #[inline]
             fn add(self, rhs: RevVar<'t, 'a, $f>) -> Self::Output {
-                rhs.tape.push_unary(rhs.id, 1.0, self + rhs.value)
+                RevVar {
+                    id: rhs.id,
+                    value: self + rhs.value,
+                    tape: rhs.tape,
+                }
             }
         }
 
@@ -1120,6 +1265,201 @@ mod tests {
             assert_eq!(grad[0], 3.0);
             assert_eq!(grad[n - 1], -5.0);
             assert_eq!(grad[500], 0.0);
+        }
+    }
+
+    #[test]
+    fn tape_node_size_is_24_bytes_and_scalar_shifts_push_zero_nodes() {
+        assert_eq!(core::mem::size_of::<TapeNode<f64>>(), 24);
+        assert_eq!(core::mem::size_of::<TapeNode<f32>>(), 16);
+
+        let mut nodes = [TapeNode::<f64>::empty(); 16];
+        let mut adjoints = [99.0_f64; 16];
+        let tape = ReverseTape::from_scratch(&mut nodes);
+
+        let x = tape.var(2.5);
+        let y = tape.var(-1.25);
+        let len_after_inputs = tape.len();
+        assert_eq!(len_after_inputs, 2);
+
+        // Zero-node scalar shifts keep tape.len() unchanged while preserving primal & derivative.
+        let s1 = x + 3.0;
+        let s2 = s1 - 1.5;
+        let s3 = 4.0 + s2;
+        assert_eq!(tape.len(), len_after_inputs);
+        assert_eq!(s3.id(), x.id());
+        assert!((s3.value() - 8.0).abs() < 1e-15);
+
+        // Verify stale adjoints above output.id() do not leak into gradients!
+        let mut grad = [0.0_f64; 2];
+        tape.gradient_with_scratch(&[x, y], s3, &mut adjoints, &mut grad)
+            .unwrap();
+        assert_eq!(grad[0], 1.0);
+        assert_eq!(grad[1], 0.0);
+
+        // Left subtraction flips sign and MUST push a node.
+        let neg_shift = 10.0 - s3;
+        assert_eq!(tape.len(), len_after_inputs + 1);
+        assert!((neg_shift.value() - 2.0).abs() < 1e-15);
+
+        // Shifted value participates accurately in downstream nonlinear ops.
+        let out = s3 * y + neg_shift * s3;
+        tape.gradient_with_scratch(&[x, y], out, &mut adjoints, &mut grad)
+            .unwrap();
+
+        // Compare against exact analytical values for s(x) = x + 5.5, out = s*y + (10 - s)*s:
+        // d(out)/dx = y + 10 - 2*s, d(out)/dy = s.
+        let s_val = 2.5 + 5.5;
+        let exact_out = s_val * (-1.25) + (10.0 - s_val) * s_val;
+        let exact_dx = -1.25 + 10.0 - 2.0 * s_val;
+        let exact_dy = s_val;
+
+        assert!((out.value() - exact_out).abs() < 1e-14);
+        assert!((grad[0] - exact_dx).abs() < 1e-14);
+        assert!((grad[1] - exact_dy).abs() < 1e-14);
+    }
+
+    #[test]
+    fn powi_powf_pow_var_and_exp_m1_exact_parity_and_edge_cases() {
+        let mut nodes = [TapeNode::<f64>::empty(); 32];
+        let mut adjoints = [0.0_f64; 32];
+
+        // 1. powi across negative, zero, positive exponents and x = 0 / x < 0.
+        for &n in &[-5_i32, -3, -2, -1, 0, 1, 2, 3, 5] {
+            for &xv in &[2.25_f64, -1.5, 0.5] {
+                let tape = ReverseTape::from_scratch(&mut nodes);
+                let x = tape.var(xv);
+                let y = x.powi(n);
+                let mut g = [0.0_f64; 1];
+                tape.gradient_with_scratch(&[x], y, &mut adjoints, &mut g)
+                    .unwrap();
+
+                let exact_v = xv.powi(n);
+                let exact_g = if n == 0 {
+                    0.0
+                } else {
+                    f64::from(n) * xv.powi(n - 1)
+                };
+
+                assert!(
+                    (y.value() - exact_v).abs() <= 1e-13 * exact_v.abs().max(1.0),
+                    "powi({xv}, {n}) value mismatch: {} vs {exact_v}",
+                    y.value()
+                );
+                assert!(
+                    (g[0] - exact_g).abs() <= 1e-13 * exact_g.abs().max(1.0),
+                    "powi({xv}, {n}) grad mismatch: {} vs {exact_g}",
+                    g[0]
+                );
+            }
+        }
+
+        // powi at x == 0 for non-negative exponents.
+        for &(n, expected_v, expected_g) in
+            &[(0, 1.0, 0.0), (1, 0.0, 1.0), (2, 0.0, 0.0), (4, 0.0, 0.0)]
+        {
+            let tape = ReverseTape::from_scratch(&mut nodes);
+            let x = tape.var(0.0);
+            let y = x.powi(n);
+            let mut g = [0.0_f64; 1];
+            tape.gradient_with_scratch(&[x], y, &mut adjoints, &mut g)
+                .unwrap();
+
+            assert_eq!(y.value(), expected_v);
+            assert_eq!(g[0], expected_g);
+        }
+
+        // powi at x == +0.0 with negative exponent matches signed infinity behavior.
+        {
+            let tape = ReverseTape::from_scratch(&mut nodes);
+            let x = tape.var(0.0);
+            let y = x.powi(-2);
+            let mut g = [0.0_f64; 1];
+            tape.gradient_with_scratch(&[x], y, &mut adjoints, &mut g)
+                .unwrap();
+
+            assert!(y.value().is_infinite() && y.value().is_sign_positive());
+            assert!(g[0].is_infinite() && g[0].is_sign_negative());
+        }
+
+        // 2. powf across positive/negative fractional exponents and x == 0.
+        for &p in &[-2.5_f64, -1.0, -0.5, 0.0, 0.5, 1.0, 2.5, 3.2] {
+            for &xv in &[0.35_f64, 2.7] {
+                let tape = ReverseTape::from_scratch(&mut nodes);
+                let x = tape.var(xv);
+                let y = x.powf(p);
+                let mut g = [0.0_f64; 1];
+                tape.gradient_with_scratch(&[x], y, &mut adjoints, &mut g)
+                    .unwrap();
+
+                let exact_v = xv.powf(p);
+                let exact_g = if p == 0.0 { 0.0 } else { p * xv.powf(p - 1.0) };
+
+                assert!((y.value() - exact_v).abs() <= 1e-13 * exact_v.abs().max(1.0));
+                assert!((g[0] - exact_g).abs() <= 1e-13 * exact_g.abs().max(1.0));
+            }
+        }
+
+        // powf at x == 0 edge cases.
+        for &(p, expected_v, expected_g) in &[(0.0, 1.0, 0.0), (1.0, 0.0, 1.0), (2.5, 0.0, 0.0)] {
+            let tape = ReverseTape::from_scratch(&mut nodes);
+            let x = tape.var(0.0);
+            let y = x.powf(p);
+            let mut g = [0.0_f64; 1];
+            tape.gradient_with_scratch(&[x], y, &mut adjoints, &mut g)
+                .unwrap();
+
+            assert_eq!(y.value(), expected_v);
+            assert_eq!(g[0], expected_g);
+        }
+
+        // pow_var parity vs Dual.
+        {
+            let tape = ReverseTape::from_scratch(&mut nodes);
+            let x = tape.var(1.8);
+            let e = tape.var(2.3);
+            let y = x.pow_var(e);
+            let mut g = [0.0_f64; 2];
+            tape.gradient_with_scratch(&[x, e], y, &mut adjoints, &mut g)
+                .unwrap();
+
+            let exact_v = 1.8_f64.powf(2.3);
+            let exact_gx = 2.3 * 1.8_f64.powf(1.3);
+            let exact_ge = exact_v * 1.8_f64.ln();
+
+            assert!((y.value() - exact_v).abs() < 1e-14);
+            assert!((g[0] - exact_gx).abs() < 1e-13);
+            assert!((g[1] - exact_ge).abs() < 1e-13);
+        }
+
+        // 3. exp_m1 parity across tiny, negative, and positive arguments.
+        for &xv in &[-5.0_f64, -1.0, -1e-10, 0.0, 1e-10, 0.75, 4.2] {
+            let tape = ReverseTape::from_scratch(&mut nodes);
+            let x = tape.var(xv);
+            let y = x.exp_m1();
+            let mut g = [0.0_f64; 1];
+            tape.gradient_with_scratch(&[x], y, &mut adjoints, &mut g)
+                .unwrap();
+
+            let exact_v = xv.exp_m1();
+            let exact_g = xv.exp();
+
+            assert!((y.value() - exact_v).abs() <= 1e-14 * exact_v.abs().max(1.0));
+            assert!((g[0] - exact_g).abs() <= 1e-14 * exact_g.abs().max(1.0));
+        }
+
+        // 4. sin_cos single-borrow pair parity.
+        {
+            let tape = ReverseTape::from_scratch(&mut nodes);
+            let x = tape.var(0.9);
+            let (s, c) = x.sin_cos();
+            let out = s * 2.0 + c * 3.0;
+            let mut g = [0.0_f64; 1];
+            tape.gradient_with_scratch(&[x], out, &mut adjoints, &mut g)
+                .unwrap();
+
+            let exact_g = 2.0 * 0.9_f64.cos() - 3.0 * 0.9_f64.sin();
+            assert!((g[0] - exact_g).abs() < 1e-14);
         }
     }
 }

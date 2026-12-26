@@ -29,6 +29,13 @@ pub trait FlowCoeff: Sized + Clone {
     /// Additive identity `0`.
     fn zero() -> Self;
 
+    /// Whether this coefficient is provably identically zero (optional fast-path
+    /// allowing [`FlowJet`] multiplication to skip zero terms).
+    #[inline]
+    fn is_exact_zero(&self) -> bool {
+        false
+    }
+
     /// Exact finite scalar constant.
     ///
     /// # Errors
@@ -105,6 +112,11 @@ impl FlowCoeff for Interval<f64> {
     }
 
     #[inline]
+    fn is_exact_zero(&self) -> bool {
+        *self == Interval::ZERO
+    }
+
+    #[inline]
     fn from_f64(value: f64) -> Result<Self, EnclosureError> {
         Interval::point(value)
     }
@@ -173,6 +185,11 @@ impl<const D: usize, const ORD: usize> FlowCoeff for MultiTaylorModel<f64, D, OR
     #[inline]
     fn zero() -> Self {
         Self::from_interval(Interval::ZERO)
+    }
+
+    #[inline]
+    fn is_exact_zero(&self) -> bool {
+        MultiTaylorModel::is_exact_zero(self)
     }
 
     #[inline]
@@ -563,9 +580,23 @@ impl<S: FlowCoeff, const K: usize> Mul for &FlowJet<S, K> {
         FlowJet {
             coeffs: core::array::from_fn(|m| {
                 let mut acc = S::zero();
+                let mut has_term = false;
 
                 for j in 0..=m {
-                    acc = acc.add_coeff(&self.coeffs[j].mul_coeff(&rhs.coeffs[m - j]));
+                    let a = &self.coeffs[j];
+                    let b = &rhs.coeffs[m - j];
+
+                    if a.is_exact_zero() || b.is_exact_zero() {
+                        continue;
+                    }
+
+                    let prod = a.mul_coeff(b);
+                    acc = if has_term {
+                        acc.add_coeff(&prod)
+                    } else {
+                        has_term = true;
+                        prod
+                    };
                 }
 
                 acc
@@ -763,6 +794,118 @@ fn find_rough_enclosure<const D: usize, F: OdeVectorField<D>>(
     None
 }
 
+/// Pure `#![no_std]` nonnegative integer power `base^exp` for finite `f64`.
+#[inline]
+fn pow_u32_f64(mut base: f64, mut exp: u32) -> f64 {
+    let mut acc = 1.0_f64;
+
+    while exp > 0 {
+        if exp & 1 == 1 {
+            acc *= base;
+        }
+
+        exp >>= 1;
+
+        if exp > 0 {
+            base *= base;
+        }
+    }
+
+    acc
+}
+
+/// Pure `#![no_std]` principal `k`-th root `x^(1/k)` for positive finite `x` and `k >= 1`,
+/// used solely for step-size adaptation (never for certified enclosures).
+fn nth_root_f64(x: f64, k: usize) -> f64 {
+    if k <= 1 || !x.is_finite() || x <= 0.0 {
+        return x;
+    }
+
+    let bits = x.to_bits();
+    let exp_unbiased = ((bits >> 52) as i32) - 1023;
+    let init_exp = if exp_unbiased <= -1022 {
+        -1022 / (k as i32)
+    } else {
+        (exp_unbiased / (k as i32)).clamp(-1020, 1020)
+    };
+    let mut y = f64::from_bits(((init_exp + 1023) as u64) << 52);
+
+    let kf = k as f64;
+    let km1 = (k - 1) as f64;
+    let km1_u32 = (k - 1) as u32;
+
+    for _ in 0..16 {
+        let y_km1 = pow_u32_f64(y, km1_u32);
+
+        if !y_km1.is_finite() || y_km1 <= 0.0 {
+            break;
+        }
+
+        let next = (km1 * y + x / y_km1) / kf;
+
+        if !next.is_finite() || next <= 0.0 {
+            break;
+        }
+
+        let converged = (next - y).abs() <= 1e-14 * next;
+        y = next;
+
+        if converged {
+            break;
+        }
+    }
+
+    y
+}
+
+/// Evaluate `field` progressively on only the populated prefix `0..=deg` of `coeffs`
+/// using jet length `L = deg + 1` (avoiding cloning or multiplying zero higher-order
+/// terms) and extract the degree-`deg` derivative coefficient for each axis.
+fn eval_field_at_degree<const D: usize, const TIME_ORD: usize, S, F>(
+    field: &F,
+    coeffs: &[[Option<S>; TIME_ORD]; D],
+    deg: usize,
+) -> Result<[S; D], EnclosureError>
+where
+    S: FlowCoeff,
+    F: OdeVectorField<D>,
+{
+    macro_rules! dispatch {
+        ($($len:literal),+ $(,)?) => {
+            match deg + 1 {
+                $(
+                    $len => {
+                        let jet: [FlowJet<S, $len>; D] = core::array::from_fn(|i| {
+                            FlowJet::from_coeffs(core::array::from_fn(|p| {
+                                coeffs[i][p].as_ref().cloned().unwrap_or_else(S::zero)
+                            }))
+                        });
+                        let out = field.eval(&jet)?;
+
+                        Ok(out.map(|j| j.coeffs.into_iter().next_back().unwrap()))
+                    }
+                )+
+                _ => {
+                    let jet: [FlowJet<S, TIME_ORD>; D] = core::array::from_fn(|i| {
+                        FlowJet::from_coeffs(core::array::from_fn(|p| {
+                            if p <= deg {
+                                coeffs[i][p].as_ref().cloned().unwrap_or_else(S::zero)
+                            } else {
+                                S::zero()
+                            }
+                        }))
+                    });
+                    let out = field.eval(&jet)?;
+
+                    Ok(out.map(|j| j.coeffs.into_iter().nth(deg).unwrap()))
+                }
+            }
+        };
+    }
+
+    dispatch!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+}
+
 /// Integrate an autonomous $D$-dimensional ODE $\dot{\mathbf{x}} = \mathbf{f}(\mathbf{x})$
 /// from initial state box $\mathbf{X}_0$ over $[0, T]$ with spatial Taylor-Model
 /// order `ORD` and time Taylor-series order `TIME_ORD` (`TIME_ORD >= 1`, recommended `3..=5`).
@@ -783,6 +926,17 @@ pub fn integrate_flowpipe<const D: usize, const ORD: usize, const TIME_ORD: usiz
 where
     F: OdeVectorField<D>,
 {
+    Ok(integrate_flowpipe_with_stats::<D, ORD, TIME_ORD, F>(field, initial_box, options)?.0)
+}
+
+fn integrate_flowpipe_with_stats<const D: usize, const ORD: usize, const TIME_ORD: usize, F>(
+    field: &F,
+    initial_box: [Interval<f64>; D],
+    options: FlowpipeOptions,
+) -> Result<(FlowpipeResult<D, ORD>, usize), EnclosureError>
+where
+    F: OdeVectorField<D>,
+{
     if D == 0 || TIME_ORD == 0 {
         return Err(EnclosureError::OutsideDomain);
     }
@@ -799,16 +953,27 @@ where
         }
     }
 
+    // Precompute certified reciprocals 1 / (p + 1) for p = 0..TIME_ORD once.
+    let mut inv_deg = [Interval::ONE; TIME_ORD];
+
+    for (p, slot) in inv_deg.iter_mut().enumerate() {
+        *slot = Interval::ONE.checked_div(Interval::point((p + 1) as f64)?)?;
+    }
+
     // Initialize spatial Taylor Models M_0(z) representing X_0 over z in [-1, 1]^D.
     let mut models = MultiTaylorModel::<f64, D, ORD>::variables(initial_box)?;
     let mut cur_enclosure: [Interval<f64>; D] = core::array::from_fn(|i| models[i].enclosure());
     let mut segments = Vec::new();
+    let mut scaled_scratch = MultiTaylorModel::<f64, D, ORD>::from_interval(Interval::ZERO);
+    let mut sum_scratch = MultiTaylorModel::<f64, D, ORD>::from_interval(Interval::ZERO);
 
     let mut t = 0.0_f64;
     let mut h = options
         .initial_step
         .clamp(options.min_step, options.max_step)
         .min(options.t_end);
+    let mut prev_err_root: Option<f64> = None;
+    let mut rejected_steps = 0_usize;
 
     for _ in 0..options.max_steps {
         if t >= options.t_end {
@@ -821,56 +986,45 @@ where
             h = rem_t;
         }
 
-        // Adaptive step acceptance loop: shrink h until Phase-1 rough enclosure
-        // succeeds and Phase-2 Lagrange remainder meets tolerance.
+        // Adaptive step acceptance loop: shrink h using order-K error prediction
+        // until Phase-1 rough enclosure succeeds and Phase-2 Lagrange remainder meets tolerance.
+        let mut rejected_this_step = false;
+
         let (next_models, next_enc, tube_enc, max_rem_rad) = loop {
+            let mut suggested_shrink: Option<f64> = None;
             let h_iv = Interval::point(h)?;
 
             if let Some(rough_b) = find_rough_enclosure(field, &cur_enclosure, h_iv) {
-                // Phase 2a: Compute certified (TIME_ORD + 1)-th Lagrange remainder over rough_b
-                // using a time-series jet of length TIME_ORD + 1 in Interval<f64> arithmetic.
-                let mut q_coeffs: [[Interval<f64>; TIME_ORD]; D] = core::array::from_fn(|i| {
-                    core::array::from_fn(|p| if p == 0 { rough_b[i] } else { Interval::ZERO })
-                });
+                // Phase 2a: Progressive order-by-order Lagrange remainder computation
+                // over rough_b, evaluating only the populated prefix 0..=m at each pass.
+                let mut q_coeffs: [[Option<Interval<f64>>; TIME_ORD]; D] =
+                    core::array::from_fn(|i| {
+                        core::array::from_fn(|p| if p == 0 { Some(rough_b[i]) } else { None })
+                    });
 
                 let mut rem_ok = true;
 
-                // Perform TIME_ORD Picard passes on the interval jet of degree TIME_ORD - 1,
-                // then one final pass to extract the degree-TIME_ORD coefficient x^{(TIME_ORD+1)}/(TIME_ORD+1)!
-                // Using a single helper over TIME_ORD + 1 via an explicit array of length TIME_ORD:
-                // wait: with jet length TIME_ORD, the final pass gives dq[TIME_ORD - 1] = x^{(TIME_ORD)} / (TIME_ORD - 1)!,
-                // so dividing by TIME_ORD gives x^{(TIME_ORD)} / TIME_ORD! (exact Lagrange remainder at order TIME_ORD - 1
-                // for polynomial degrees 0..=TIME_ORD-1)!
-                // Let's propagate polynomial degrees 0..=TIME_ORD-1 and bound the exact TIME_ORD-th remainder!
-                for _ in 0..TIME_ORD.saturating_sub(1) {
-                    let q_jet: [FlowJet<Interval<f64>, TIME_ORD>; D] =
-                        core::array::from_fn(|i| FlowJet::from_coeffs(q_coeffs[i]));
-
-                    let Ok(dq) = field.eval(&q_jet) else {
+                for m in 0..TIME_ORD.saturating_sub(1) {
+                    let Ok(dq_m) = eval_field_at_degree(field, &q_coeffs, m) else {
                         rem_ok = false;
                         break;
                     };
 
+                    let inv = inv_deg[m];
+
                     for i in 0..D {
-                        for p in 0..(TIME_ORD - 1) {
-                            let inv =
-                                Interval::ONE.checked_div(Interval::point((p + 1) as f64)?)?;
-                            q_coeffs[i][p + 1] = dq[i].coeffs()[p] * inv;
-                        }
+                        q_coeffs[i][m + 1] = Some(dq_m[i] * inv);
                     }
                 }
 
                 let mut lagrange_coeff = [Interval::ZERO; D];
 
                 if rem_ok {
-                    let q_jet: [FlowJet<Interval<f64>, TIME_ORD>; D] =
-                        core::array::from_fn(|i| FlowJet::from_coeffs(q_coeffs[i]));
-
-                    if let Ok(dq) = field.eval(&q_jet) {
-                        let inv_k = Interval::ONE.checked_div(Interval::point(TIME_ORD as f64)?)?;
+                    if let Ok(dq_last) = eval_field_at_degree(field, &q_coeffs, TIME_ORD - 1) {
+                        let inv_k = inv_deg[TIME_ORD - 1];
 
                         for i in 0..D {
-                            lagrange_coeff[i] = dq[i].coeffs()[TIME_ORD - 1] * inv_k;
+                            lagrange_coeff[i] = dq_last[i] * inv_k;
                         }
                     } else {
                         rem_ok = false;
@@ -891,35 +1045,31 @@ where
                         max_rem_rad <= options.remainder_tol || h <= options.min_step * 1.000_001;
 
                     if accept_rem && rem_end.iter().all(|iv| iv.is_bounded()) {
-                        // Phase 2b: High-order Picard propagation on spatial MultiTaylorModels!
-                        let mut p_coeffs: [[MultiTaylorModel<f64, D, ORD>; TIME_ORD]; D] =
+                        // Phase 2b: Progressive order-by-order spatial MultiTaylorModel propagation,
+                        // computing degree m + 1 strictly from degrees 0..=m without cloning zero terms.
+                        let mut p_coeffs: [[Option<MultiTaylorModel<f64, D, ORD>>; TIME_ORD]; D] =
                             core::array::from_fn(|i| {
                                 core::array::from_fn(|p| {
                                     if p == 0 {
-                                        models[i].clone()
+                                        Some(models[i].clone())
                                     } else {
-                                        MultiTaylorModel::from_interval(Interval::ZERO)
+                                        None
                                     }
                                 })
                             });
 
                         let mut tm_ok = true;
 
-                        for _ in 0..TIME_ORD.saturating_sub(1) {
-                            let p_jet: [FlowJet<MultiTaylorModel<f64, D, ORD>, TIME_ORD>; D] =
-                                core::array::from_fn(|i| FlowJet::from_coeffs(p_coeffs[i].clone()));
-
-                            let Ok(dp) = field.eval(&p_jet) else {
+                        for m in 0..TIME_ORD.saturating_sub(1) {
+                            let Ok(dp_m) = eval_field_at_degree(field, &p_coeffs, m) else {
                                 tm_ok = false;
                                 break;
                             };
 
+                            let inv = inv_deg[m];
+
                             for i in 0..D {
-                                for p in 0..(TIME_ORD - 1) {
-                                    let inv = Interval::ONE
-                                        .checked_div(Interval::point((p + 1) as f64)?)?;
-                                    p_coeffs[i][p + 1] = dp[i].coeffs()[p].scale(inv);
-                                }
+                                p_coeffs[i][m + 1] = Some(dp_m[i].scale(inv));
                             }
                         }
 
@@ -932,23 +1082,27 @@ where
                             let mut tube_enc = rough_b;
 
                             for i in 0..D {
-                                // Evaluate spatial Taylor Model at t + h using Horner-like power sum
-                                // and add exact certified Lagrange remainder rem_end[i].
-                                let mut acc = p_coeffs[i][0].clone();
+                                // Evaluate spatial Taylor Model at t + h reusing scratch buffers,
+                                // then add exact certified Lagrange remainder rem_end[i].
+                                let mut acc = p_coeffs[i][0].clone().unwrap();
                                 let mut h_pow = Interval::ONE;
 
-                                for coeff in &p_coeffs[i][1..] {
+                                for coeff_opt in &p_coeffs[i][1..] {
+                                    let coeff = coeff_opt.as_ref().unwrap();
                                     h_pow *= h_iv;
-                                    acc = &acc + &coeff.scale(h_pow);
+                                    coeff.scale_into(h_pow, &mut scaled_scratch);
+                                    acc.add_into(&scaled_scratch, &mut sum_scratch);
+                                    core::mem::swap(&mut acc, &mut sum_scratch);
                                 }
 
                                 next_models[i] = acc.add_remainder(rem_end[i]);
 
                                 // Continuous time-tube over tau in [0, h], intersected with certified rough_b.
-                                let mut tube_i = p_coeffs[i][0].enclosure();
+                                let mut tube_i = p_coeffs[i][0].as_ref().unwrap().enclosure();
                                 let mut tau_pow = Interval::ONE;
 
-                                for coeff in &p_coeffs[i][1..] {
+                                for coeff_opt in &p_coeffs[i][1..] {
+                                    let coeff = coeff_opt.as_ref().unwrap();
                                     tau_pow *= zero_to_h;
                                     tube_i += coeff.enclosure() * tau_pow;
                                 }
@@ -970,6 +1124,12 @@ where
                                 break (next_models, next_enc, tube_enc, max_rem_rad);
                             }
                         }
+                    } else if max_rem_rad.is_finite() && max_rem_rad > options.remainder_tol {
+                        // Order-K predictive step reduction:
+                        // h_new = 0.85 * h * (tol / max_rem_rad)^(1 / TIME_ORD).
+                        let ratio = options.remainder_tol / max_rem_rad;
+                        let factor = (0.85 * nth_root_f64(ratio, TIME_ORD)).clamp(0.1, 0.85);
+                        suggested_shrink = Some((h * factor).max(options.min_step));
                     }
                 }
             }
@@ -978,7 +1138,10 @@ where
                 return Err(EnclosureError::OutsideDomain);
             }
 
-            h = (0.5 * h).max(options.min_step);
+            rejected_steps += 1;
+            rejected_this_step = true;
+            prev_err_root = None;
+            h = suggested_shrink.unwrap_or_else(|| (0.5 * h).max(options.min_step));
         };
 
         let t_next = (t + h).min(options.t_end);
@@ -994,19 +1157,42 @@ where
         cur_enclosure = next_enc;
         t = t_next;
 
-        // Gently grow step size if remainder is far below tolerance.
-        if max_rem_rad < 0.05 * options.remainder_tol && h < options.max_step {
-            h = (h * 1.25).min(options.max_step);
+        // Order-K PI step-size controller:
+        // - First step / after rejection: h_new = 0.85 * h * (tol / max_rem_rad)^(1 / TIME_ORD)
+        // - Steady steps: PI-damped factor (0.85 * u_n)^0.7 * (u_n / u_{n-1})^0.3 with the
+        //   same fixed point max_rem_rad = 0.85^TIME_ORD * tol, avoiding oscillatory rejections.
+        if t < options.t_end {
+            if max_rem_rad.is_finite() && max_rem_rad > 0.0 {
+                let err_root = nth_root_f64(options.remainder_tol / max_rem_rad, TIME_ORD);
+                let raw_factor = if let Some(prev_root) = prev_err_root {
+                    let i_term = (0.85 * err_root).clamp(0.2, 4.0);
+                    let p_term = (err_root / prev_root).clamp(0.25, 4.0);
+                    nth_root_f64(pow_u32_f64(i_term, 7) * pow_u32_f64(p_term, 3), 10)
+                } else {
+                    0.85 * err_root
+                };
+
+                let max_grow = if rejected_this_step { 1.0 } else { 2.0 };
+                let factor = raw_factor.clamp(0.5, max_grow);
+                h = (h * factor).clamp(options.min_step, options.max_step);
+                prev_err_root = Some(err_root);
+            } else if max_rem_rad == 0.0 && !rejected_this_step {
+                h = (h * 2.0).min(options.max_step);
+                prev_err_root = None;
+            }
         }
     }
 
-    Ok(FlowpipeResult {
-        segments,
-        final_models: models,
-        final_enclosure: cur_enclosure,
-        t_reached: t,
-        reached_t_end: t >= options.t_end,
-    })
+    Ok((
+        FlowpipeResult {
+            segments,
+            final_models: models,
+            final_enclosure: cur_enclosure,
+            t_reached: t,
+            reached_t_end: t >= options.t_end,
+        },
+        rejected_steps,
+    ))
 }
 
 #[cfg(test)]
@@ -1213,5 +1399,39 @@ mod tests {
         assert!(res.reached_t_end);
         let exact_mid = 0.5 / (0.5 + 0.5 * (-0.2_f64).exp());
         assert!(res.final_enclosure[0].contains(exact_mid));
+    }
+
+    #[test]
+    fn flowpipe_pi_step_controller_minimizes_rejections_from_aggressive_initial_step() {
+        // Verify pure no_std nth_root_f64 precision across scales.
+        for &(x, k) in &[(1e-10_f64, 5_usize), (32.0, 5), (0.0001, 4), (1e6, 6)] {
+            let r = nth_root_f64(x, k);
+            let back = pow_u32_f64(r, k as u32);
+            assert!(
+                (back - x).abs() <= 1e-12 * x,
+                "nth_root_f64({x}, {k}) = {r}, back = {back}"
+            );
+        }
+
+        // Start with an intentionally oversized initial step (0.25) and tight tol (1e-8)
+        // on Lotka-Volterra over [0, 2.0]: PI order-K control locks onto the optimal step
+        // size with very few rejections instead of repeatedly halving and oscillating.
+        let x0 = [
+            Interval::from_bounds(0.99, 1.01).unwrap(),
+            Interval::from_bounds(0.99, 1.01).unwrap(),
+        ];
+        let opts = FlowpipeOptions::new(2.0, 0.25)
+            .with_step_bounds(1e-4, 0.25)
+            .with_remainder_tol(1e-8, 600);
+
+        let (res, rejected) =
+            integrate_flowpipe_with_stats::<2, 2, 5, _>(&LotkaVolterra, x0, opts).unwrap();
+
+        assert!(res.reached_t_end);
+        assert!(
+            rejected <= 4,
+            "expected order-K PI control to have <= 4 rejected steps, observed {rejected} over {} accepted steps",
+            res.segments.len()
+        );
     }
 }

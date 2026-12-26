@@ -76,7 +76,11 @@ fn complex() {
 
 fn slices() {
     let input: Vec<f64> = (0..LEN).map(|i| (i as f64 * 0.01).sin()).collect();
+    let rhs: Vec<f64> = (0..LEN).map(|i| (i as f64 * 0.02).cos()).collect();
+    let add: Vec<f64> = (0..LEN).map(|i| (i as f64) * 1e-4).collect();
     let single: Vec<f32> = input.iter().map(|&x| x as f32).collect();
+    let single_rhs: Vec<f32> = rhs.iter().map(|&x| x as f32).collect();
+    let single_add: Vec<f32> = add.iter().map(|&x| x as f32).collect();
     let mut out = vec![0.; LEN];
     let mut out32 = vec![0.; LEN];
 
@@ -101,16 +105,79 @@ fn slices() {
             .copied()
             .collect::<OnlineStats<f64>>()
     });
+    measure("simd/sum_blocked_f32", LEN, || {
+        simd::sum_blocked_neumaier(black_box(&single))
+    });
+    measure("simd/dot_f32", LEN, || {
+        simd::dot_blocked_neumaier(black_box(&single), black_box(&single_rhs)).unwrap()
+    });
+    measure("simd/dot_f64", LEN, || {
+        simd::dot_blocked_neumaier(black_box(&input), black_box(&rhs)).unwrap()
+    });
     measure("simd/min_max_f32", LEN, || {
         simd::min_max(black_box(&single))
     });
     measure("simd/min_max_f64", LEN, || simd::min_max(black_box(&input)));
+    measure("simd/max_abs_f32", LEN, || {
+        simd::max_abs(black_box(&single))
+    });
+    measure("simd/max_abs_f64", LEN, || simd::max_abs(black_box(&input)));
+    measure("simd/sum_abs_f32", LEN, || {
+        simd::sum_abs(black_box(&single))
+    });
+    measure("simd/norm_l2_f32", LEN, || {
+        simd::norm_l2(black_box(&single))
+    });
 
+    measure("simd/scale_f32", LEN, || {
+        simd::scale_into(black_box(&single), black_box(&mut out32), 1.8).unwrap();
+    });
+    measure("simd/scale_f64", LEN, || {
+        simd::scale_into(black_box(&input), black_box(&mut out), 1.8).unwrap();
+    });
     measure("simd/affine_f32", LEN, || {
         simd::affine_into(black_box(&single), black_box(&mut out32), 1.8, 32.).unwrap();
     });
     measure("simd/affine_f64", LEN, || {
         simd::affine_into(black_box(&input), black_box(&mut out), 1.8, 32.).unwrap();
+    });
+    measure("simd/axpy_f32", LEN, || {
+        simd::axpy_into(1.5_f32, black_box(&single), black_box(&mut out32)).unwrap();
+    });
+    measure("simd/axpby_f32", LEN, || {
+        simd::axpby_into(
+            1.5_f32,
+            black_box(&single),
+            -0.5_f32,
+            black_box(&single_rhs),
+            black_box(&mut out32),
+        )
+        .unwrap();
+    });
+    measure("simd/axpby_f64", LEN, || {
+        simd::axpby_into(
+            1.5_f64,
+            black_box(&input),
+            -0.5_f64,
+            black_box(&rhs),
+            black_box(&mut out),
+        )
+        .unwrap();
+    });
+    measure("simd/fma_f32", LEN, || {
+        simd::fma_into(
+            black_box(&single),
+            black_box(&single_rhs),
+            black_box(&single_add),
+            black_box(&mut out32),
+        )
+        .unwrap();
+    });
+    measure("simd/clamp_f32", LEN, || {
+        simd::clamp_into(black_box(&single), black_box(&mut out32), -0.5_f32, 0.5_f32).unwrap();
+    });
+    measure("simd/clamp_f64", LEN, || {
+        simd::clamp_into(black_box(&input), black_box(&mut out), -0.5_f64, 0.5_f64).unwrap();
     });
 
     let pos64: Vec<f64> = (0..LEN).map(|i| 0.25 + (i as f64) * 0.01).collect();

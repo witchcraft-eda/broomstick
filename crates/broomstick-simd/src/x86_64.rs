@@ -1,10 +1,10 @@
-//! `x86_64` AVX2 + FMA 4-lane vector kernels matching [`super::portable`] bit-for-bit.
+//! `x86_64` AVX-512F (8-lane `f64` / 16-lane `f32`) and AVX2 + FMA vector kernels
+//! matching [`super::portable`] bit-for-bit.
 //!
-//! Under `std` without compile-time `+avx2,+fma`, dispatches dynamically via
-//! `is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")` and
-//! falls back to [`super::portable`] on older CPUs. Under `#![no_std]`, uses
-//! AVX2 + FMA directly when enabled at compile time and falls back cleanly to
-//! [`super::portable`] otherwise.
+//! Under `std` without compile-time `+avx512f` / `+avx2,+fma`, dispatches dynamically via
+//! `avx512::has_avx512f()` and `has_avx2_fma()` and falls back to [`super::portable`] on
+//! older CPUs. Under `#![no_std]`, uses AVX-512F / AVX2 + FMA directly when enabled at
+//! compile time and falls back cleanly to [`super::portable`] otherwise.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::arch::x86_64::*;
@@ -21,7 +21,7 @@ use super::{
 };
 
 #[inline(always)]
-fn has_avx2_fma() -> bool {
+pub(crate) fn has_avx2_fma() -> bool {
     #[cfg(all(target_feature = "avx2", target_feature = "fma"))]
     {
         true
@@ -208,85 +208,123 @@ pub(crate) fn norm_l2_f32(values: &[f32]) -> f32 {
     dispatch_wide!(norm_l2_f32(values))
 }
 
-mod avx2 {
+pub(crate) mod avx2 {
     use super::*;
 
     #[target_feature(enable = "avx2,fma")]
     #[inline]
-    unsafe fn transform_f64(
-        src: &[[f64; 4]],
-        dst: &mut [[f64; 4]],
+    unsafe fn transform_f64<'a>(
+        src: &'a [f64],
+        dst: &'a mut [f64],
         op: impl Fn(__m256d) -> __m256d,
-    ) {
-        for (input, output) in src.iter().zip(dst) {
+    ) -> (&'a [f64], &'a mut [f64]) {
+        let (src8, src_rem8) = src.as_chunks::<8>();
+        let (dst8, dst_rem8) = dst.as_chunks_mut::<8>();
+
+        for (input, output) in src8.iter().zip(dst8) {
+            // SAFETY: Each chunk holds 8 `f64` elements for two unaligned 256-bit accesses.
+            unsafe {
+                let v0 = _mm256_loadu_pd(input.as_ptr());
+                let v1 = _mm256_loadu_pd(input.as_ptr().add(4));
+                let r0 = op(v0);
+                let r1 = op(v1);
+                _mm256_storeu_pd(output.as_mut_ptr(), r0);
+                _mm256_storeu_pd(output.as_mut_ptr().add(4), r1);
+            }
+        }
+
+        let (src4, src_rem) = src_rem8.as_chunks::<4>();
+        let (dst4, dst_rem) = dst_rem8.as_chunks_mut::<4>();
+
+        for (input, output) in src4.iter().zip(dst4) {
             // SAFETY: Each chunk holds 4 `f64` elements for one unaligned 256-bit load/store.
             unsafe {
                 let v = _mm256_loadu_pd(input.as_ptr());
                 _mm256_storeu_pd(output.as_mut_ptr(), op(v));
             }
         }
+
+        (src_rem, dst_rem)
     }
 
     #[target_feature(enable = "avx2,fma")]
     #[inline]
-    unsafe fn transform_f32_wide(
-        src: &[[f32; 4]],
-        dst: &mut [[f32; 4]],
+    unsafe fn transform_f32_wide<'a>(
+        src: &'a [f32],
+        dst: &'a mut [f32],
         op: impl Fn(__m256d) -> __m256d,
-    ) {
-        for (input, output) in src.iter().zip(dst) {
+    ) -> (&'a [f32], &'a mut [f32]) {
+        let (src8, src_rem8) = src.as_chunks::<8>();
+        let (dst8, dst_rem8) = dst.as_chunks_mut::<8>();
+
+        for (input, output) in src8.iter().zip(dst8) {
+            // SAFETY: Each chunk holds 8 `f32` elements widened as two `f64x4` YMM vectors.
+            unsafe {
+                let v0 = _mm256_cvtps_pd(_mm_loadu_ps(input.as_ptr()));
+                let v1 = _mm256_cvtps_pd(_mm_loadu_ps(input.as_ptr().add(4)));
+                let r0 = op(v0);
+                let r1 = op(v1);
+                _mm_storeu_ps(output.as_mut_ptr(), _mm256_cvtpd_ps(r0));
+                _mm_storeu_ps(output.as_mut_ptr().add(4), _mm256_cvtpd_ps(r1));
+            }
+        }
+
+        let (src4, src_rem) = src_rem8.as_chunks::<4>();
+        let (dst4, dst_rem) = dst_rem8.as_chunks_mut::<4>();
+
+        for (input, output) in src4.iter().zip(dst4) {
             // SAFETY: Each chunk holds 4 `f32` elements; widen to `f64x4` and narrow back.
             unsafe {
                 let v = _mm256_cvtps_pd(_mm_loadu_ps(input.as_ptr()));
                 _mm_storeu_ps(output.as_mut_ptr(), _mm256_cvtpd_ps(op(v)));
             }
         }
+
+        (src_rem, dst_rem)
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn linear_scale_f64(src: &[f64], dst: &mut [f64], scale: f64, divide: bool) {
+    pub(crate) unsafe fn linear_scale_f64(src: &[f64], dst: &mut [f64], scale: f64, divide: bool) {
         assert_eq!(src.len(), dst.len());
 
-        let (src, src_rem) = src.as_chunks::<4>();
-        let (dst, dst_rem) = dst.as_chunks_mut::<4>();
-
         // SAFETY: caller guarantees AVX2 + FMA target features.
-        unsafe {
+        let (src_rem, dst_rem) = unsafe {
             let factor = _mm256_set1_pd(scale);
 
             if divide {
-                transform_f64(src, dst, |x| _mm256_div_pd(x, factor));
+                transform_f64(src, dst, |x| _mm256_div_pd(x, factor))
             } else {
-                transform_f64(src, dst, |x| _mm256_mul_pd(x, factor));
+                transform_f64(src, dst, |x| _mm256_mul_pd(x, factor))
             }
-        }
+        };
 
-        portable::linear_scale_f64(src_rem, dst_rem, scale, divide);
+        if !src_rem.is_empty() {
+            portable::linear_scale_f64(src_rem, dst_rem, scale, divide);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide: bool) {
+    pub(crate) unsafe fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide: bool) {
         assert_eq!(src.len(), dst.len());
 
-        let (src, src_rem) = src.as_chunks::<4>();
-        let (dst, dst_rem) = dst.as_chunks_mut::<4>();
-
         // SAFETY: caller guarantees AVX2 + FMA target features.
-        unsafe {
+        let (src_rem, dst_rem) = unsafe {
             let factor = _mm256_set1_pd(scale);
 
             if divide {
-                transform_f32_wide(src, dst, |x| _mm256_div_pd(x, factor));
+                transform_f32_wide(src, dst, |x| _mm256_div_pd(x, factor))
             } else {
-                transform_f32_wide(src, dst, |x| _mm256_mul_pd(x, factor));
+                transform_f32_wide(src, dst, |x| _mm256_mul_pd(x, factor))
             }
-        }
+        };
 
-        portable::linear_scale_f32(src_rem, dst_rem, scale, divide);
+        if !src_rem.is_empty() {
+            portable::linear_scale_f32(src_rem, dst_rem, scale, divide);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn affine_f64(
+    pub(crate) unsafe fn affine_f64(
         src: &[f64],
         dst: &mut [f64],
         scale: f64,
@@ -295,32 +333,31 @@ mod avx2 {
     ) {
         assert_eq!(src.len(), dst.len());
 
-        let (src, src_rem) = src.as_chunks::<4>();
-        let (dst, dst_rem) = dst.as_chunks_mut::<4>();
-
         // SAFETY: caller guarantees AVX2 + FMA target features.
-        unsafe {
+        let (src_rem, dst_rem) = unsafe {
             let factor = _mm256_set1_pd(scale);
             let shift = _mm256_set1_pd(offset);
 
             if inverse {
                 if scale == 1.0 {
-                    transform_f64(src, dst, |x| _mm256_sub_pd(x, shift));
+                    transform_f64(src, dst, |x| _mm256_sub_pd(x, shift))
                 } else {
-                    transform_f64(src, dst, |x| _mm256_div_pd(_mm256_sub_pd(x, shift), factor));
+                    transform_f64(src, dst, |x| _mm256_div_pd(_mm256_sub_pd(x, shift), factor))
                 }
             } else if scale == 1.0 {
-                transform_f64(src, dst, |x| _mm256_add_pd(x, shift));
+                transform_f64(src, dst, |x| _mm256_add_pd(x, shift))
             } else {
-                transform_f64(src, dst, |x| _mm256_add_pd(_mm256_mul_pd(x, factor), shift));
+                transform_f64(src, dst, |x| _mm256_add_pd(_mm256_mul_pd(x, factor), shift))
             }
-        }
+        };
 
-        portable::affine_f64(src_rem, dst_rem, scale, offset, inverse);
+        if !src_rem.is_empty() {
+            portable::affine_f64(src_rem, dst_rem, scale, offset, inverse);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn affine_f32(
+    pub(crate) unsafe fn affine_f32(
         src: &[f32],
         dst: &mut [f32],
         scale: f64,
@@ -329,94 +366,132 @@ mod avx2 {
     ) {
         assert_eq!(src.len(), dst.len());
 
-        let (src, src_rem) = src.as_chunks::<4>();
-        let (dst, dst_rem) = dst.as_chunks_mut::<4>();
-
         // SAFETY: caller guarantees AVX2 + FMA target features.
-        unsafe {
+        let (src_rem, dst_rem) = unsafe {
             let factor = _mm256_set1_pd(scale);
             let shift = _mm256_set1_pd(offset);
 
             if inverse {
                 if scale == 1.0 {
-                    transform_f32_wide(src, dst, |x| _mm256_sub_pd(x, shift));
+                    transform_f32_wide(src, dst, |x| _mm256_sub_pd(x, shift))
                 } else {
-                    transform_f32_wide(src, dst, |x| {
-                        _mm256_div_pd(_mm256_sub_pd(x, shift), factor)
-                    });
+                    transform_f32_wide(src, dst, |x| _mm256_div_pd(_mm256_sub_pd(x, shift), factor))
                 }
             } else if scale == 1.0 {
-                transform_f32_wide(src, dst, |x| _mm256_add_pd(x, shift));
+                transform_f32_wide(src, dst, |x| _mm256_add_pd(x, shift))
             } else {
-                transform_f32_wide(src, dst, |x| _mm256_add_pd(_mm256_mul_pd(x, factor), shift));
+                transform_f32_wide(src, dst, |x| _mm256_add_pd(_mm256_mul_pd(x, factor), shift))
             }
-        }
+        };
 
-        portable::affine_f32(src_rem, dst_rem, scale, offset, inverse);
+        if !src_rem.is_empty() {
+            portable::affine_f32(src_rem, dst_rem, scale, offset, inverse);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn axpy_f64(a: f64, x: &[f64], y: &mut [f64]) {
+    pub(crate) unsafe fn axpy_f64(a: f64, x: &[f64], y: &mut [f64]) {
         assert_eq!(x.len(), y.len());
 
-        let (x_chunks, x_rem) = x.as_chunks::<4>();
-        let (y_chunks, y_rem) = y.as_chunks_mut::<4>();
+        let (x8, x_rem8) = x.as_chunks::<8>();
+        let (y8, y_rem8) = y.as_chunks_mut::<8>();
+        let (x4, x_rem) = x_rem8.as_chunks::<4>();
+        let (y4, y_rem) = y_rem8.as_chunks_mut::<4>();
 
-        // SAFETY: caller guarantees AVX2 + FMA target features; each chunk holds 4 elements.
+        // SAFETY: caller guarantees AVX2 + FMA target features; chunks hold 8 and 4 elements.
         unsafe {
             let va = _mm256_set1_pd(a);
 
-            for (xc, yc) in x_chunks.iter().zip(y_chunks) {
+            for (xc, yc) in x8.iter().zip(y8) {
+                let vx0 = _mm256_loadu_pd(xc.as_ptr());
+                let vx1 = _mm256_loadu_pd(xc.as_ptr().add(4));
+                let vy0 = _mm256_loadu_pd(yc.as_ptr());
+                let vy1 = _mm256_loadu_pd(yc.as_ptr().add(4));
+                let r0 = _mm256_add_pd(_mm256_mul_pd(va, vx0), vy0);
+                let r1 = _mm256_add_pd(_mm256_mul_pd(va, vx1), vy1);
+                _mm256_storeu_pd(yc.as_mut_ptr(), r0);
+                _mm256_storeu_pd(yc.as_mut_ptr().add(4), r1);
+            }
+
+            for (xc, yc) in x4.iter().zip(y4) {
                 let vx = _mm256_loadu_pd(xc.as_ptr());
                 let vy = _mm256_loadu_pd(yc.as_ptr());
-
                 _mm256_storeu_pd(yc.as_mut_ptr(), _mm256_add_pd(_mm256_mul_pd(va, vx), vy));
             }
         }
 
-        portable::axpy_f64(a, x_rem, y_rem);
+        if !x_rem.is_empty() {
+            portable::axpy_f64(a, x_rem, y_rem);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
+    pub(crate) unsafe fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
         assert_eq!(x.len(), y.len());
 
-        let (x_chunks, x_rem) = x.as_chunks::<4>();
-        let (y_chunks, y_rem) = y.as_chunks_mut::<4>();
+        let (x16, x_rem16) = x.as_chunks::<16>();
+        let (y16, y_rem16) = y.as_chunks_mut::<16>();
+        let (x8, x_rem) = x_rem16.as_chunks::<8>();
+        let (y8, y_rem) = y_rem16.as_chunks_mut::<8>();
 
-        // SAFETY: caller guarantees AVX2 + FMA target features; each chunk holds 4 elements.
+        // SAFETY: caller guarantees AVX2 + FMA target features; chunks hold 16 and 8 elements.
         unsafe {
-            let va = _mm_set1_ps(a);
+            let va = _mm256_set1_ps(a);
 
-            for (xc, yc) in x_chunks.iter().zip(y_chunks) {
-                let vx = _mm_loadu_ps(xc.as_ptr());
-                let vy = _mm_loadu_ps(yc.as_ptr());
+            for (xc, yc) in x16.iter().zip(y16) {
+                let vx0 = _mm256_loadu_ps(xc.as_ptr());
+                let vx1 = _mm256_loadu_ps(xc.as_ptr().add(8));
+                let vy0 = _mm256_loadu_ps(yc.as_ptr());
+                let vy1 = _mm256_loadu_ps(yc.as_ptr().add(8));
+                let r0 = _mm256_add_ps(_mm256_mul_ps(va, vx0), vy0);
+                let r1 = _mm256_add_ps(_mm256_mul_ps(va, vx1), vy1);
+                _mm256_storeu_ps(yc.as_mut_ptr(), r0);
+                _mm256_storeu_ps(yc.as_mut_ptr().add(8), r1);
+            }
 
-                _mm_storeu_ps(yc.as_mut_ptr(), _mm_add_ps(_mm_mul_ps(va, vx), vy));
+            for (xc, yc) in x8.iter().zip(y8) {
+                let vx = _mm256_loadu_ps(xc.as_ptr());
+                let vy = _mm256_loadu_ps(yc.as_ptr());
+                _mm256_storeu_ps(yc.as_mut_ptr(), _mm256_add_ps(_mm256_mul_ps(va, vx), vy));
             }
         }
 
-        portable::axpy_f32(a, x_rem, y_rem);
+        if !x_rem.is_empty() {
+            portable::axpy_f32(a, x_rem, y_rem);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn axpby_f64(a: f64, x: &[f64], b: f64, y: &[f64], dst: &mut [f64]) {
+    pub(crate) unsafe fn axpby_f64(a: f64, x: &[f64], b: f64, y: &[f64], dst: &mut [f64]) {
         assert_eq!(x.len(), y.len());
         assert_eq!(x.len(), dst.len());
 
-        let (x_chunks, x_rem) = x.as_chunks::<4>();
-        let (y_chunks, y_rem) = y.as_chunks::<4>();
-        let (d_chunks, d_rem) = dst.as_chunks_mut::<4>();
+        let (x8, x_rem8) = x.as_chunks::<8>();
+        let (y8, y_rem8) = y.as_chunks::<8>();
+        let (d8, d_rem8) = dst.as_chunks_mut::<8>();
+        let (x4, x_rem) = x_rem8.as_chunks::<4>();
+        let (y4, y_rem) = y_rem8.as_chunks::<4>();
+        let (d4, d_rem) = d_rem8.as_chunks_mut::<4>();
 
-        // SAFETY: caller guarantees AVX2 + FMA target features; each chunk holds 4 elements.
+        // SAFETY: caller guarantees AVX2 + FMA target features; chunks hold 8 and 4 elements.
         unsafe {
             let va = _mm256_set1_pd(a);
             let vb = _mm256_set1_pd(b);
 
-            for ((xc, yc), dc) in x_chunks.iter().zip(y_chunks).zip(d_chunks) {
+            for ((xc, yc), dc) in x8.iter().zip(y8).zip(d8) {
+                let vx0 = _mm256_loadu_pd(xc.as_ptr());
+                let vx1 = _mm256_loadu_pd(xc.as_ptr().add(4));
+                let vy0 = _mm256_loadu_pd(yc.as_ptr());
+                let vy1 = _mm256_loadu_pd(yc.as_ptr().add(4));
+                let r0 = _mm256_add_pd(_mm256_mul_pd(va, vx0), _mm256_mul_pd(vb, vy0));
+                let r1 = _mm256_add_pd(_mm256_mul_pd(va, vx1), _mm256_mul_pd(vb, vy1));
+                _mm256_storeu_pd(dc.as_mut_ptr(), r0);
+                _mm256_storeu_pd(dc.as_mut_ptr().add(4), r1);
+            }
+
+            for ((xc, yc), dc) in x4.iter().zip(y4).zip(d4) {
                 let vx = _mm256_loadu_pd(xc.as_ptr());
                 let vy = _mm256_loadu_pd(yc.as_ptr());
-
                 _mm256_storeu_pd(
                     dc.as_mut_ptr(),
                     _mm256_add_pd(_mm256_mul_pd(va, vx), _mm256_mul_pd(vb, vy)),
@@ -424,178 +499,237 @@ mod avx2 {
             }
         }
 
-        portable::axpby_f64(a, x_rem, b, y_rem, d_rem);
+        if !x_rem.is_empty() {
+            portable::axpby_f64(a, x_rem, b, y_rem, d_rem);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn axpby_f32(a: f32, x: &[f32], b: f32, y: &[f32], dst: &mut [f32]) {
+    pub(crate) unsafe fn axpby_f32(a: f32, x: &[f32], b: f32, y: &[f32], dst: &mut [f32]) {
         assert_eq!(x.len(), y.len());
         assert_eq!(x.len(), dst.len());
 
-        let (x_chunks, x_rem) = x.as_chunks::<4>();
-        let (y_chunks, y_rem) = y.as_chunks::<4>();
-        let (d_chunks, d_rem) = dst.as_chunks_mut::<4>();
+        let (x16, x_rem16) = x.as_chunks::<16>();
+        let (y16, y_rem16) = y.as_chunks::<16>();
+        let (d16, d_rem16) = dst.as_chunks_mut::<16>();
+        let (x8, x_rem) = x_rem16.as_chunks::<8>();
+        let (y8, y_rem) = y_rem16.as_chunks::<8>();
+        let (d8, d_rem) = d_rem16.as_chunks_mut::<8>();
 
-        // SAFETY: caller guarantees AVX2 + FMA target features; each chunk holds 4 elements.
+        // SAFETY: caller guarantees AVX2 + FMA target features; chunks hold 16 and 8 elements.
         unsafe {
-            let va = _mm_set1_ps(a);
-            let vb = _mm_set1_ps(b);
+            let va = _mm256_set1_ps(a);
+            let vb = _mm256_set1_ps(b);
 
-            for ((xc, yc), dc) in x_chunks.iter().zip(y_chunks).zip(d_chunks) {
-                let vx = _mm_loadu_ps(xc.as_ptr());
-                let vy = _mm_loadu_ps(yc.as_ptr());
+            for ((xc, yc), dc) in x16.iter().zip(y16).zip(d16) {
+                let vx0 = _mm256_loadu_ps(xc.as_ptr());
+                let vx1 = _mm256_loadu_ps(xc.as_ptr().add(8));
+                let vy0 = _mm256_loadu_ps(yc.as_ptr());
+                let vy1 = _mm256_loadu_ps(yc.as_ptr().add(8));
+                let r0 = _mm256_add_ps(_mm256_mul_ps(va, vx0), _mm256_mul_ps(vb, vy0));
+                let r1 = _mm256_add_ps(_mm256_mul_ps(va, vx1), _mm256_mul_ps(vb, vy1));
+                _mm256_storeu_ps(dc.as_mut_ptr(), r0);
+                _mm256_storeu_ps(dc.as_mut_ptr().add(8), r1);
+            }
 
-                _mm_storeu_ps(
+            for ((xc, yc), dc) in x8.iter().zip(y8).zip(d8) {
+                let vx = _mm256_loadu_ps(xc.as_ptr());
+                let vy = _mm256_loadu_ps(yc.as_ptr());
+                _mm256_storeu_ps(
                     dc.as_mut_ptr(),
-                    _mm_add_ps(_mm_mul_ps(va, vx), _mm_mul_ps(vb, vy)),
+                    _mm256_add_ps(_mm256_mul_ps(va, vx), _mm256_mul_ps(vb, vy)),
                 );
             }
         }
 
-        portable::axpby_f32(a, x_rem, b, y_rem, d_rem);
+        if !x_rem.is_empty() {
+            portable::axpby_f32(a, x_rem, b, y_rem, d_rem);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn fma_f64(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
+    pub(crate) unsafe fn fma_f64(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
         assert_eq!(a.len(), b.len());
         assert_eq!(a.len(), c.len());
         assert_eq!(a.len(), dst.len());
 
-        let (a_chunks, a_rem) = a.as_chunks::<4>();
-        let (b_chunks, b_rem) = b.as_chunks::<4>();
-        let (c_chunks, c_rem) = c.as_chunks::<4>();
-        let (d_chunks, d_rem) = dst.as_chunks_mut::<4>();
+        let (a8, a_rem8) = a.as_chunks::<8>();
+        let (b8, b_rem8) = b.as_chunks::<8>();
+        let (c8, c_rem8) = c.as_chunks::<8>();
+        let (d8, d_rem8) = dst.as_chunks_mut::<8>();
+        let (a4, a_rem) = a_rem8.as_chunks::<4>();
+        let (b4, b_rem) = b_rem8.as_chunks::<4>();
+        let (c4, c_rem) = c_rem8.as_chunks::<4>();
+        let (d4, d_rem) = d_rem8.as_chunks_mut::<4>();
 
         // SAFETY: caller guarantees AVX2 + FMA target features (`_mm256_fmadd_pd`).
         unsafe {
-            for (((ac, bc), cc), dc) in a_chunks.iter().zip(b_chunks).zip(c_chunks).zip(d_chunks) {
+            for (((ac, bc), cc), dc) in a8.iter().zip(b8).zip(c8).zip(d8) {
+                let r0 = _mm256_fmadd_pd(
+                    _mm256_loadu_pd(ac.as_ptr()),
+                    _mm256_loadu_pd(bc.as_ptr()),
+                    _mm256_loadu_pd(cc.as_ptr()),
+                );
+                let r1 = _mm256_fmadd_pd(
+                    _mm256_loadu_pd(ac.as_ptr().add(4)),
+                    _mm256_loadu_pd(bc.as_ptr().add(4)),
+                    _mm256_loadu_pd(cc.as_ptr().add(4)),
+                );
+                _mm256_storeu_pd(dc.as_mut_ptr(), r0);
+                _mm256_storeu_pd(dc.as_mut_ptr().add(4), r1);
+            }
+
+            for (((ac, bc), cc), dc) in a4.iter().zip(b4).zip(c4).zip(d4) {
                 let r = _mm256_fmadd_pd(
                     _mm256_loadu_pd(ac.as_ptr()),
                     _mm256_loadu_pd(bc.as_ptr()),
                     _mm256_loadu_pd(cc.as_ptr()),
                 );
-
                 _mm256_storeu_pd(dc.as_mut_ptr(), r);
             }
         }
 
-        portable::fma_f64(a_rem, b_rem, c_rem, d_rem);
+        if !a_rem.is_empty() {
+            portable::fma_f64(a_rem, b_rem, c_rem, d_rem);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
+    pub(crate) unsafe fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
         assert_eq!(a.len(), b.len());
         assert_eq!(a.len(), c.len());
         assert_eq!(a.len(), dst.len());
 
-        let (a_chunks, a_rem) = a.as_chunks::<4>();
-        let (b_chunks, b_rem) = b.as_chunks::<4>();
-        let (c_chunks, c_rem) = c.as_chunks::<4>();
-        let (d_chunks, d_rem) = dst.as_chunks_mut::<4>();
+        let (a16, a_rem16) = a.as_chunks::<16>();
+        let (b16, b_rem16) = b.as_chunks::<16>();
+        let (c16, c_rem16) = c.as_chunks::<16>();
+        let (d16, d_rem16) = dst.as_chunks_mut::<16>();
+        let (a8, a_rem) = a_rem16.as_chunks::<8>();
+        let (b8, b_rem) = b_rem16.as_chunks::<8>();
+        let (c8, c_rem) = c_rem16.as_chunks::<8>();
+        let (d8, d_rem) = d_rem16.as_chunks_mut::<8>();
 
-        // SAFETY: caller guarantees AVX2 + FMA target features (`_mm_fmadd_ps`).
+        // SAFETY: caller guarantees AVX2 + FMA target features (`_mm256_fmadd_ps`).
         unsafe {
-            for (((ac, bc), cc), dc) in a_chunks.iter().zip(b_chunks).zip(c_chunks).zip(d_chunks) {
-                let r = _mm_fmadd_ps(
-                    _mm_loadu_ps(ac.as_ptr()),
-                    _mm_loadu_ps(bc.as_ptr()),
-                    _mm_loadu_ps(cc.as_ptr()),
+            for (((ac, bc), cc), dc) in a16.iter().zip(b16).zip(c16).zip(d16) {
+                let r0 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(ac.as_ptr()),
+                    _mm256_loadu_ps(bc.as_ptr()),
+                    _mm256_loadu_ps(cc.as_ptr()),
                 );
+                let r1 = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(ac.as_ptr().add(8)),
+                    _mm256_loadu_ps(bc.as_ptr().add(8)),
+                    _mm256_loadu_ps(cc.as_ptr().add(8)),
+                );
+                _mm256_storeu_ps(dc.as_mut_ptr(), r0);
+                _mm256_storeu_ps(dc.as_mut_ptr().add(8), r1);
+            }
 
-                _mm_storeu_ps(dc.as_mut_ptr(), r);
+            for (((ac, bc), cc), dc) in a8.iter().zip(b8).zip(c8).zip(d8) {
+                let r = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(ac.as_ptr()),
+                    _mm256_loadu_ps(bc.as_ptr()),
+                    _mm256_loadu_ps(cc.as_ptr()),
+                );
+                _mm256_storeu_ps(dc.as_mut_ptr(), r);
             }
         }
 
-        portable::fma_f32(a_rem, b_rem, c_rem, d_rem);
+        if !a_rem.is_empty() {
+            portable::fma_f32(a_rem, b_rem, c_rem, d_rem);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn abs_f64(src: &[f64], dst: &mut [f64]) {
+    pub(crate) unsafe fn abs_f64(src: &[f64], dst: &mut [f64]) {
         assert_eq!(src.len(), dst.len());
 
-        let (src_chunks, src_rem) = src.as_chunks::<4>();
-        let (dst_chunks, dst_rem) = dst.as_chunks_mut::<4>();
-
         // SAFETY: caller guarantees AVX2 + FMA target features.
-        unsafe {
+        let (src_rem, dst_rem) = unsafe {
             let sign_mask = _mm256_set1_pd(-0.0);
-            transform_f64(src_chunks, dst_chunks, |x| _mm256_andnot_pd(sign_mask, x));
-        }
+            transform_f64(src, dst, |x| _mm256_andnot_pd(sign_mask, x))
+        };
 
-        portable::abs_f64(src_rem, dst_rem);
+        if !src_rem.is_empty() {
+            portable::abs_f64(src_rem, dst_rem);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn abs_f32(src: &[f32], dst: &mut [f32]) {
+    pub(crate) unsafe fn abs_f32(src: &[f32], dst: &mut [f32]) {
         assert_eq!(src.len(), dst.len());
 
-        let (src_chunks, src_rem) = src.as_chunks::<4>();
-        let (dst_chunks, dst_rem) = dst.as_chunks_mut::<4>();
+        let (src8, src_rem) = src.as_chunks::<8>();
+        let (dst8, dst_rem) = dst.as_chunks_mut::<8>();
 
         // SAFETY: caller guarantees AVX2 + FMA target features.
         unsafe {
-            let sign_mask = _mm_set1_ps(-0.0);
+            let sign_mask = _mm256_set1_ps(-0.0);
 
-            for (input, output) in src_chunks.iter().zip(dst_chunks) {
-                let v = _mm_loadu_ps(input.as_ptr());
-                _mm_storeu_ps(output.as_mut_ptr(), _mm_andnot_ps(sign_mask, v));
+            for (input, output) in src8.iter().zip(dst8) {
+                let v = _mm256_loadu_ps(input.as_ptr());
+                _mm256_storeu_ps(output.as_mut_ptr(), _mm256_andnot_ps(sign_mask, v));
             }
         }
 
-        portable::abs_f32(src_rem, dst_rem);
+        if !src_rem.is_empty() {
+            portable::abs_f32(src_rem, dst_rem);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn clamp_f64(src: &[f64], dst: &mut [f64], lo: f64, hi: f64) {
+    pub(crate) unsafe fn clamp_f64(src: &[f64], dst: &mut [f64], lo: f64, hi: f64) {
         assert_eq!(src.len(), dst.len());
-
-        let (src_chunks, src_rem) = src.as_chunks::<4>();
-        let (dst_chunks, dst_rem) = dst.as_chunks_mut::<4>();
 
         // SAFETY: ordered comparisons return false for NaN, matching `portable::clamp_f64`.
-        unsafe {
+        let (src_rem, dst_rem) = unsafe {
             let vlo = _mm256_set1_pd(lo);
             let vhi = _mm256_set1_pd(hi);
 
-            transform_f64(src_chunks, dst_chunks, |x| {
+            transform_f64(src, dst, |x| {
                 let lt = _mm256_cmp_pd::<_CMP_LT_OQ>(x, vlo);
                 let gt = _mm256_cmp_pd::<_CMP_GT_OQ>(x, vhi);
                 _mm256_blendv_pd(_mm256_blendv_pd(x, vlo, lt), vhi, gt)
-            });
-        }
+            })
+        };
 
-        portable::clamp_f64(src_rem, dst_rem, lo, hi);
+        if !src_rem.is_empty() {
+            portable::clamp_f64(src_rem, dst_rem, lo, hi);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn clamp_f32(src: &[f32], dst: &mut [f32], lo: f32, hi: f32) {
+    pub(crate) unsafe fn clamp_f32(src: &[f32], dst: &mut [f32], lo: f32, hi: f32) {
         assert_eq!(src.len(), dst.len());
 
-        let (src_chunks, src_rem) = src.as_chunks::<4>();
-        let (dst_chunks, dst_rem) = dst.as_chunks_mut::<4>();
+        let (src8, src_rem) = src.as_chunks::<8>();
+        let (dst8, dst_rem) = dst.as_chunks_mut::<8>();
 
         // SAFETY: ordered comparisons return false for NaN, matching `portable::clamp_f32`.
         unsafe {
-            let vlo = _mm_set1_ps(lo);
-            let vhi = _mm_set1_ps(hi);
+            let vlo = _mm256_set1_ps(lo);
+            let vhi = _mm256_set1_ps(hi);
 
-            for (input, output) in src_chunks.iter().zip(dst_chunks) {
-                let x = _mm_loadu_ps(input.as_ptr());
-                let lt = _mm_cmp_ps::<_CMP_LT_OQ>(x, vlo);
-                let gt = _mm_cmp_ps::<_CMP_GT_OQ>(x, vhi);
+            for (input, output) in src8.iter().zip(dst8) {
+                let x = _mm256_loadu_ps(input.as_ptr());
+                let lt = _mm256_cmp_ps::<_CMP_LT_OQ>(x, vlo);
+                let gt = _mm256_cmp_ps::<_CMP_GT_OQ>(x, vhi);
 
-                _mm_storeu_ps(
+                _mm256_storeu_ps(
                     output.as_mut_ptr(),
-                    _mm_blendv_ps(_mm_blendv_ps(x, vlo, lt), vhi, gt),
+                    _mm256_blendv_ps(_mm256_blendv_ps(x, vlo, lt), vhi, gt),
                 );
             }
         }
 
-        portable::clamp_f32(src_rem, dst_rem, lo, hi);
+        if !src_rem.is_empty() {
+            portable::clamp_f32(src_rem, dst_rem, lo, hi);
+        }
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn all_finite_f64(values: &[f64]) -> bool {
+    pub(crate) unsafe fn all_finite_f64(values: &[f64]) -> bool {
         let (chunks, rem) = values.as_chunks::<4>();
 
         // SAFETY: integer mask on raw 64-bit IEEE patterns avoids FP flags/FTZ.
@@ -616,18 +750,18 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn all_finite_f32(values: &[f32]) -> bool {
-        let (chunks, rem) = values.as_chunks::<4>();
+    pub(crate) unsafe fn all_finite_f32(values: &[f32]) -> bool {
+        let (chunks, rem) = values.as_chunks::<8>();
 
         // SAFETY: integer mask on raw 32-bit IEEE patterns avoids FP flags/FTZ.
         unsafe {
-            let mask = _mm_set1_epi32(F32_EXP_MASK as i32);
+            let mask = _mm256_set1_epi32(F32_EXP_MASK as i32);
 
             for chunk in chunks {
-                let bits = _mm_castps_si128(_mm_loadu_ps(chunk.as_ptr()));
-                let bad = _mm_cmpeq_epi32(_mm_and_si128(bits, mask), mask);
+                let bits = _mm256_castps_si256(_mm256_loadu_ps(chunk.as_ptr()));
+                let bad = _mm256_cmpeq_epi32(_mm256_and_si256(bits, mask), mask);
 
-                if _mm_movemask_epi8(bad) != 0 {
+                if _mm256_movemask_epi8(bad) != 0 {
                     return false;
                 }
             }
@@ -637,295 +771,313 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
-    #[inline]
-    unsafe fn min_num_pd(a: __m256d, b: __m256d, zero: __m256d) -> __m256d {
-        let a_nan = _mm256_cmp_pd::<_CMP_UNORD_Q>(a, a);
-        let b_nan = _mm256_cmp_pd::<_CMP_UNORD_Q>(b, b);
-        let a_lt_b = _mm256_cmp_pd::<_CMP_LT_OQ>(a, b);
-        let both_zero = _mm256_and_pd(
-            _mm256_cmp_pd::<_CMP_EQ_OQ>(a, zero),
-            _mm256_cmp_pd::<_CMP_EQ_OQ>(b, zero),
-        );
-        let ord = _mm256_blendv_pd(b, a, a_lt_b);
-        let res = _mm256_blendv_pd(ord, _mm256_or_pd(a, b), both_zero);
-        let res = _mm256_blendv_pd(res, b, a_nan);
-
-        _mm256_blendv_pd(res, a, b_nan)
-    }
-
-    #[target_feature(enable = "avx2,fma")]
-    #[inline]
-    unsafe fn max_num_pd(a: __m256d, b: __m256d, zero: __m256d) -> __m256d {
-        let a_nan = _mm256_cmp_pd::<_CMP_UNORD_Q>(a, a);
-        let b_nan = _mm256_cmp_pd::<_CMP_UNORD_Q>(b, b);
-        let a_gt_b = _mm256_cmp_pd::<_CMP_GT_OQ>(a, b);
-        let both_zero = _mm256_and_pd(
-            _mm256_cmp_pd::<_CMP_EQ_OQ>(a, zero),
-            _mm256_cmp_pd::<_CMP_EQ_OQ>(b, zero),
-        );
-        let ord = _mm256_blendv_pd(b, a, a_gt_b);
-        let res = _mm256_blendv_pd(ord, _mm256_and_pd(a, b), both_zero);
-        let res = _mm256_blendv_pd(res, b, a_nan);
-
-        _mm256_blendv_pd(res, a, b_nan)
-    }
-
-    #[target_feature(enable = "avx2,fma")]
-    #[inline]
-    unsafe fn min_num_ps(a: __m128, b: __m128, zero: __m128) -> __m128 {
-        let a_nan = _mm_cmp_ps::<_CMP_UNORD_Q>(a, a);
-        let b_nan = _mm_cmp_ps::<_CMP_UNORD_Q>(b, b);
-        let a_lt_b = _mm_cmp_ps::<_CMP_LT_OQ>(a, b);
-        let both_zero = _mm_and_ps(
-            _mm_cmp_ps::<_CMP_EQ_OQ>(a, zero),
-            _mm_cmp_ps::<_CMP_EQ_OQ>(b, zero),
-        );
-        let ord = _mm_blendv_ps(b, a, a_lt_b);
-        let res = _mm_blendv_ps(ord, _mm_or_ps(a, b), both_zero);
-        let res = _mm_blendv_ps(res, b, a_nan);
-
-        _mm_blendv_ps(res, a, b_nan)
-    }
-
-    #[target_feature(enable = "avx2,fma")]
-    #[inline]
-    unsafe fn max_num_ps(a: __m128, b: __m128, zero: __m128) -> __m128 {
-        let a_nan = _mm_cmp_ps::<_CMP_UNORD_Q>(a, a);
-        let b_nan = _mm_cmp_ps::<_CMP_UNORD_Q>(b, b);
-        let a_gt_b = _mm_cmp_ps::<_CMP_GT_OQ>(a, b);
-        let both_zero = _mm_and_ps(
-            _mm_cmp_ps::<_CMP_EQ_OQ>(a, zero),
-            _mm_cmp_ps::<_CMP_EQ_OQ>(b, zero),
-        );
-        let ord = _mm_blendv_ps(b, a, a_gt_b);
-        let res = _mm_blendv_ps(ord, _mm_and_ps(a, b), both_zero);
-        let res = _mm_blendv_ps(res, b, a_nan);
-
-        _mm_blendv_ps(res, a, b_nan)
-    }
-
-    #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn min_max_f64(values: &[f64]) -> Option<(f64, f64)> {
+    pub(crate) unsafe fn min_max_f64(values: &[f64]) -> Option<(f64, f64)> {
         if values.is_empty() {
             return None;
         }
 
-        let (chunks, rem) = values.as_chunks::<4>();
-        let mut mins = [f64::NAN; 4];
-        let mut maxs = [f64::NAN; 4];
+        let (chunks8, rem8) = values.as_chunks::<8>();
+        let (chunks4, rem) = rem8.as_chunks::<4>();
 
-        // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f64` values.
+        // SAFETY: caller guarantees AVX2 + FMA; `VMINPD(x, acc)` ignores NaN in `x` while
+        // `mn > mx` detects all-NaN slices and signed-zero ties are resolved exactly.
         unsafe {
-            let zero = _mm256_setzero_pd();
-            let mut vmin = _mm256_set1_pd(f64::NAN);
-            let mut vmax = _mm256_set1_pd(f64::NAN);
+            let mut vmin0 = _mm256_set1_pd(f64::INFINITY);
+            let mut vmax0 = _mm256_set1_pd(f64::NEG_INFINITY);
+            let mut vmin1 = vmin0;
+            let mut vmax1 = vmax0;
 
-            for chunk in chunks {
+            for chunk in chunks8 {
+                let x0 = _mm256_loadu_pd(chunk.as_ptr());
+                let x1 = _mm256_loadu_pd(chunk.as_ptr().add(4));
+                vmin0 = _mm256_min_pd(x0, vmin0);
+                vmax0 = _mm256_max_pd(x0, vmax0);
+                vmin1 = _mm256_min_pd(x1, vmin1);
+                vmax1 = _mm256_max_pd(x1, vmax1);
+            }
+
+            for chunk in chunks4 {
                 let x = _mm256_loadu_pd(chunk.as_ptr());
-                vmin = min_num_pd(vmin, x, zero);
-                vmax = max_num_pd(vmax, x, zero);
+                vmin0 = _mm256_min_pd(x, vmin0);
+                vmax0 = _mm256_max_pd(x, vmax0);
             }
 
-            _mm256_storeu_pd(mins.as_mut_ptr(), vmin);
-            _mm256_storeu_pd(maxs.as_mut_ptr(), vmax);
+            let v4min = _mm256_min_pd(vmin1, vmin0);
+            let v2min = _mm_min_pd(
+                _mm256_extractf128_pd::<1>(v4min),
+                _mm256_castpd256_pd128(v4min),
+            );
+            let mut mn = _mm_cvtsd_f64(_mm_min_sd(_mm_unpackhi_pd(v2min, v2min), v2min));
+
+            let v4max = _mm256_max_pd(vmax1, vmax0);
+            let v2max = _mm_max_pd(
+                _mm256_extractf128_pd::<1>(v4max),
+                _mm256_castpd256_pd128(v4max),
+            );
+            let mut mx = _mm_cvtsd_f64(_mm_max_sd(_mm_unpackhi_pd(v2max, v2max), v2max));
+
+            for &v in rem {
+                if v < mn {
+                    mn = v;
+                }
+                if v > mx {
+                    mx = v;
+                }
+            }
+
+            if mn > mx {
+                return Some((f64::NAN, f64::NAN));
+            }
+
+            if mn == 0.0
+                && mn.is_sign_positive()
+                && values.iter().any(|v| v.to_bits() == (-0.0_f64).to_bits())
+            {
+                mn = -0.0;
+            }
+            if mx == 0.0
+                && mx.is_sign_negative()
+                && values.iter().any(|v| v.to_bits() == 0.0_f64.to_bits())
+            {
+                mx = 0.0;
+            }
+
+            Some((mn, mx))
         }
-
-        for (lane, &val) in rem.iter().enumerate() {
-            mins[lane] = portable::min_num_f64(mins[lane], val);
-            maxs[lane] = portable::max_num_f64(maxs[lane], val);
-        }
-
-        let min01 = portable::min_num_f64(mins[0], mins[1]);
-        let min23 = portable::min_num_f64(mins[2], mins[3]);
-        let max01 = portable::max_num_f64(maxs[0], maxs[1]);
-        let max23 = portable::max_num_f64(maxs[2], maxs[3]);
-
-        Some((
-            portable::min_num_f64(min01, min23),
-            portable::max_num_f64(max01, max23),
-        ))
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn min_max_f32(values: &[f32]) -> Option<(f32, f32)> {
+    pub(crate) unsafe fn min_max_f32(values: &[f32]) -> Option<(f32, f32)> {
         if values.is_empty() {
             return None;
         }
 
-        let (chunks, rem) = values.as_chunks::<4>();
-        let mut mins = [f32::NAN; 4];
-        let mut maxs = [f32::NAN; 4];
+        let (chunks16, rem16) = values.as_chunks::<16>();
+        let (chunks8, rem) = rem16.as_chunks::<8>();
 
-        // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f32` values.
+        // SAFETY: caller guarantees AVX2 + FMA; see `min_max_f64` proof above.
         unsafe {
-            let zero = _mm_setzero_ps();
-            let mut vmin = _mm_set1_ps(f32::NAN);
-            let mut vmax = _mm_set1_ps(f32::NAN);
+            let mut vmin0 = _mm256_set1_ps(f32::INFINITY);
+            let mut vmax0 = _mm256_set1_ps(f32::NEG_INFINITY);
+            let mut vmin1 = vmin0;
+            let mut vmax1 = vmax0;
 
-            for chunk in chunks {
-                let x = _mm_loadu_ps(chunk.as_ptr());
-                vmin = min_num_ps(vmin, x, zero);
-                vmax = max_num_ps(vmax, x, zero);
+            for chunk in chunks16 {
+                let x0 = _mm256_loadu_ps(chunk.as_ptr());
+                let x1 = _mm256_loadu_ps(chunk.as_ptr().add(8));
+                vmin0 = _mm256_min_ps(x0, vmin0);
+                vmax0 = _mm256_max_ps(x0, vmax0);
+                vmin1 = _mm256_min_ps(x1, vmin1);
+                vmax1 = _mm256_max_ps(x1, vmax1);
             }
 
-            _mm_storeu_ps(mins.as_mut_ptr(), vmin);
-            _mm_storeu_ps(maxs.as_mut_ptr(), vmax);
+            for chunk in chunks8 {
+                let x = _mm256_loadu_ps(chunk.as_ptr());
+                vmin0 = _mm256_min_ps(x, vmin0);
+                vmax0 = _mm256_max_ps(x, vmax0);
+            }
+
+            let v8min = _mm256_min_ps(vmin1, vmin0);
+            let v4min = _mm_min_ps(
+                _mm256_extractf128_ps::<1>(v8min),
+                _mm256_castps256_ps128(v8min),
+            );
+            let v2min = _mm_min_ps(_mm_movehl_ps(v4min, v4min), v4min);
+            let mut mn = _mm_cvtss_f32(_mm_min_ss(_mm_shuffle_ps::<0x55>(v2min, v2min), v2min));
+
+            let v8max = _mm256_max_ps(vmax1, vmax0);
+            let v4max = _mm_max_ps(
+                _mm256_extractf128_ps::<1>(v8max),
+                _mm256_castps256_ps128(v8max),
+            );
+            let v2max = _mm_max_ps(_mm_movehl_ps(v4max, v4max), v4max);
+            let mut mx = _mm_cvtss_f32(_mm_max_ss(_mm_shuffle_ps::<0x55>(v2max, v2max), v2max));
+
+            for &v in rem {
+                if v < mn {
+                    mn = v;
+                }
+                if v > mx {
+                    mx = v;
+                }
+            }
+
+            if mn > mx {
+                return Some((f32::NAN, f32::NAN));
+            }
+
+            if mn == 0.0
+                && mn.is_sign_positive()
+                && values.iter().any(|v| v.to_bits() == (-0.0_f32).to_bits())
+            {
+                mn = -0.0;
+            }
+            if mx == 0.0
+                && mx.is_sign_negative()
+                && values.iter().any(|v| v.to_bits() == 0.0_f32.to_bits())
+            {
+                mx = 0.0;
+            }
+
+            Some((mn, mx))
         }
-
-        for (lane, &val) in rem.iter().enumerate() {
-            mins[lane] = portable::min_num_f32(mins[lane], val);
-            maxs[lane] = portable::max_num_f32(maxs[lane], val);
-        }
-
-        let min01 = portable::min_num_f32(mins[0], mins[1]);
-        let min23 = portable::min_num_f32(mins[2], mins[3]);
-        let max01 = portable::max_num_f32(maxs[0], maxs[1]);
-        let max23 = portable::max_num_f32(maxs[2], maxs[3]);
-
-        Some((
-            portable::min_num_f32(min01, min23),
-            portable::max_num_f32(max01, max23),
-        ))
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn max_abs_f64(values: &[f64]) -> Option<f64> {
+    pub(crate) unsafe fn max_abs_f64(values: &[f64]) -> Option<f64> {
         if values.is_empty() {
             return None;
         }
 
-        let (chunks, rem) = values.as_chunks::<4>();
-        let mut maxs = [f64::NAN; 4];
+        let (chunks8, rem8) = values.as_chunks::<8>();
+        let (chunks4, rem) = rem8.as_chunks::<4>();
 
-        // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f64` values.
+        // SAFETY: caller guarantees AVX2 + FMA; `VMAXPD(|x|, acc)` ignores NaN and starts at -1.0.
         unsafe {
-            let zero = _mm256_setzero_pd();
             let sign_mask = _mm256_set1_pd(-0.0);
-            let mut vmax = _mm256_set1_pd(f64::NAN);
+            let mut vmax0 = _mm256_set1_pd(-1.0);
+            let mut vmax1 = vmax0;
 
-            for chunk in chunks {
-                let x = _mm256_andnot_pd(sign_mask, _mm256_loadu_pd(chunk.as_ptr()));
-                vmax = max_num_pd(vmax, x, zero);
+            for chunk in chunks8 {
+                let a0 = _mm256_andnot_pd(sign_mask, _mm256_loadu_pd(chunk.as_ptr()));
+                let a1 = _mm256_andnot_pd(sign_mask, _mm256_loadu_pd(chunk.as_ptr().add(4)));
+                vmax0 = _mm256_max_pd(a0, vmax0);
+                vmax1 = _mm256_max_pd(a1, vmax1);
             }
 
-            _mm256_storeu_pd(maxs.as_mut_ptr(), vmax);
+            for chunk in chunks4 {
+                let a = _mm256_andnot_pd(sign_mask, _mm256_loadu_pd(chunk.as_ptr()));
+                vmax0 = _mm256_max_pd(a, vmax0);
+            }
+
+            let v4 = _mm256_max_pd(vmax1, vmax0);
+            let v2 = _mm_max_pd(_mm256_extractf128_pd::<1>(v4), _mm256_castpd256_pd128(v4));
+            let mut mx = _mm_cvtsd_f64(_mm_max_sd(_mm_unpackhi_pd(v2, v2), v2));
+
+            for &v in rem {
+                let a = f64::from_bits(v.to_bits() & !(1_u64 << 63));
+                if a > mx {
+                    mx = a;
+                }
+            }
+
+            if mx < 0.0 { Some(f64::NAN) } else { Some(mx) }
         }
-
-        for (lane, &val) in rem.iter().enumerate() {
-            let a = f64::from_bits(val.to_bits() & !(1_u64 << 63));
-            maxs[lane] = portable::max_num_f64(maxs[lane], a);
-        }
-
-        let max01 = portable::max_num_f64(maxs[0], maxs[1]);
-        let max23 = portable::max_num_f64(maxs[2], maxs[3]);
-
-        Some(portable::max_num_f64(max01, max23))
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn max_abs_f32(values: &[f32]) -> Option<f32> {
+    pub(crate) unsafe fn max_abs_f32(values: &[f32]) -> Option<f32> {
         if values.is_empty() {
             return None;
         }
 
-        let (chunks, rem) = values.as_chunks::<4>();
-        let mut maxs = [f32::NAN; 4];
+        let (chunks16, rem16) = values.as_chunks::<16>();
+        let (chunks8, rem) = rem16.as_chunks::<8>();
 
-        // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f32` values.
+        // SAFETY: caller guarantees AVX2 + FMA; see `max_abs_f64` proof above.
         unsafe {
-            let zero = _mm_setzero_ps();
-            let sign_mask = _mm_set1_ps(-0.0);
-            let mut vmax = _mm_set1_ps(f32::NAN);
+            let sign_mask = _mm256_set1_ps(-0.0);
+            let mut vmax0 = _mm256_set1_ps(-1.0);
+            let mut vmax1 = vmax0;
 
-            for chunk in chunks {
-                let x = _mm_andnot_ps(sign_mask, _mm_loadu_ps(chunk.as_ptr()));
-                vmax = max_num_ps(vmax, x, zero);
+            for chunk in chunks16 {
+                let a0 = _mm256_andnot_ps(sign_mask, _mm256_loadu_ps(chunk.as_ptr()));
+                let a1 = _mm256_andnot_ps(sign_mask, _mm256_loadu_ps(chunk.as_ptr().add(8)));
+                vmax0 = _mm256_max_ps(a0, vmax0);
+                vmax1 = _mm256_max_ps(a1, vmax1);
             }
 
-            _mm_storeu_ps(maxs.as_mut_ptr(), vmax);
+            for chunk in chunks8 {
+                let a = _mm256_andnot_ps(sign_mask, _mm256_loadu_ps(chunk.as_ptr()));
+                vmax0 = _mm256_max_ps(a, vmax0);
+            }
+
+            let v8 = _mm256_max_ps(vmax1, vmax0);
+            let v4 = _mm_max_ps(_mm256_extractf128_ps::<1>(v8), _mm256_castps256_ps128(v8));
+            let v2 = _mm_max_ps(_mm_movehl_ps(v4, v4), v4);
+            let mut mx = _mm_cvtss_f32(_mm_max_ss(_mm_shuffle_ps::<0x55>(v2, v2), v2));
+
+            for &v in rem {
+                let a = f32::from_bits(v.to_bits() & !(1_u32 << 31));
+                if a > mx {
+                    mx = a;
+                }
+            }
+
+            if mx < 0.0 { Some(f32::NAN) } else { Some(mx) }
         }
-
-        for (lane, &val) in rem.iter().enumerate() {
-            let a = f32::from_bits(val.to_bits() & !(1_u32 << 31));
-            maxs[lane] = portable::max_num_f32(maxs[lane], a);
-        }
-
-        let max01 = portable::max_num_f32(maxs[0], maxs[1]);
-        let max23 = portable::max_num_f32(maxs[2], maxs[3]);
-
-        Some(portable::max_num_f32(max01, max23))
     }
 
     #[target_feature(enable = "avx2,fma")]
     #[inline]
-    unsafe fn neumaier_step_pd(
+    unsafe fn neumaier_step_pd<const NONNEG: bool>(
         sum: &mut __m256d,
         corr: &mut __m256d,
         val: __m256d,
         sign_mask: __m256d,
-        max_finite: __m256d,
-        zero: __m256d,
     ) {
-        let next = _mm256_add_pd(*sum, val);
-        let abs_sum = _mm256_andnot_pd(sign_mask, *sum);
-        let abs_val = _mm256_andnot_pd(sign_mask, val);
-        let sum_ge_val = _mm256_cmp_pd::<_CMP_GE_OQ>(abs_sum, abs_val);
-        let big = _mm256_blendv_pd(val, *sum, sum_ge_val);
-        let small = _mm256_blendv_pd(*sum, val, sum_ge_val);
-        let err = _mm256_add_pd(_mm256_sub_pd(big, next), small);
-        let abs_next = _mm256_andnot_pd(sign_mask, next);
-        let is_finite = _mm256_cmp_pd::<_CMP_LE_OQ>(abs_next, max_finite);
-
-        *corr = _mm256_blendv_pd(zero, _mm256_add_pd(*corr, err), is_finite);
+        let s0 = *sum;
+        let next = _mm256_add_pd(s0, val);
         *sum = next;
+
+        let sum_ge_val = if NONNEG {
+            _mm256_cmp_pd::<_CMP_GE_OQ>(s0, val)
+        } else {
+            let abs_sum = _mm256_andnot_pd(sign_mask, s0);
+            let abs_val = _mm256_andnot_pd(sign_mask, val);
+            _mm256_cmp_pd::<_CMP_GE_OQ>(abs_sum, abs_val)
+        };
+
+        let big = _mm256_blendv_pd(val, s0, sum_ge_val);
+        let small = _mm256_blendv_pd(s0, val, sum_ge_val);
+        let err = _mm256_add_pd(_mm256_sub_pd(big, next), small);
+        *corr = _mm256_add_pd(*corr, err);
     }
 
     #[target_feature(enable = "avx2,fma")]
     #[inline]
-    unsafe fn neumaier_step_ps(
+    unsafe fn neumaier_step_ps<const NONNEG: bool>(
         sum: &mut __m128,
         corr: &mut __m128,
         val: __m128,
         sign_mask: __m128,
-        max_finite: __m128,
-        zero: __m128,
     ) {
-        let next = _mm_add_ps(*sum, val);
-        let abs_sum = _mm_andnot_ps(sign_mask, *sum);
-        let abs_val = _mm_andnot_ps(sign_mask, val);
-        let sum_ge_val = _mm_cmp_ps::<_CMP_GE_OQ>(abs_sum, abs_val);
-        let big = _mm_blendv_ps(val, *sum, sum_ge_val);
-        let small = _mm_blendv_ps(*sum, val, sum_ge_val);
-        let err = _mm_add_ps(_mm_sub_ps(big, next), small);
-        let abs_next = _mm_andnot_ps(sign_mask, next);
-        let is_finite = _mm_cmp_ps::<_CMP_LE_OQ>(abs_next, max_finite);
-
-        *corr = _mm_blendv_ps(zero, _mm_add_ps(*corr, err), is_finite);
+        let s0 = *sum;
+        let next = _mm_add_ps(s0, val);
         *sum = next;
+
+        let sum_ge_val = if NONNEG {
+            _mm_cmp_ps::<_CMP_GE_OQ>(s0, val)
+        } else {
+            let abs_sum = _mm_andnot_ps(sign_mask, s0);
+            let abs_val = _mm_andnot_ps(sign_mask, val);
+            _mm_cmp_ps::<_CMP_GE_OQ>(abs_sum, abs_val)
+        };
+
+        let big = _mm_blendv_ps(val, s0, sum_ge_val);
+        let small = _mm_blendv_ps(s0, val, sum_ge_val);
+        let err = _mm_add_ps(_mm_sub_ps(big, next), small);
+        *corr = _mm_add_ps(*corr, err);
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn sum_blocked_neumaier_f64(values: &[f64]) -> f64 {
+    pub(crate) unsafe fn sum_blocked_neumaier_f64(values: &[f64]) -> f64 {
         let (chunks, rem) = values.as_chunks::<4>();
         let mut sums = [0.0_f64; 4];
         let mut corrs = [0.0_f64; 4];
 
         // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f64` values.
         unsafe {
-            let zero = _mm256_setzero_pd();
             let sign_mask = _mm256_set1_pd(-0.0);
-            let max_fin = _mm256_set1_pd(f64::MAX);
-            let mut s = zero;
-            let mut c = zero;
+            let mut s = _mm256_setzero_pd();
+            let mut c = _mm256_setzero_pd();
 
             for chunk in chunks {
-                neumaier_step_pd(
+                neumaier_step_pd::<false>(
                     &mut s,
                     &mut c,
                     _mm256_loadu_pd(chunk.as_ptr()),
                     sign_mask,
-                    max_fin,
-                    zero,
                 );
             }
 
@@ -943,28 +1095,19 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn sum_blocked_neumaier_f32(values: &[f32]) -> f32 {
+    pub(crate) unsafe fn sum_blocked_neumaier_f32(values: &[f32]) -> f32 {
         let (chunks, rem) = values.as_chunks::<4>();
         let mut sums = [0.0_f32; 4];
         let mut corrs = [0.0_f32; 4];
 
         // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f32` values.
         unsafe {
-            let zero = _mm_setzero_ps();
             let sign_mask = _mm_set1_ps(-0.0);
-            let max_fin = _mm_set1_ps(f32::MAX);
-            let mut s = zero;
-            let mut c = zero;
+            let mut s = _mm_setzero_ps();
+            let mut c = _mm_setzero_ps();
 
             for chunk in chunks {
-                neumaier_step_ps(
-                    &mut s,
-                    &mut c,
-                    _mm_loadu_ps(chunk.as_ptr()),
-                    sign_mask,
-                    max_fin,
-                    zero,
-                );
+                neumaier_step_ps::<false>(&mut s, &mut c, _mm_loadu_ps(chunk.as_ptr()), sign_mask);
             }
 
             _mm_storeu_ps(sums.as_mut_ptr(), s);
@@ -981,22 +1124,20 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn sum_abs_f64(values: &[f64]) -> f64 {
+    pub(crate) unsafe fn sum_abs_f64(values: &[f64]) -> f64 {
         let (chunks, rem) = values.as_chunks::<4>();
         let mut sums = [0.0_f64; 4];
         let mut corrs = [0.0_f64; 4];
 
         // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f64` values.
         unsafe {
-            let zero = _mm256_setzero_pd();
             let sign_mask = _mm256_set1_pd(-0.0);
-            let max_fin = _mm256_set1_pd(f64::MAX);
-            let mut s = zero;
-            let mut c = zero;
+            let mut s = _mm256_setzero_pd();
+            let mut c = _mm256_setzero_pd();
 
             for chunk in chunks {
                 let v = _mm256_andnot_pd(sign_mask, _mm256_loadu_pd(chunk.as_ptr()));
-                neumaier_step_pd(&mut s, &mut c, v, sign_mask, max_fin, zero);
+                neumaier_step_pd::<true>(&mut s, &mut c, v, sign_mask);
             }
 
             _mm256_storeu_pd(sums.as_mut_ptr(), s);
@@ -1013,22 +1154,20 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn sum_abs_f32(values: &[f32]) -> f32 {
+    pub(crate) unsafe fn sum_abs_f32(values: &[f32]) -> f32 {
         let (chunks, rem) = values.as_chunks::<4>();
         let mut sums = [0.0_f32; 4];
         let mut corrs = [0.0_f32; 4];
 
         // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f32` values.
         unsafe {
-            let zero = _mm_setzero_ps();
             let sign_mask = _mm_set1_ps(-0.0);
-            let max_fin = _mm_set1_ps(f32::MAX);
-            let mut s = zero;
-            let mut c = zero;
+            let mut s = _mm_setzero_ps();
+            let mut c = _mm_setzero_ps();
 
             for chunk in chunks {
                 let v = _mm_andnot_ps(sign_mask, _mm_loadu_ps(chunk.as_ptr()));
-                neumaier_step_ps(&mut s, &mut c, v, sign_mask, max_fin, zero);
+                neumaier_step_ps::<true>(&mut s, &mut c, v, sign_mask);
             }
 
             _mm_storeu_ps(sums.as_mut_ptr(), s);
@@ -1045,7 +1184,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn dot_blocked_neumaier_f64(left: &[f64], right: &[f64]) -> f64 {
+    pub(crate) unsafe fn dot_blocked_neumaier_f64(left: &[f64], right: &[f64]) -> f64 {
         assert_eq!(left.len(), right.len());
 
         let (l_chunks, l_rem) = left.as_chunks::<4>();
@@ -1055,15 +1194,13 @@ mod avx2 {
 
         // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f64` values.
         unsafe {
-            let zero = _mm256_setzero_pd();
             let sign_mask = _mm256_set1_pd(-0.0);
-            let max_fin = _mm256_set1_pd(f64::MAX);
-            let mut s = zero;
-            let mut c = zero;
+            let mut s = _mm256_setzero_pd();
+            let mut c = _mm256_setzero_pd();
 
             for (a, b) in l_chunks.iter().zip(r_chunks) {
                 let prod = _mm256_mul_pd(_mm256_loadu_pd(a.as_ptr()), _mm256_loadu_pd(b.as_ptr()));
-                neumaier_step_pd(&mut s, &mut c, prod, sign_mask, max_fin, zero);
+                neumaier_step_pd::<false>(&mut s, &mut c, prod, sign_mask);
             }
 
             _mm256_storeu_pd(sums.as_mut_ptr(), s);
@@ -1080,7 +1217,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn dot_blocked_neumaier_f32(left: &[f32], right: &[f32]) -> f32 {
+    pub(crate) unsafe fn dot_blocked_neumaier_f32(left: &[f32], right: &[f32]) -> f32 {
         assert_eq!(left.len(), right.len());
 
         let (l_chunks, l_rem) = left.as_chunks::<4>();
@@ -1090,15 +1227,13 @@ mod avx2 {
 
         // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f32` values.
         unsafe {
-            let zero = _mm_setzero_ps();
             let sign_mask = _mm_set1_ps(-0.0);
-            let max_fin = _mm_set1_ps(f32::MAX);
-            let mut s = zero;
-            let mut c = zero;
+            let mut s = _mm_setzero_ps();
+            let mut c = _mm_setzero_ps();
 
             for (a, b) in l_chunks.iter().zip(r_chunks) {
                 let prod = _mm_mul_ps(_mm_loadu_ps(a.as_ptr()), _mm_loadu_ps(b.as_ptr()));
-                neumaier_step_ps(&mut s, &mut c, prod, sign_mask, max_fin, zero);
+                neumaier_step_ps::<false>(&mut s, &mut c, prod, sign_mask);
             }
 
             _mm_storeu_ps(sums.as_mut_ptr(), s);
@@ -1122,37 +1257,21 @@ mod avx2 {
 
         // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f64` values.
         unsafe {
-            let zero = _mm256_setzero_pd();
             let sign_mask = _mm256_set1_pd(-0.0);
-            let max_fin = _mm256_set1_pd(f64::MAX);
-            let mut s = zero;
-            let mut c = zero;
+            let mut s = _mm256_setzero_pd();
+            let mut c = _mm256_setzero_pd();
 
             if scale == 1.0 {
                 for chunk in chunks {
                     let v = _mm256_loadu_pd(chunk.as_ptr());
-                    neumaier_step_pd(
-                        &mut s,
-                        &mut c,
-                        _mm256_mul_pd(v, v),
-                        sign_mask,
-                        max_fin,
-                        zero,
-                    );
+                    neumaier_step_pd::<true>(&mut s, &mut c, _mm256_mul_pd(v, v), sign_mask);
                 }
             } else {
                 let vs = _mm256_set1_pd(scale);
 
                 for chunk in chunks {
                     let v = _mm256_mul_pd(_mm256_loadu_pd(chunk.as_ptr()), vs);
-                    neumaier_step_pd(
-                        &mut s,
-                        &mut c,
-                        _mm256_mul_pd(v, v),
-                        sign_mask,
-                        max_fin,
-                        zero,
-                    );
+                    neumaier_step_pd::<true>(&mut s, &mut c, _mm256_mul_pd(v, v), sign_mask);
                 }
             }
 
@@ -1184,23 +1303,21 @@ mod avx2 {
 
         // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 4 `f32` values.
         unsafe {
-            let zero = _mm_setzero_ps();
             let sign_mask = _mm_set1_ps(-0.0);
-            let max_fin = _mm_set1_ps(f32::MAX);
-            let mut s = zero;
-            let mut c = zero;
+            let mut s = _mm_setzero_ps();
+            let mut c = _mm_setzero_ps();
 
             if scale == 1.0 {
                 for chunk in chunks {
                     let v = _mm_loadu_ps(chunk.as_ptr());
-                    neumaier_step_ps(&mut s, &mut c, _mm_mul_ps(v, v), sign_mask, max_fin, zero);
+                    neumaier_step_ps::<true>(&mut s, &mut c, _mm_mul_ps(v, v), sign_mask);
                 }
             } else {
                 let vs = _mm_set1_ps(scale);
 
                 for chunk in chunks {
                     let v = _mm_mul_ps(_mm_loadu_ps(chunk.as_ptr()), vs);
-                    neumaier_step_ps(&mut s, &mut c, _mm_mul_ps(v, v), sign_mask, max_fin, zero);
+                    neumaier_step_ps::<true>(&mut s, &mut c, _mm_mul_ps(v, v), sign_mask);
                 }
             }
 
@@ -1225,7 +1342,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn norm_l2_f64(values: &[f64]) -> f64 {
+    pub(crate) unsafe fn norm_l2_f64(values: &[f64]) -> f64 {
         if values.is_empty() {
             return 0.0;
         }
@@ -1259,7 +1376,7 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn norm_l2_f32(values: &[f32]) -> f32 {
+    pub(crate) unsafe fn norm_l2_f32(values: &[f32]) -> f32 {
         if values.is_empty() {
             return 0.0;
         }

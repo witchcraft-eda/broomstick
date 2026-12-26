@@ -5,19 +5,25 @@
 //! enabled when compiled with `-C target-feature=+avx512f`.
 //!
 //! Transforms are 2× unrolled (16 `f64` / 32 `f32` elements per loop iteration)
-//! to saturate dual 512-bit execution pipes (e.g. AMD Zen 5). Compensated
-//! reductions widen loads, sign-bit clears, products, and squaring to 512 bits
-//! and feed the 4-lane Neumaier recurrence in exact sequential 4-lane order so
-//! every result matches [`super::portable`] bit-for-bit.
+//! to saturate dual 512-bit execution pipes (e.g. AMD Zen 5). Extrema scans use
+//! 2×-unrolled `VMIN`/`VMAX` with exact NaN and signed-zero resolution.
+//! Compensated reductions pipeline 2×4 `f64` / 4×4 `f32` Neumaier error terms
+//! in ZMM registers while preserving the exact 4-lane recurrence order of
+//! [`super::portable`], and `norm_l2` fuses magnitude/non-finite tracking with
+//! unscaled `sum_sq` in a single optimistic pass.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::arch::x86_64::*;
 
-use super::{F32_EXP_MASK, F64_EXP_MASK, portable};
+use super::x86_64::avx2;
+use super::{F32_EXP_MASK, F64_EXP_MASK};
 
 mod reductions;
 
 pub(crate) use reductions::*;
+
+pub(super) const F64_ABS_MASK: i64 = 0x7FFF_FFFF_FFFF_FFFF_u64 as i64;
+pub(super) const F32_ABS_MASK: i32 = 0x7FFF_FFFF_u32 as i32;
 
 #[inline(always)]
 pub(crate) fn has_avx512f() -> bool {
@@ -57,9 +63,17 @@ pub(crate) fn has_avx512f() -> bool {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 2×-unrolled elementwise transforms
+// ---------------------------------------------------------------------------
+
 #[target_feature(enable = "avx512f,avx2,fma")]
 #[inline]
-unsafe fn transform_f64(src: &[f64], dst: &mut [f64], op: impl Fn(__m512d) -> __m512d) -> usize {
+unsafe fn transform_f64<'a>(
+    src: &'a [f64],
+    dst: &'a mut [f64],
+    op: impl Fn(__m512d) -> __m512d,
+) -> (&'a [f64], &'a mut [f64]) {
     let (src16, src_tail) = src.as_chunks::<16>();
     let (dst16, dst_tail) = dst.as_chunks_mut::<16>();
 
@@ -74,8 +88,8 @@ unsafe fn transform_f64(src: &[f64], dst: &mut [f64], op: impl Fn(__m512d) -> __
         }
     }
 
-    let (src8, _) = src_tail.as_chunks::<8>();
-    let (dst8, _) = dst_tail.as_chunks_mut::<8>();
+    let (src8, src_rem) = src_tail.as_chunks::<8>();
+    let (dst8, dst_rem) = dst_tail.as_chunks_mut::<8>();
 
     for (input, output) in src8.iter().zip(dst8) {
         // SAFETY: Each chunk holds 8 `f64` elements for one 512-bit access.
@@ -85,16 +99,16 @@ unsafe fn transform_f64(src: &[f64], dst: &mut [f64], op: impl Fn(__m512d) -> __
         }
     }
 
-    src16.len() * 16 + src8.len() * 8
+    (src_rem, dst_rem)
 }
 
 #[target_feature(enable = "avx512f,avx2,fma")]
 #[inline]
-unsafe fn transform_f32_wide(
-    src: &[f32],
-    dst: &mut [f32],
+unsafe fn transform_f32_wide<'a>(
+    src: &'a [f32],
+    dst: &'a mut [f32],
     op: impl Fn(__m512d) -> __m512d,
-) -> usize {
+) -> (&'a [f32], &'a mut [f32]) {
     let (src16, src_tail) = src.as_chunks::<16>();
     let (dst16, dst_tail) = dst.as_chunks_mut::<16>();
 
@@ -109,8 +123,8 @@ unsafe fn transform_f32_wide(
         }
     }
 
-    let (src8, _) = src_tail.as_chunks::<8>();
-    let (dst8, _) = dst_tail.as_chunks_mut::<8>();
+    let (src8, src_rem) = src_tail.as_chunks::<8>();
+    let (dst8, dst_rem) = dst_tail.as_chunks_mut::<8>();
 
     for (input, output) in src8.iter().zip(dst8) {
         // SAFETY: Each chunk holds 8 `f32` elements widened to `f64x8` and narrowed back.
@@ -120,7 +134,7 @@ unsafe fn transform_f32_wide(
         }
     }
 
-    src16.len() * 16 + src8.len() * 8
+    (src_rem, dst_rem)
 }
 
 /// 2× unrolled 8-wide AVX-512F `f64` scale / divide.
@@ -134,16 +148,18 @@ pub(crate) unsafe fn linear_scale_f64(src: &[f64], dst: &mut [f64], scale: f64, 
 
     let factor = _mm512_set1_pd(scale);
 
-    // SAFETY: Caller guaranteed AVX-512F support.
-    let done = unsafe {
-        if divide {
+    // SAFETY: Caller guaranteed AVX-512F + AVX2 + FMA support.
+    unsafe {
+        let (src_rem, dst_rem) = if divide {
             transform_f64(src, dst, |x| _mm512_div_pd(x, factor))
         } else {
             transform_f64(src, dst, |x| _mm512_mul_pd(x, factor))
-        }
-    };
+        };
 
-    portable::linear_scale_f64(&src[done..], &mut dst[done..], scale, divide);
+        if !src_rem.is_empty() {
+            avx2::linear_scale_f64(src_rem, dst_rem, scale, divide);
+        }
+    }
 }
 
 /// 2× unrolled 8-wide AVX-512F `f32` scale / divide widened through `f64`.
@@ -157,16 +173,18 @@ pub(crate) unsafe fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, 
 
     let factor = _mm512_set1_pd(scale);
 
-    // SAFETY: Caller guaranteed AVX-512F support.
-    let done = unsafe {
-        if divide {
+    // SAFETY: Caller guaranteed AVX-512F + AVX2 + FMA support.
+    unsafe {
+        let (src_rem, dst_rem) = if divide {
             transform_f32_wide(src, dst, |x| _mm512_div_pd(x, factor))
         } else {
             transform_f32_wide(src, dst, |x| _mm512_mul_pd(x, factor))
-        }
-    };
+        };
 
-    portable::linear_scale_f32(&src[done..], &mut dst[done..], scale, divide);
+        if !src_rem.is_empty() {
+            avx2::linear_scale_f32(src_rem, dst_rem, scale, divide);
+        }
+    }
 }
 
 /// 2× unrolled 8-wide AVX-512F `f64` affine / inverse-affine transform.
@@ -187,9 +205,9 @@ pub(crate) unsafe fn affine_f64(
     let factor = _mm512_set1_pd(scale);
     let shift = _mm512_set1_pd(offset);
 
-    // SAFETY: Caller guaranteed AVX-512F support; separate mul + add preserves portable rounding.
-    let done = unsafe {
-        if inverse {
+    // SAFETY: Caller guaranteed AVX-512F + AVX2 + FMA; separate mul + add preserves portable rounding.
+    unsafe {
+        let (src_rem, dst_rem) = if inverse {
             if scale == 1.0 {
                 transform_f64(src, dst, |x| _mm512_sub_pd(x, shift))
             } else {
@@ -199,10 +217,12 @@ pub(crate) unsafe fn affine_f64(
             transform_f64(src, dst, |x| _mm512_add_pd(x, shift))
         } else {
             transform_f64(src, dst, |x| _mm512_add_pd(_mm512_mul_pd(x, factor), shift))
-        }
-    };
+        };
 
-    portable::affine_f64(&src[done..], &mut dst[done..], scale, offset, inverse);
+        if !src_rem.is_empty() {
+            avx2::affine_f64(src_rem, dst_rem, scale, offset, inverse);
+        }
+    }
 }
 
 /// 2× unrolled 8-wide AVX-512F `f32` affine / inverse-affine transform widened through `f64`.
@@ -223,9 +243,9 @@ pub(crate) unsafe fn affine_f32(
     let factor = _mm512_set1_pd(scale);
     let shift = _mm512_set1_pd(offset);
 
-    // SAFETY: Caller guaranteed AVX-512F support.
-    let done = unsafe {
-        if inverse {
+    // SAFETY: Caller guaranteed AVX-512F + AVX2 + FMA support.
+    unsafe {
+        let (src_rem, dst_rem) = if inverse {
             if scale == 1.0 {
                 transform_f32_wide(src, dst, |x| _mm512_sub_pd(x, shift))
             } else {
@@ -235,10 +255,12 @@ pub(crate) unsafe fn affine_f32(
             transform_f32_wide(src, dst, |x| _mm512_add_pd(x, shift))
         } else {
             transform_f32_wide(src, dst, |x| _mm512_add_pd(_mm512_mul_pd(x, factor), shift))
-        }
-    };
+        };
 
-    portable::affine_f32(&src[done..], &mut dst[done..], scale, offset, inverse);
+        if !src_rem.is_empty() {
+            avx2::affine_f32(src_rem, dst_rem, scale, offset, inverse);
+        }
+    }
 }
 
 /// 2× unrolled 8-wide AVX-512F `f64` AXPY (`y[i] += a * x[i]`).
@@ -283,7 +305,10 @@ pub(crate) unsafe fn axpy_f64(a: f64, x: &[f64], y: &mut [f64]) {
         }
     }
 
-    portable::axpy_f64(a, x_rem, y_rem);
+    if !x_rem.is_empty() {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::axpy_f64(a, x_rem, y_rem) };
+    }
 }
 
 /// 2× unrolled 16-wide AVX-512F `f32` AXPY (`y[i] += a * x[i]`).
@@ -328,7 +353,10 @@ pub(crate) unsafe fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
         }
     }
 
-    portable::axpy_f32(a, x_rem, y_rem);
+    if !x_rem.is_empty() {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::axpy_f32(a, x_rem, y_rem) };
+    }
 }
 
 /// 2× unrolled 8-wide AVX-512F `f64` AXPBY (`dst[i] = a * x[i] + b * y[i]`).
@@ -383,7 +411,10 @@ pub(crate) unsafe fn axpby_f64(a: f64, x: &[f64], b: f64, y: &[f64], dst: &mut [
         }
     }
 
-    portable::axpby_f64(a, x_rem, b, y_rem, d_rem);
+    if !x_rem.is_empty() {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::axpby_f64(a, x_rem, b, y_rem, d_rem) };
+    }
 }
 
 /// 2× unrolled 16-wide AVX-512F `f32` AXPBY (`dst[i] = a * x[i] + b * y[i]`).
@@ -438,7 +469,10 @@ pub(crate) unsafe fn axpby_f32(a: f32, x: &[f32], b: f32, y: &[f32], dst: &mut [
         }
     }
 
-    portable::axpby_f32(a, x_rem, b, y_rem, d_rem);
+    if !x_rem.is_empty() {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::axpby_f32(a, x_rem, b, y_rem, d_rem) };
+    }
 }
 
 /// 2× unrolled 8-wide AVX-512F `f64` single-rounding FMA (`dst[i] = a[i].mul_add(b[i], c[i])`).
@@ -488,7 +522,10 @@ pub(crate) unsafe fn fma_f64(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
         }
     }
 
-    portable::fma_f64(a_rem, b_rem, c_rem, d_rem);
+    if !a_rem.is_empty() {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::fma_f64(a_rem, b_rem, c_rem, d_rem) };
+    }
 }
 
 /// 2× unrolled 16-wide AVX-512F `f32` single-rounding FMA (`dst[i] = a[i].mul_add(b[i], c[i])`).
@@ -538,7 +575,10 @@ pub(crate) unsafe fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
         }
     }
 
-    portable::fma_f32(a_rem, b_rem, c_rem, d_rem);
+    if !a_rem.is_empty() {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::fma_f32(a_rem, b_rem, c_rem, d_rem) };
+    }
 }
 
 /// 2× unrolled 8-wide AVX-512F `f64` bitwise sign-bit clear (`|src[i]|`).
@@ -550,16 +590,18 @@ pub(crate) unsafe fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
 pub(crate) unsafe fn abs_f64(src: &[f64], dst: &mut [f64]) {
     assert_eq!(src.len(), dst.len());
 
-    let mask = _mm512_set1_epi64((!(1_u64 << 63)) as i64);
+    let mask = _mm512_set1_epi64(F64_ABS_MASK);
 
-    // SAFETY: Caller guaranteed AVX-512F; bitwise clear of bit 63 matches portable identically.
-    let done = unsafe {
-        transform_f64(src, dst, |x| {
+    // SAFETY: Caller guaranteed AVX-512F + AVX2 + FMA; bitwise clear of bit 63 matches portable identically.
+    unsafe {
+        let (src_rem, dst_rem) = transform_f64(src, dst, |x| {
             _mm512_castsi512_pd(_mm512_and_si512(_mm512_castpd_si512(x), mask))
-        })
-    };
+        });
 
-    portable::abs_f64(&src[done..], &mut dst[done..]);
+        if !src_rem.is_empty() {
+            avx2::abs_f64(src_rem, dst_rem);
+        }
+    }
 }
 
 /// 2× unrolled 16-wide AVX-512F `f32` bitwise sign-bit clear (`|src[i]|`).
@@ -573,7 +615,7 @@ pub(crate) unsafe fn abs_f32(src: &[f32], dst: &mut [f32]) {
 
     let (src32, src_tail) = src.as_chunks::<32>();
     let (dst32, dst_tail) = dst.as_chunks_mut::<32>();
-    let mask = _mm512_set1_epi32((!(1_u32 << 31)) as i32);
+    let mask = _mm512_set1_epi32(F32_ABS_MASK);
 
     for (input, output) in src32.iter().zip(dst32) {
         // SAFETY: Each chunk holds 32 `f32` elements.
@@ -601,7 +643,10 @@ pub(crate) unsafe fn abs_f32(src: &[f32], dst: &mut [f32]) {
         }
     }
 
-    portable::abs_f32(src_rem, dst_rem);
+    if !src_rem.is_empty() {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::abs_f32(src_rem, dst_rem) };
+    }
 }
 
 /// 2× unrolled 8-wide AVX-512F `f64` NaN-preserving clamp.
@@ -617,16 +662,17 @@ pub(crate) unsafe fn clamp_f64(src: &[f64], dst: &mut [f64], lo: f64, hi: f64) {
     let vhi = _mm512_set1_pd(hi);
 
     // SAFETY: Ordered quiet comparisons `_CMP_LT_OQ` / `_CMP_GT_OQ` leave NaNs and `-0.0` unchanged.
-    let done = unsafe {
-        transform_f64(src, dst, |x| {
+    unsafe {
+        let (src_rem, dst_rem) = transform_f64(src, dst, |x| {
             let lt = _mm512_cmp_pd_mask::<_CMP_LT_OQ>(x, vlo);
-            let x = _mm512_mask_mov_pd(x, lt, vlo);
             let gt = _mm512_cmp_pd_mask::<_CMP_GT_OQ>(x, vhi);
-            _mm512_mask_mov_pd(x, gt, vhi)
-        })
-    };
+            _mm512_mask_mov_pd(_mm512_mask_mov_pd(x, lt, vlo), gt, vhi)
+        });
 
-    portable::clamp_f64(&src[done..], &mut dst[done..], lo, hi);
+        if !src_rem.is_empty() {
+            avx2::clamp_f64(src_rem, dst_rem, lo, hi);
+        }
+    }
 }
 
 /// 2× unrolled 16-wide AVX-512F `f32` NaN-preserving clamp.
@@ -650,17 +696,17 @@ pub(crate) unsafe fn clamp_f32(src: &[f32], dst: &mut [f32], lo: f32, hi: f32) {
             let x1 = _mm512_loadu_ps(input.as_ptr().add(16));
 
             let lt0 = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(x0, vlo);
-            let lt1 = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(x1, vlo);
-            let x0 = _mm512_mask_mov_ps(x0, lt0, vlo);
-            let x1 = _mm512_mask_mov_ps(x1, lt1, vlo);
-
             let gt0 = _mm512_cmp_ps_mask::<_CMP_GT_OQ>(x0, vhi);
+            let lt1 = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(x1, vlo);
             let gt1 = _mm512_cmp_ps_mask::<_CMP_GT_OQ>(x1, vhi);
 
-            _mm512_storeu_ps(output.as_mut_ptr(), _mm512_mask_mov_ps(x0, gt0, vhi));
+            _mm512_storeu_ps(
+                output.as_mut_ptr(),
+                _mm512_mask_mov_ps(_mm512_mask_mov_ps(x0, lt0, vlo), gt0, vhi),
+            );
             _mm512_storeu_ps(
                 output.as_mut_ptr().add(16),
-                _mm512_mask_mov_ps(x1, gt1, vhi),
+                _mm512_mask_mov_ps(_mm512_mask_mov_ps(x1, lt1, vlo), gt1, vhi),
             );
         }
     }
@@ -673,15 +719,24 @@ pub(crate) unsafe fn clamp_f32(src: &[f32], dst: &mut [f32], lo: f32, hi: f32) {
         unsafe {
             let x = _mm512_loadu_ps(input.as_ptr());
             let lt = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(x, vlo);
-            let x = _mm512_mask_mov_ps(x, lt, vlo);
             let gt = _mm512_cmp_ps_mask::<_CMP_GT_OQ>(x, vhi);
 
-            _mm512_storeu_ps(output.as_mut_ptr(), _mm512_mask_mov_ps(x, gt, vhi));
+            _mm512_storeu_ps(
+                output.as_mut_ptr(),
+                _mm512_mask_mov_ps(_mm512_mask_mov_ps(x, lt, vlo), gt, vhi),
+            );
         }
     }
 
-    portable::clamp_f32(src_rem, dst_rem, lo, hi);
+    if !src_rem.is_empty() {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::clamp_f32(src_rem, dst_rem, lo, hi) };
+    }
 }
+
+// ---------------------------------------------------------------------------
+// Scans: all_finite, min_max, max_abs
+// ---------------------------------------------------------------------------
 
 /// 2× unrolled 8-wide AVX-512F bitwise exponent-mask finiteness scan over `f64` slices.
 ///
@@ -721,7 +776,12 @@ pub(crate) unsafe fn all_finite_f64(values: &[f64]) -> bool {
         }
     }
 
-    portable::all_finite_f64(rem)
+    if rem.is_empty() {
+        true
+    } else {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::all_finite_f64(rem) }
+    }
 }
 
 /// 2× unrolled 16-wide AVX-512F bitwise exponent-mask finiteness scan over `f32` slices.
@@ -762,5 +822,10 @@ pub(crate) unsafe fn all_finite_f32(values: &[f32]) -> bool {
         }
     }
 
-    portable::all_finite_f32(rem)
+    if rem.is_empty() {
+        true
+    } else {
+        // SAFETY: Caller guaranteed AVX2 + FMA support.
+        unsafe { avx2::all_finite_f32(rem) }
+    }
 }

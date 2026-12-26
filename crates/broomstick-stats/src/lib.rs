@@ -9,12 +9,42 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+pub mod confidence;
 mod distributions;
+pub mod extreme;
+#[cfg(feature = "alloc")]
+pub mod multivariate;
+pub mod order_stats;
 pub mod qmc;
+#[cfg(feature = "alloc")]
+pub mod rare_event;
 
+pub use confidence::{
+    ConfidenceInterval, agresti_coull_interval, clopper_pearson, sample_size_binomial_margin,
+    sample_size_cpk, sample_size_zero_failures, wilson_interval,
+};
 pub use distributions::{
     ChiSquared, ContinuousDistribution, Exponential, FDist, LogNormal, Normal, StudentT, Uniform,
     Weibull,
+};
+pub use extreme::{Gev, Gpd};
+#[cfg(feature = "alloc")]
+pub use extreme::{PotFit, fit_pot_mle, fit_pot_pwm};
+#[cfg(feature = "alloc")]
+pub use multivariate::{
+    CorrelationFactor, GaussianCopula, MultivariateNormal, MultivariateStudentT, StudentTCopula,
+    kendall_to_pearson, nearest_psd_correlation, sample_correlated_qmc_into, spearman_to_pearson,
+};
+#[cfg(feature = "alloc")]
+pub use order_stats::{
+    AndersonDarlingResult, KsTestResult, anderson_darling_normal, average_ranks, kendall_tau_b,
+    ks_test_normal, quantile_unsorted, spearman_correlation,
+};
+pub use order_stats::{P2Quantile, quantile_sorted};
+#[cfg(feature = "alloc")]
+pub use rare_event::{
+    ImportanceSamplingOptions, LineSamplingOptions, RareEventReport, SubsetOptions,
+    adaptive_importance_sampling, importance_sampling, line_sampling, subset_simulation,
 };
 
 /// Errors produced by distribution constructors, quantile inversion, and QMC generators.

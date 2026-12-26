@@ -395,3 +395,45 @@ fn qmc_sobol_1024d_halton_and_lhs_discrepancy_and_stratification() {
     lhs_into(m, d, 12345, false, &mut perm, &mut out).unwrap();
     assert_eq!(out, design);
 }
+
+#[test]
+fn gpd_gev_and_clopper_pearson_match_80_digit_oracles() {
+    use broomstick::stats::{Gev, Gpd, clopper_pearson};
+
+    // GPD(loc=1.5, scale=2.0, xi=0.25) at x=3.5 and sf_quantile(1e-9).
+    let gp = Gpd::new(1.5, 2.0, 0.25).unwrap();
+    assert!((gp.pdf(3.5) - 0.16384).abs() <= 4.0 * f64::EPSILON);
+    assert!((gp.cdf(3.5) - 0.5904).abs() <= 4.0 * f64::EPSILON);
+    assert!((gp.sf(3.5) - 0.4096).abs() <= 4.0 * f64::EPSILON);
+    assert!((gp.sf_quantile(1e-9).unwrap() - 1_416.123_528_031_138_2).abs() <= 1e-11);
+
+    // GPD(loc=1.5, scale=2.0, xi=-0.2) at x=2.5 and sf_quantile(1e-6).
+    let gn = Gpd::new(1.5, 2.0, -0.2).unwrap();
+    assert!((gn.pdf(2.5) - 0.32805).abs() <= 4.0 * f64::EPSILON);
+    assert!((gn.cdf(2.5) - 0.40951).abs() <= 4.0 * f64::EPSILON);
+    assert!((gn.sf(2.5) - 0.59049).abs() <= 4.0 * f64::EPSILON);
+    assert!((gn.sf_quantile(1e-6).unwrap() - 10.869_042_655_519_808).abs() <= 1e-13);
+
+    // GEV(loc=10.0, scale=2.5, xi=0.2) at x=15.0 and sf_quantile(1e-9).
+    let evp = Gev::new(10.0, 2.5, 0.2).unwrap();
+    assert!((evp.pdf(15.0) - 0.044_110_449_094_223_53).abs() <= 4.0 * f64::EPSILON);
+    assert!((evp.cdf(15.0) - 0.830_328_036_077_808_6).abs() <= 4.0 * f64::EPSILON);
+    assert!((evp.sf(15.0) - 0.169_671_963_922_191_42).abs() <= 4.0 * f64::EPSILON);
+    assert!((evp.sf_quantile(1e-9).unwrap() - 786.196_680_521_372).abs() <= 1e-11);
+
+    // GEV(loc=10.0, scale=2.5, xi=-0.15) at x=12.0 and sf_quantile(1e-6).
+    let evn = Gev::new(10.0, 2.5, -0.15).unwrap();
+    assert!((evn.pdf(12.0) - 0.126_546_442_461_365_84).abs() <= 4.0 * f64::EPSILON);
+    assert!((evn.cdf(12.0) - 0.652_812_017_061_400_4).abs() <= 4.0 * f64::EPSILON);
+    assert!((evn.sf(12.0) - 0.347_187_982_938_599_65).abs() <= 4.0 * f64::EPSILON);
+    assert!((evn.sf_quantile(1e-6).unwrap() - 24.568_457_489_643_972).abs() <= 1e-12);
+
+    // Clopper–Pearson exact 95% confidence interval for k = 0, n = 100 and k = 7, n = 20.
+    let cp0 = clopper_pearson(0, 100, 0.95).unwrap();
+    assert_eq!(cp0.lower, 0.0);
+    assert!((cp0.upper - 0.036_216_692_645_176_42).abs() <= 1e-14);
+
+    let cp7 = clopper_pearson(7, 20, 0.95).unwrap();
+    assert!((cp7.lower - 0.153_909_204_784_541_15).abs() <= 1e-13);
+    assert!((cp7.upper - 0.592_188_534_532_828_2).abs() <= 1e-13);
+}

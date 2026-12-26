@@ -237,26 +237,11 @@ pub fn adaptive_dot<T: ProductElement>(a: &[T], b: &[T]) -> Result<T, LengthMism
         .unwrap_or_else(|| extended_dot(a, b).rounded()))
 }
 
-/// Compensated real dot product using the Ogita–Rump–Oishi `Dot2` algorithm.
-///
-/// Applies error-free [`two_prod`] and [`two_sum`] transforms with zero heap
-/// allocations, achieving effectively double working precision (`~106` bits
-/// for `f64`, `~48` bits for `f32`) and recovering full scalar accuracy on
-/// ill-conditioned inner products up to condition numbers `κ ≈ 10^16` (in `f64`).
-///
-/// Operates within the backing float's finite exponent range; use
-/// [`adaptive_dot`] or [`ScaledDot`] when individual products may overflow or
-/// underflow.
-///
-/// # Errors
-///
-/// Returns [`LengthMismatch`] if `a` and `b` have different lengths.
-pub fn dot2<F: Float>(a: &[F], b: &[F]) -> Result<F, LengthMismatch> {
-    LengthMismatch::check(a.len(), b.len())?;
-
+#[inline]
+fn dot2_scalar<F: Float>(a: &[F], b: &[F]) -> F {
     let mut iter = a.iter().zip(b);
     let Some((&x0, &y0)) = iter.next() else {
-        return Ok(F::ZERO);
+        return F::ZERO;
     };
 
     let (mut p, mut s) = two_prod(x0, y0);
@@ -278,5 +263,94 @@ pub fn dot2<F: Float>(a: &[F], b: &[F]) -> Result<F, LengthMismatch> {
         p = p_next;
     }
 
-    Ok(if p.is_finite() { p + s } else { p })
+    if p.is_finite() { p + s } else { p }
+}
+
+/// Compensated real dot product using the Ogita–Rump–Oishi `Dot2` algorithm.
+///
+/// Applies error-free [`two_prod`] and [`two_sum`] transforms across 4-way
+/// unrolled independent compensated accumulators with zero heap allocations,
+/// achieving effectively double working precision (`~106` bits for `f64`,
+/// `~48` bits for `f32`) and recovering full scalar accuracy on
+/// ill-conditioned inner products up to condition numbers `κ ≈ 10^16` (in `f64`).
+///
+/// Operates within the backing float's finite exponent range; use
+/// [`adaptive_dot`] or [`ScaledDot`] when individual products may overflow or
+/// underflow.
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] if `a` and `b` have different lengths.
+pub fn dot2<F: Float>(a: &[F], b: &[F]) -> Result<F, LengthMismatch> {
+    LengthMismatch::check(a.len(), b.len())?;
+
+    if a.len() < 8 {
+        return Ok(dot2_scalar(a, b));
+    }
+
+    let (a_chunks, a_rem) = a.as_chunks::<4>();
+    let (b_chunks, b_rem) = b.as_chunks::<4>();
+
+    let (mut p0, mut s0) = two_prod(a_chunks[0][0], b_chunks[0][0]);
+    let (mut p1, mut s1) = two_prod(a_chunks[0][1], b_chunks[0][1]);
+    let (mut p2, mut s2) = two_prod(a_chunks[0][2], b_chunks[0][2]);
+    let (mut p3, mut s3) = two_prod(a_chunks[0][3], b_chunks[0][3]);
+
+    for (ac, bc) in a_chunks[1..].iter().zip(&b_chunks[1..]) {
+        let (h0, r0) = two_prod(ac[0], bc[0]);
+        let (h1, r1) = two_prod(ac[1], bc[1]);
+        let (h2, r2) = two_prod(ac[2], bc[2]);
+        let (h3, r3) = two_prod(ac[3], bc[3]);
+
+        let (np0, q0) = two_sum(p0, h0);
+        let (np1, q1) = two_sum(p1, h1);
+        let (np2, q2) = two_sum(p2, h2);
+        let (np3, q3) = two_sum(p3, h3);
+
+        p0 = np0;
+        p1 = np1;
+        p2 = np2;
+        p3 = np3;
+
+        s0 += q0 + r0;
+        s1 += q1 + r1;
+        s2 += q2 + r2;
+        s3 += q3 + r3;
+    }
+
+    if !(p0.is_finite()
+        && p1.is_finite()
+        && p2.is_finite()
+        && p3.is_finite()
+        && s0.is_finite()
+        && s1.is_finite()
+        && s2.is_finite()
+        && s3.is_finite())
+    {
+        return Ok(dot2_scalar(a, b));
+    }
+
+    let (p01, q01) = two_sum(p0, p1);
+    let (p23, q23) = two_sum(p2, p3);
+    let (mut p, q_all) = two_sum(p01, p23);
+    let mut s = ((s0 + s1) + (s2 + s3)) + ((q01 + q23) + q_all);
+
+    for (&x, &y) in a_rem.iter().zip(b_rem) {
+        let (h, r) = two_prod(x, y);
+        let (p_next, q) = two_sum(p, h);
+
+        if p_next.is_finite() {
+            s += q + r;
+        } else {
+            return Ok(dot2_scalar(a, b));
+        }
+
+        p = p_next;
+    }
+
+    if !p.is_finite() || !s.is_finite() {
+        return Ok(dot2_scalar(a, b));
+    }
+
+    Ok(p + s)
 }

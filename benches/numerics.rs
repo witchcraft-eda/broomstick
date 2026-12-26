@@ -5,9 +5,13 @@ use std::time::{Duration, Instant};
 
 use broomstick::core::poly;
 use broomstick::differentiation::{Dual, HyperDual, Jet, gradient, hessian_forward};
-use broomstick::interpolation::{Axis, BicubicGrid, Boundary, Cursor, Curve, Interpolation};
+use broomstick::interpolation::{
+    Axis, BicubicGrid, Boundary, Cursor, Curve, GaussianProcess, GpKernel, GradientEnhancedGp,
+    Interpolation,
+};
 use broomstick::quadrature::AdaptiveOptions;
-use broomstick::sum::{Neumaier, OnlineStats, SumAlgorithm};
+use broomstick::stats::qmc::{OwenSobol, Sobol, SobolFixed};
+use broomstick::sum::{Neumaier, OnlineStats, SumAlgorithm, dot2};
 use broomstick::{Complex64, Interval, interval, roots, simd};
 
 const LEN: usize = 4096;
@@ -64,11 +68,20 @@ fn slices() {
     let mut out = vec![0.; LEN];
     let mut out32 = vec![0.; LEN];
 
+    let other: Vec<f64> = (0..LEN).map(|i| (i as f64 * 0.017).cos()).collect();
+    let other32: Vec<f32> = other.iter().map(|&x| x as f32).collect();
+
     measure("sum/neumaier", LEN, || {
         Neumaier::sum(black_box(&input).iter().copied())
     });
     measure("sum/simd_blocked", LEN, || {
         simd::sum_blocked_neumaier(black_box(&input))
+    });
+    measure("sum/dot2_f64", LEN, || {
+        dot2(black_box(&input), black_box(&other)).unwrap()
+    });
+    measure("sum/dot2_f32", LEN, || {
+        dot2(black_box(&single), black_box(&other32)).unwrap()
     });
     measure("sum/online_stats", LEN, || {
         black_box(&input)
@@ -107,6 +120,11 @@ fn slices() {
     measure("elem/ln_f64", LEN, || {
         simd::elem::ln_into(black_box(&pos64), black_box(&mut out)).unwrap();
     });
+    measure("elem/ln_f64_scalar", LEN, || {
+        for (&x, y) in black_box(&pos64).iter().zip(black_box(&mut out)) {
+            *y = x.ln();
+        }
+    });
     measure("elem/ln_f32", LEN, || {
         simd::elem::ln_into(black_box(&pos32), black_box(&mut out32)).unwrap();
     });
@@ -118,6 +136,17 @@ fn slices() {
         )
         .unwrap();
     });
+    measure("elem/sin_cos_f64_scalar", LEN, || {
+        for ((&x, s), c) in black_box(&input)
+            .iter()
+            .zip(black_box(&mut out))
+            .zip(black_box(&mut cos64))
+        {
+            let (sv, cv) = x.sin_cos();
+            *s = sv;
+            *c = cv;
+        }
+    });
     measure("elem/sin_cos_f32", LEN, || {
         simd::elem::sin_cos_into(
             black_box(&single),
@@ -128,6 +157,11 @@ fn slices() {
     });
     measure("elem/tanh_f64", LEN, || {
         simd::elem::tanh_into(black_box(&input), black_box(&mut out)).unwrap();
+    });
+    measure("elem/tanh_f64_scalar", LEN, || {
+        for (&x, y) in black_box(&input).iter().zip(black_box(&mut out)) {
+            *y = x.tanh();
+        }
     });
     measure("elem/limexp_f64", LEN, || {
         simd::elem::limexp_into(black_box(&pos64), black_box(&mut out), 40.0).unwrap();
@@ -316,6 +350,115 @@ fn quadrature() {
     });
 }
 
+fn qmc_and_gek() {
+    const DIM: usize = 8;
+    const N_GP: usize = 64;
+    const N_GEK: usize = 32;
+
+    let mut sobol = Sobol::new(32).unwrap();
+    let mut sobol_scr = Sobol::with_scramble(32, 0x1234_5678).unwrap();
+    let mut sobol_fixed = SobolFixed::<16>::new().unwrap();
+    let mut owen = OwenSobol::new(32, 0xCAFE_BABE).unwrap();
+    let mut pt32 = [0.0_f64; 32];
+
+    measure("qmc/sobol_32d", 256, || {
+        for _ in 0..256 {
+            sobol.next_into(black_box(&mut pt32)).unwrap();
+            black_box(&pt32);
+        }
+    });
+
+    measure("qmc/sobol_32d_scrambled", 256, || {
+        for _ in 0..256 {
+            sobol_scr.next_into(black_box(&mut pt32)).unwrap();
+            black_box(&pt32);
+        }
+    });
+
+    measure("qmc/sobol_fixed_16d", 256, || {
+        for _ in 0..256 {
+            black_box(sobol_fixed.next_point());
+        }
+    });
+
+    measure("qmc/owen_sobol_32d", 256, || {
+        for _ in 0..256 {
+            owen.next_into(black_box(&mut pt32)).unwrap();
+            black_box(&pt32);
+        }
+    });
+
+    let mut q_gen = Sobol::new(DIM).unwrap();
+    let mut pts_gp_owned = Vec::with_capacity(N_GP);
+    let mut vals_gp = Vec::with_capacity(N_GP);
+
+    for _ in 0..N_GP {
+        let mut p = vec![0.0_f64; DIM];
+        q_gen.next_into(&mut p).unwrap();
+        let v: f64 = p
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| ((i + 1) as f64 * x).sin())
+            .sum();
+        pts_gp_owned.push(p);
+        vals_gp.push(v);
+    }
+
+    let pts_gp_refs: Vec<&[f64]> = pts_gp_owned.iter().map(Vec::as_slice).collect();
+    let ard_ls = vec![0.45, 0.55, 0.65, 0.75, 0.5, 0.6, 0.7, 0.8];
+    let gp = GaussianProcess::fit(
+        &pts_gp_refs,
+        &vals_gp,
+        GpKernel::ArdMatern52 {
+            length_scales: ard_ls.clone(),
+            variance: 1.2,
+        },
+        1e-6,
+    )
+    .unwrap();
+
+    let mut grads_owned = Vec::with_capacity(N_GEK);
+
+    for p in &pts_gp_owned[..N_GEK] {
+        let g: Vec<f64> = p
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| ((i + 1) as f64) * ((i + 1) as f64 * x).cos())
+            .collect();
+        grads_owned.push(g);
+    }
+
+    let pts_gek_refs: Vec<&[f64]> = pts_gp_owned[..N_GEK].iter().map(Vec::as_slice).collect();
+    let grads_refs: Vec<&[f64]> = grads_owned.iter().map(Vec::as_slice).collect();
+    let gek = GradientEnhancedGp::fit(
+        &pts_gek_refs,
+        &vals_gp[..N_GEK],
+        &grads_refs,
+        GpKernel::ArdMatern52 {
+            length_scales: ard_ls,
+            variance: 1.2,
+        },
+        1e-6,
+        1e-6,
+    )
+    .unwrap();
+
+    let query = [0.31_f64, 0.62, 0.19, 0.77, 0.44, 0.58, 0.82, 0.25];
+
+    measure("gp/predict_mean_8d_64n", 1, || {
+        gp.predict_mean(black_box(&query)).unwrap()
+    });
+    measure("gp/predict_8d_64n", 1, || {
+        gp.predict(black_box(&query)).unwrap()
+    });
+    measure("gek/predict_mean_8d_32n", 1, || {
+        gek.predict_mean(black_box(&query)).unwrap()
+    });
+    measure("gek/predict_8d_32n", 1, || {
+        gek.predict(black_box(&query)).unwrap()
+    });
+}
+
 fn main() {
     println!(
         "{}-{} | {SAMPLES} samples | {LEN} items per batch",
@@ -325,6 +468,7 @@ fn main() {
     println!("{:<32} {:>12} {:>12}", "Benchmark", "ns/call", "ns/item");
     complex();
     slices();
+    qmc_and_gek();
     polynomials_and_ad();
     interpolation();
     intervals();

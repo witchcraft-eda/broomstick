@@ -83,11 +83,13 @@ pub fn owen_scramble_u32(x: u32, seed: u32) -> u32 {
 /// Zero-allocation stack-resident Sobol sequence generator for compile-time
 /// fixed dimension `D` (`1 <= D <= MAX_SOBOL_DIM`).
 ///
-/// Advances in $O(D)$ via Gray-code XOR updates and optionally applies
-/// Owen-style nested uniform scrambling per coordinate.
+/// Advances in $O(D)$ via Gray-code XOR updates over bit-major contiguous
+/// direction columns and optionally applies Owen-style nested uniform
+/// scrambling per coordinate.
 #[derive(Clone, Debug)]
 pub struct SobolFixed<const D: usize> {
-    dir: [[u32; 32]; D],
+    /// Transposed bit-major direction columns `[bit][dim]` for contiguous SIMD XOR.
+    dir_cols: [[u32; D]; 32],
     state: [u32; D],
     scramble: Option<[u32; D]>,
     index: u32,
@@ -120,10 +122,14 @@ impl<const D: usize> SobolFixed<D> {
             });
         }
 
-        let mut dir = [[0_u32; 32]; D];
+        let mut dir_cols = [[0_u32; D]; 32];
 
-        for (d, row) in dir.iter_mut().enumerate() {
-            *row = sobol_direction_numbers(d)?;
+        for d in 0..D {
+            let row = sobol_direction_numbers(d)?;
+
+            for (col, &val) in dir_cols.iter_mut().zip(&row) {
+                col[d] = val;
+            }
         }
 
         let scramble = seed.map(|mut s| {
@@ -137,7 +143,7 @@ impl<const D: usize> SobolFixed<D> {
         });
 
         Ok(Self {
-            dir,
+            dir_cols,
             state: [0_u32; D],
             scramble,
             index: 0,
@@ -153,43 +159,54 @@ impl<const D: usize> SobolFixed<D> {
 
     /// Fast-forward the generator directly to point `target_index` using Gray-code encoding.
     pub fn seek(&mut self, target_index: u32) {
-        let gray = target_index ^ (target_index >> 1);
+        let mut g = target_index ^ (target_index >> 1);
+        self.state.fill(0);
 
-        for d in 0..D {
-            let mut acc = 0_u32;
-            let mut g = gray;
+        while g != 0 {
+            let bit = g.trailing_zeros() as usize;
+            let col = &self.dir_cols[bit];
 
-            while g != 0 {
-                let bit = g.trailing_zeros() as usize;
-                acc ^= self.dir[d][bit];
-                g &= g - 1;
+            for (st, &dv) in self.state.iter_mut().zip(col) {
+                *st ^= dv;
             }
 
-            self.state[d] = acc;
+            g &= g - 1;
         }
 
         self.index = target_index;
     }
 
     /// Emit the next point in `[0, 1)^D` via $O(D)$ Gray-code advance.
+    #[inline]
     pub fn next_point(&mut self) -> [f64; D] {
         let mut out = [0.0_f64; D];
-
-        if let Some(seeds) = &self.scramble {
-            for d in 0..D {
-                out[d] = f64::from(owen_scramble_u32(self.state[d], seeds[d])) * INV_2_POW_32;
-            }
-        } else {
-            for d in 0..D {
-                out[d] = f64::from(self.state[d]) * INV_2_POW_32;
-            }
-        }
-
         let c = self.index.trailing_ones() as usize;
 
         if c < 32 {
-            for d in 0..D {
-                self.state[d] ^= self.dir[d][c];
+            let col = &self.dir_cols[c];
+
+            if let Some(seeds) = &self.scramble {
+                for (((o, st), &seed), &dv) in
+                    out.iter_mut().zip(&mut self.state).zip(seeds).zip(col)
+                {
+                    let cur = *st;
+                    *st = cur ^ dv;
+                    *o = f64::from(owen_scramble_u32(cur, seed)) * INV_2_POW_32;
+                }
+            } else {
+                for ((o, st), &dv) in out.iter_mut().zip(&mut self.state).zip(col) {
+                    let cur = *st;
+                    *st = cur ^ dv;
+                    *o = f64::from(cur) * INV_2_POW_32;
+                }
+            }
+        } else if let Some(seeds) = &self.scramble {
+            for ((o, &st), &seed) in out.iter_mut().zip(&self.state).zip(seeds) {
+                *o = f64::from(owen_scramble_u32(st, seed)) * INV_2_POW_32;
+            }
+        } else {
+            for (o, &st) in out.iter_mut().zip(&self.state) {
+                *o = f64::from(st) * INV_2_POW_32;
             }
         }
 
@@ -204,7 +221,8 @@ impl<const D: usize> SobolFixed<D> {
 #[cfg(feature = "alloc")]
 #[derive(Clone, Debug)]
 pub struct Sobol {
-    dir: Vec<[u32; 32]>,
+    /// Flat bit-major direction columns `dir_cols[bit * dim + d]` (`len == 32 * dim`).
+    dir_cols: Vec<u32>,
     state: Vec<u32>,
     scramble: Option<Vec<u32>>,
     index: u32,
@@ -238,10 +256,14 @@ impl Sobol {
             });
         }
 
-        let mut dir = Vec::with_capacity(dim);
+        let mut dir_cols = vec![0_u32; 32 * dim];
 
         for d in 0..dim {
-            dir.push(sobol_direction_numbers(d)?);
+            let row = sobol_direction_numbers(d)?;
+
+            for bit in 0..32 {
+                dir_cols[bit * dim + d] = row[bit];
+            }
         }
 
         let scramble = seed.map(|mut s| {
@@ -255,7 +277,7 @@ impl Sobol {
         });
 
         Ok(Self {
-            dir,
+            dir_cols,
             state: vec![0_u32; dim],
             scramble,
             index: 0,
@@ -278,19 +300,19 @@ impl Sobol {
 
     /// Fast-forward directly to `target_index` using Gray-code bit decomposition.
     pub fn seek(&mut self, target_index: u32) {
-        let gray = target_index ^ (target_index >> 1);
+        let dim = self.state.len();
+        let mut g = target_index ^ (target_index >> 1);
+        self.state.fill(0);
 
-        for (d, slot) in self.state.iter_mut().enumerate() {
-            let mut acc = 0_u32;
-            let mut g = gray;
+        while g != 0 {
+            let bit = g.trailing_zeros() as usize;
+            let col = &self.dir_cols[bit * dim..(bit + 1) * dim];
 
-            while g != 0 {
-                let bit = g.trailing_zeros() as usize;
-                acc ^= self.dir[d][bit];
-                g &= g - 1;
+            for (st, &dv) in self.state.iter_mut().zip(col) {
+                *st ^= dv;
             }
 
-            *slot = acc;
+            g &= g - 1;
         }
 
         self.index = target_index;
@@ -306,6 +328,7 @@ impl Sobol {
     /// # Errors
     ///
     /// Returns [`StatsError::LengthMismatch`] if `out.len() != self.dim()`.
+    #[inline]
     pub fn next_into(&mut self, out: &mut [f64]) -> Result<(), StatsError> {
         let dim = self.state.len();
 
@@ -316,21 +339,33 @@ impl Sobol {
             });
         }
 
-        if let Some(seeds) = &self.scramble {
-            for d in 0..dim {
-                out[d] = f64::from(owen_scramble_u32(self.state[d], seeds[d])) * INV_2_POW_32;
-            }
-        } else {
-            for d in 0..dim {
-                out[d] = f64::from(self.state[d]) * INV_2_POW_32;
-            }
-        }
-
         let c = self.index.trailing_ones() as usize;
 
         if c < 32 {
-            for d in 0..dim {
-                self.state[d] ^= self.dir[d][c];
+            let col = &self.dir_cols[c * dim..(c + 1) * dim];
+
+            if let Some(seeds) = &self.scramble {
+                for (((o, st), &seed), &dv) in
+                    out.iter_mut().zip(&mut self.state).zip(seeds).zip(col)
+                {
+                    let cur = *st;
+                    *st = cur ^ dv;
+                    *o = f64::from(owen_scramble_u32(cur, seed)) * INV_2_POW_32;
+                }
+            } else {
+                for ((o, st), &dv) in out.iter_mut().zip(&mut self.state).zip(col) {
+                    let cur = *st;
+                    *st = cur ^ dv;
+                    *o = f64::from(cur) * INV_2_POW_32;
+                }
+            }
+        } else if let Some(seeds) = &self.scramble {
+            for ((o, &st), &seed) in out.iter_mut().zip(&self.state).zip(seeds) {
+                *o = f64::from(owen_scramble_u32(st, seed)) * INV_2_POW_32;
+            }
+        } else {
+            for (o, &st) in out.iter_mut().zip(&self.state) {
+                *o = f64::from(st) * INV_2_POW_32;
             }
         }
 

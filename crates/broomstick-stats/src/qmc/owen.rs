@@ -56,7 +56,8 @@ fn owen_point_53(x: u32, scramble_seed: u32, subcell_seed: u64, point_idx: u32) 
 /// $(t, m, s)$-net stratification properties of the Sobol digital net.
 #[derive(Clone, Debug)]
 pub struct OwenSobolFixed<const D: usize> {
-    dir: [[u32; 32]; D],
+    /// Transposed bit-major direction columns `[bit][dim]` for contiguous SIMD XOR.
+    dir_cols: [[u32; D]; 32],
     state: [u32; D],
     scramble_seeds: [u32; D],
     subcell_seeds: [u64; D],
@@ -77,14 +78,18 @@ impl<const D: usize> OwenSobolFixed<D> {
             });
         }
 
-        let mut dir = [[0_u32; 32]; D];
+        let mut dir_cols = [[0_u32; D]; 32];
 
-        for (d, row) in dir.iter_mut().enumerate() {
-            *row = sobol_direction_numbers(d)?;
+        for d in 0..D {
+            let row = sobol_direction_numbers(d)?;
+
+            for (col, &val) in dir_cols.iter_mut().zip(&row) {
+                col[d] = val;
+            }
         }
 
         let mut seq = Self {
-            dir,
+            dir_cols,
             state: [0_u32; D],
             scramble_seeds: [0_u32; D],
             subcell_seeds: [0_u64; D],
@@ -117,43 +122,52 @@ impl<const D: usize> OwenSobolFixed<D> {
 
     /// Fast-forward directly to `target_index` via Gray-code bit decomposition.
     pub fn seek(&mut self, target_index: u32) {
-        let gray = target_index ^ (target_index >> 1);
+        let mut g = target_index ^ (target_index >> 1);
+        self.state.fill(0);
 
-        for d in 0..D {
-            let mut acc = 0_u32;
-            let mut g = gray;
+        while g != 0 {
+            let bit = g.trailing_zeros() as usize;
+            let col = &self.dir_cols[bit];
 
-            while g != 0 {
-                let bit = g.trailing_zeros() as usize;
-                acc ^= self.dir[d][bit];
-                g &= g - 1;
+            for (st, &dv) in self.state.iter_mut().zip(col) {
+                *st ^= dv;
             }
 
-            self.state[d] = acc;
+            g &= g - 1;
         }
 
         self.index = target_index;
     }
 
     /// Emit the next randomized point in `(0, 1)^D`.
+    #[inline]
     pub fn next_point(&mut self) -> [f64; D] {
         let mut out = [0.0_f64; D];
         let idx = self.index;
-
-        for d in 0..D {
-            out[d] = owen_point_53(
-                self.state[d],
-                self.scramble_seeds[d],
-                self.subcell_seeds[d],
-                idx,
-            );
-        }
-
-        let c = self.index.trailing_ones() as usize;
+        let c = idx.trailing_ones() as usize;
 
         if c < 32 {
-            for d in 0..D {
-                self.state[d] ^= self.dir[d][c];
+            let col = &self.dir_cols[c];
+
+            for ((((o, st), &sc), &sub), &dv) in out
+                .iter_mut()
+                .zip(&mut self.state)
+                .zip(&self.scramble_seeds)
+                .zip(&self.subcell_seeds)
+                .zip(col)
+            {
+                let cur = *st;
+                *st = cur ^ dv;
+                *o = owen_point_53(cur, sc, sub, idx);
+            }
+        } else {
+            for (((o, &st), &sc), &sub) in out
+                .iter_mut()
+                .zip(&self.state)
+                .zip(&self.scramble_seeds)
+                .zip(&self.subcell_seeds)
+            {
+                *o = owen_point_53(st, sc, sub, idx);
             }
         }
 
@@ -168,7 +182,8 @@ impl<const D: usize> OwenSobolFixed<D> {
 #[cfg(feature = "alloc")]
 #[derive(Clone, Debug)]
 pub struct OwenSobol {
-    dir: Vec<[u32; 32]>,
+    /// Flat bit-major direction columns `dir_cols[bit * dim + d]` (`len == 32 * dim`).
+    dir_cols: Vec<u32>,
     state: Vec<u32>,
     scramble_seeds: Vec<u32>,
     subcell_seeds: Vec<u64>,
@@ -190,14 +205,18 @@ impl OwenSobol {
             });
         }
 
-        let mut dir = Vec::with_capacity(dim);
+        let mut dir_cols = vec![0_u32; 32 * dim];
 
         for d in 0..dim {
-            dir.push(sobol_direction_numbers(d)?);
+            let row = sobol_direction_numbers(d)?;
+
+            for bit in 0..32 {
+                dir_cols[bit * dim + d] = row[bit];
+            }
         }
 
         let mut seq = Self {
-            dir,
+            dir_cols,
             state: vec![0_u32; dim],
             scramble_seeds: vec![0_u32; dim],
             subcell_seeds: vec![0_u64; dim],
@@ -239,19 +258,19 @@ impl OwenSobol {
 
     /// Fast-forward directly to `target_index` via Gray-code decomposition.
     pub fn seek(&mut self, target_index: u32) {
-        let gray = target_index ^ (target_index >> 1);
+        let dim = self.state.len();
+        let mut g = target_index ^ (target_index >> 1);
+        self.state.fill(0);
 
-        for (d, slot) in self.state.iter_mut().enumerate() {
-            let mut acc = 0_u32;
-            let mut g = gray;
+        while g != 0 {
+            let bit = g.trailing_zeros() as usize;
+            let col = &self.dir_cols[bit * dim..(bit + 1) * dim];
 
-            while g != 0 {
-                let bit = g.trailing_zeros() as usize;
-                acc ^= self.dir[d][bit];
-                g &= g - 1;
+            for (st, &dv) in self.state.iter_mut().zip(col) {
+                *st ^= dv;
             }
 
-            *slot = acc;
+            g &= g - 1;
         }
 
         self.index = target_index;
@@ -262,6 +281,7 @@ impl OwenSobol {
     /// # Errors
     ///
     /// Returns [`StatsError::LengthMismatch`] if `out.len() != self.dim()`.
+    #[inline]
     pub fn next_into(&mut self, out: &mut [f64]) -> Result<(), StatsError> {
         let dim = self.state.len();
 
@@ -273,21 +293,30 @@ impl OwenSobol {
         }
 
         let idx = self.index;
-
-        for d in 0..dim {
-            out[d] = owen_point_53(
-                self.state[d],
-                self.scramble_seeds[d],
-                self.subcell_seeds[d],
-                idx,
-            );
-        }
-
-        let c = self.index.trailing_ones() as usize;
+        let c = idx.trailing_ones() as usize;
 
         if c < 32 {
-            for d in 0..dim {
-                self.state[d] ^= self.dir[d][c];
+            let col = &self.dir_cols[c * dim..(c + 1) * dim];
+
+            for ((((o, st), &sc), &sub), &dv) in out
+                .iter_mut()
+                .zip(&mut self.state)
+                .zip(&self.scramble_seeds)
+                .zip(&self.subcell_seeds)
+                .zip(col)
+            {
+                let cur = *st;
+                *st = cur ^ dv;
+                *o = owen_point_53(cur, sc, sub, idx);
+            }
+        } else {
+            for (((o, &st), &sc), &sub) in out
+                .iter_mut()
+                .zip(&self.state)
+                .zip(&self.scramble_seeds)
+                .zip(&self.subcell_seeds)
+            {
+                *o = owen_point_53(st, sc, sub, idx);
             }
         }
 

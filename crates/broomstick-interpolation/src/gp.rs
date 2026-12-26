@@ -221,6 +221,207 @@ impl GpKernel {
         }
     }
 
+    /// Precompute per-axis inverse length scales `(1 / l_q, 1 / l_q^2)` of length `dim`.
+    fn inv_length_scales(&self, dim: usize) -> (Vec<f64>, Vec<f64>) {
+        let mut inv_l = Vec::with_capacity(dim);
+        let mut inv_l2 = Vec::with_capacity(dim);
+
+        for axis in 0..dim {
+            let il = 1.0 / self.length_scale_at(axis);
+            inv_l.push(il);
+            inv_l2.push(il * il);
+        }
+
+        (inv_l, inv_l2)
+    }
+
+    /// Evaluate $k(\mathbf{a}, \mathbf{b})$ using precomputed `inv_l[q] = 1 / l_q`.
+    #[inline]
+    fn eval_precomputed(
+        family: KernelFamily,
+        var: f64,
+        inv_l: &[f64],
+        a: &[f64],
+        b: &[f64],
+    ) -> f64 {
+        let (a4, a_rem) = a.as_chunks::<4>();
+        let (b4, b_rem) = b.as_chunks::<4>();
+        let (il4, il_rem) = inv_l.as_chunks::<4>();
+
+        let mut s0 = 0.0_f64;
+        let mut s1 = 0.0_f64;
+        let mut s2 = 0.0_f64;
+        let mut s3 = 0.0_f64;
+
+        for ((ac, bc), ilc) in a4.iter().zip(b4).zip(il4) {
+            let u0 = (ac[0] - bc[0]) * ilc[0];
+            let u1 = (ac[1] - bc[1]) * ilc[1];
+            let u2 = (ac[2] - bc[2]) * ilc[2];
+            let u3 = (ac[3] - bc[3]) * ilc[3];
+
+            s0 += u0 * u0;
+            s1 += u1 * u1;
+            s2 += u2 * u2;
+            s3 += u3 * u3;
+        }
+
+        let mut r2 = (s0 + s1) + (s2 + s3);
+
+        for ((&ai, &bi), &il) in a_rem.iter().zip(b_rem).zip(il_rem) {
+            let u = (ai - bi) * il;
+            r2 += u * u;
+        }
+
+        match family {
+            KernelFamily::SquaredExponential => var * (-0.5 * r2).exp(),
+            KernelFamily::Matern32 => {
+                let s = SQRT_3 * r2.sqrt();
+                var * (1.0 + s) * (-s).exp()
+            }
+            KernelFamily::Matern52 => {
+                let s = SQRT_5 * r2.sqrt();
+                var * (1.0 + s + (s * s) * (1.0 / 3.0)) * (-s).exp()
+            }
+        }
+    }
+
+    /// Evaluate $k(\mathbf{a}, \mathbf{b})$ and its scalar gradient multiplier `scale`
+    /// such that $\nabla_{\mathbf{a}} k(\mathbf{a}, \mathbf{b})_q = \text{scale} \cdot (a_q - b_q) / \ell_q^2$.
+    #[inline]
+    fn eval_val_and_grad_scale(family: KernelFamily, var: f64, r2: f64) -> (f64, f64) {
+        match family {
+            KernelFamily::SquaredExponential => {
+                let k = var * (-0.5 * r2).exp();
+                (k, -k)
+            }
+            KernelFamily::Matern32 => {
+                let s = SQRT_3 * r2.sqrt();
+                let e = var * (-s).exp();
+                (e * (1.0 + s), -3.0 * e)
+            }
+            KernelFamily::Matern52 => {
+                let s = SQRT_5 * r2.sqrt();
+                let e = var * (-s).exp();
+                (
+                    e * (1.0 + s + (s * s) * (1.0 / 3.0)),
+                    -(5.0 / 3.0) * e * (1.0 + s),
+                )
+            }
+        }
+    }
+
+    /// Zero-allocation GEK mean contribution for site `pi` with block dual weights
+    /// `alpha_block` (`[alpha_val, alpha_grad_0, ..., alpha_grad_{d-1}]`).
+    #[inline]
+    fn eval_gek_mean_contrib(
+        family: KernelFamily,
+        var: f64,
+        inv_l: &[f64],
+        inv_l2: &[f64],
+        x: &[f64],
+        pi: &[f64],
+        alpha_block: &[f64],
+    ) -> f64 {
+        let alpha_g = &alpha_block[1..];
+        let (x4, x_rem) = x.as_chunks::<4>();
+        let (p4, p_rem) = pi.as_chunks::<4>();
+        let (il4, il_rem) = inv_l.as_chunks::<4>();
+        let (il24, il2_rem) = inv_l2.as_chunks::<4>();
+        let (ag4, ag_rem) = alpha_g.as_chunks::<4>();
+
+        let mut r2_0 = 0.0_f64;
+        let mut r2_1 = 0.0_f64;
+        let mut r2_2 = 0.0_f64;
+        let mut r2_3 = 0.0_f64;
+
+        let mut g_0 = 0.0_f64;
+        let mut g_1 = 0.0_f64;
+        let mut g_2 = 0.0_f64;
+        let mut g_3 = 0.0_f64;
+
+        for ((((xc, pc), ilc), il2c), agc) in x4.iter().zip(p4).zip(il4).zip(il24).zip(ag4) {
+            let d0 = xc[0] - pc[0];
+            let d1 = xc[1] - pc[1];
+            let d2 = xc[2] - pc[2];
+            let d3 = xc[3] - pc[3];
+
+            let u0 = d0 * ilc[0];
+            let u1 = d1 * ilc[1];
+            let u2 = d2 * ilc[2];
+            let u3 = d3 * ilc[3];
+
+            r2_0 += u0 * u0;
+            r2_1 += u1 * u1;
+            r2_2 += u2 * u2;
+            r2_3 += u3 * u3;
+
+            g_0 += d0 * il2c[0] * agc[0];
+            g_1 += d1 * il2c[1] * agc[1];
+            g_2 += d2 * il2c[2] * agc[2];
+            g_3 += d3 * il2c[3] * agc[3];
+        }
+
+        let mut r2 = (r2_0 + r2_1) + (r2_2 + r2_3);
+        let mut grad_dot = (g_0 + g_1) + (g_2 + g_3);
+
+        for ((((&xi, &pii), &il), &il2), &ag) in
+            x_rem.iter().zip(p_rem).zip(il_rem).zip(il2_rem).zip(ag_rem)
+        {
+            let diff = xi - pii;
+            let u = diff * il;
+            r2 += u * u;
+            grad_dot += diff * il2 * ag;
+        }
+
+        let (k, scale) = Self::eval_val_and_grad_scale(family, var, r2);
+
+        k * alpha_block[0] - scale * grad_dot
+    }
+
+    /// Fill one site's `(1 + d)` slice `k_block` (`[k(x, pi), -dk/dx_0, ..., -dk/dx_{d-1}]`)
+    /// using precomputed inverse length scales, returning `k_block · alpha_block`.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn fill_gek_kstar_block(
+        family: KernelFamily,
+        var: f64,
+        inv_l: &[f64],
+        inv_l2: &[f64],
+        x: &[f64],
+        pi: &[f64],
+        k_block: &mut [f64],
+        alpha_block: &[f64],
+    ) -> f64 {
+        let mut r2 = 0.0_f64;
+
+        for (((&xi, &pii), &il), (&il2, slot)) in x
+            .iter()
+            .zip(pi)
+            .zip(inv_l)
+            .zip(inv_l2.iter().zip(&mut k_block[1..]))
+        {
+            let diff = xi - pii;
+            let u = diff * il;
+            r2 += u * u;
+            *slot = diff * il2;
+        }
+
+        let (k, scale) = Self::eval_val_and_grad_scale(family, var, r2);
+        let neg_scale = -scale;
+
+        k_block[0] = k;
+
+        let mut mean_contrib = k * alpha_block[0];
+
+        for (slot, &ag) in k_block[1..].iter_mut().zip(&alpha_block[1..]) {
+            let c = *slot * neg_scale;
+            *slot = c;
+            mean_contrib += c * ag;
+        }
+
+        mean_contrib
+    }
+
     /// Evaluate $k(\mathbf{a}, \mathbf{b})$.
     pub(crate) fn eval(&self, a: &[f64], b: &[f64]) -> f64 {
         let mut r2 = 0.0_f64;
@@ -726,26 +927,80 @@ impl GpFitOptions {
     }
 }
 
+/// Reusable scratch workspace for zero-allocation [`GaussianProcess`] and
+/// [`GradientEnhancedGp`] predictions of arbitrary size.
+#[derive(Clone, Debug, Default)]
+pub struct GpWorkspace {
+    k_star: Vec<f64>,
+    v: Vec<f64>,
+}
+
+impl GpWorkspace {
+    /// Create a reusable prediction workspace sized for `obs_count` total
+    /// observations (`n_points` for [`GaussianProcess`], `n_points * (dim + 1)`
+    /// for [`GradientEnhancedGp`]).
+    #[must_use]
+    pub fn with_capacity(obs_count: usize) -> Self {
+        Self {
+            k_star: vec![0.0_f64; obs_count],
+            v: vec![0.0_f64; obs_count],
+        }
+    }
+
+    #[inline]
+    fn ensure_len(&mut self, len: usize) {
+        if self.k_star.len() < len {
+            self.k_star.resize(len, 0.0);
+        }
+
+        if self.v.len() < len {
+            self.v.resize(len, 0.0);
+        }
+    }
+}
+
 /// Cholesky decomposition $A = L L^\top$ for an `n × n` SPD matrix stored row-major.
 pub(crate) fn cholesky_lower(n: usize, a: &[f64]) -> Result<Vec<f64>, Error> {
     let mut l = vec![0.0_f64; n * n];
 
     for i in 0..n {
-        for j in 0..=i {
-            let mut sum = a[i * n + j];
+        let row_i = i * n;
 
-            for k in 0..j {
-                sum -= l[i * n + k] * l[j * n + k];
+        for j in 0..=i {
+            let row_j = j * n;
+            let mut sum = a[row_i + j];
+
+            let (li_chunks, li_rem) = l[row_i..row_i + j].as_chunks::<4>();
+            let (lj_chunks, lj_rem) = l[row_j..row_j + j].as_chunks::<4>();
+
+            let mut s0 = 0.0_f64;
+            let mut s1 = 0.0_f64;
+            let mut s2 = 0.0_f64;
+            let mut s3 = 0.0_f64;
+
+            for (a4, b4) in li_chunks.iter().zip(lj_chunks) {
+                s0 += a4[0] * b4[0];
+                s1 += a4[1] * b4[1];
+                s2 += a4[2] * b4[2];
+                s3 += a4[3] * b4[3];
             }
+
+            let mut dot = (s0 + s1) + (s2 + s3);
+
+            for (&x, &y) in li_rem.iter().zip(lj_rem) {
+                dot += x * y;
+            }
+
+            sum -= dot;
 
             if i == j {
                 if !sum.is_finite() || sum <= 0.0 {
                     return Err(Error::Shape);
                 }
 
-                l[i * n + j] = sum.sqrt();
+                l[row_i + j] = sum.sqrt();
             } else {
-                l[i * n + j] = sum / l[j * n + j];
+                l[row_i + j] = sum / l[row_j + j];
             }
         }
     }
@@ -753,16 +1008,61 @@ pub(crate) fn cholesky_lower(n: usize, a: &[f64]) -> Result<Vec<f64>, Error> {
     Ok(l)
 }
 
+#[inline]
+fn inv_chol_diag(n: usize, chol_l: &[f64]) -> Vec<f64> {
+    (0..n).map(|i| 1.0 / chol_l[i * n + i]).collect()
+}
+
+#[inline]
+fn dot_unrolled8(a: &[f64], b: &[f64]) -> f64 {
+    let (a8, a_rem) = a.as_chunks::<8>();
+    let (b8, b_rem) = b.as_chunks::<8>();
+
+    let mut s0 = 0.0_f64;
+    let mut s1 = 0.0_f64;
+    let mut s2 = 0.0_f64;
+    let mut s3 = 0.0_f64;
+    let mut s4 = 0.0_f64;
+    let mut s5 = 0.0_f64;
+    let mut s6 = 0.0_f64;
+    let mut s7 = 0.0_f64;
+
+    for (ac, bc) in a8.iter().zip(b8) {
+        s0 += ac[0] * bc[0];
+        s1 += ac[1] * bc[1];
+        s2 += ac[2] * bc[2];
+        s3 += ac[3] * bc[3];
+        s4 += ac[4] * bc[4];
+        s5 += ac[5] * bc[5];
+        s6 += ac[6] * bc[6];
+        s7 += ac[7] * bc[7];
+    }
+
+    let mut dot = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+
+    for (&x, &y) in a_rem.iter().zip(b_rem) {
+        dot += x * y;
+    }
+
+    dot
+}
+
+/// Solve `L y = b` by forward substitution using precomputed `inv_diag[i] = 1 / L[i, i]`.
+#[inline]
+fn solve_lower_inv_diag(n: usize, l: &[f64], inv_diag: &[f64], b: &[f64], out: &mut [f64]) {
+    for i in 0..n {
+        let row = &l[i * n..i * n + i];
+        let dot = dot_unrolled8(row, &out[..i]);
+        out[i] = (b[i] - dot) * inv_diag[i];
+    }
+}
+
 /// Solve `L y = b` by forward substitution (lower-triangular `L` of size `n × n`).
 pub(crate) fn solve_lower(n: usize, l: &[f64], b: &[f64], out: &mut [f64]) {
     for i in 0..n {
-        let mut sum = b[i];
-
-        for k in 0..i {
-            sum -= l[i * n + k] * out[k];
-        }
-
-        out[i] = sum / l[i * n + i];
+        let row = &l[i * n..i * n + i];
+        let dot = dot_unrolled8(row, &out[..i]);
+        out[i] = (b[i] - dot) / l[i * n + i];
     }
 }
 
@@ -1007,6 +1307,12 @@ pub struct GaussianProcess {
     alpha: Vec<f64>,
     /// Log marginal likelihood $\log p(y \mid X)$.
     log_marginal_likelihood: f64,
+    /// Precomputed per-axis `1 / length_scale`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    inv_length_scales: Vec<f64>,
+    /// Precomputed `1 / chol_l[i, i]` for division-free triangular solves.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    inv_chol_diag: Vec<f64>,
 }
 
 #[cfg(feature = "serde")]
@@ -1084,6 +1390,9 @@ impl<'de> serde::Deserialize<'de> for GaussianProcess {
             }
         }
 
+        let (inv_length_scales, _) = raw.kernel.inv_length_scales(raw.dim);
+        let inv_chol_diag = inv_chol_diag(raw.n_points, &raw.chol_l);
+
         Ok(Self {
             dim: raw.dim,
             n_points: raw.n_points,
@@ -1095,6 +1404,8 @@ impl<'de> serde::Deserialize<'de> for GaussianProcess {
             chol_l: raw.chol_l,
             alpha: raw.alpha,
             log_marginal_likelihood: raw.log_marginal_likelihood,
+            inv_length_scales,
+            inv_chol_diag,
         })
     }
 }
@@ -1209,6 +1520,9 @@ impl GaussianProcess {
         let log_marginal_likelihood =
             -0.5 * data_fit - log_det_half - 0.5 * (n as f64) * core::f64::consts::TAU.ln();
 
+        let (inv_length_scales, _) = kernel.inv_length_scales(dim);
+        let inv_chol_diag = inv_chol_diag(n, &chol_l);
+
         Ok(Self {
             dim,
             n_points: n,
@@ -1220,6 +1534,8 @@ impl GaussianProcess {
             chol_l,
             alpha,
             log_marginal_likelihood,
+            inv_length_scales,
+            inv_chol_diag,
         })
     }
 
@@ -1408,7 +1724,13 @@ impl GaussianProcess {
         }
     }
 
-    /// Predict posterior mean only at `x` (avoids the triangular variance solve).
+    /// Allocate a reusable [`GpWorkspace`] sized for zero-allocation [`Self::predict_with_workspace`] calls.
+    #[must_use]
+    pub fn new_workspace(&self) -> GpWorkspace {
+        GpWorkspace::with_capacity(self.n_points)
+    }
+
+    /// Predict posterior mean only at `x` (avoids the triangular variance solve and allocates zero heap memory).
     ///
     /// # Errors
     ///
@@ -1422,11 +1744,15 @@ impl GaussianProcess {
             return Err(Error::NonFinite);
         }
 
+        let family = self.kernel.family();
+        let var = self.kernel.variance();
+        let inv_l = &self.inv_length_scales;
+        let d = self.dim;
         let mut sum = self.prior_mean;
 
-        for i in 0..self.n_points {
-            let pi = &self.points[i * self.dim..(i + 1) * self.dim];
-            sum += self.kernel.eval(x, pi) * self.alpha[i];
+        for (i, &ai) in self.alpha.iter().enumerate() {
+            let pi = &self.points[i * d..(i + 1) * d];
+            sum += GpKernel::eval_precomputed(family, var, inv_l, x, pi) * ai;
         }
 
         if sum.is_finite() {
@@ -1434,6 +1760,75 @@ impl GaussianProcess {
         } else {
             Err(Error::NonFinite)
         }
+    }
+
+    #[inline]
+    fn predict_into_slices(
+        &self,
+        x: &[f64],
+        k_star: &mut [f64],
+        v: &mut [f64],
+    ) -> Result<GpPrediction, Error> {
+        let n = self.n_points;
+        let d = self.dim;
+        let family = self.kernel.family();
+        let var = self.kernel.variance();
+        let inv_l = &self.inv_length_scales;
+        let mut mean = self.prior_mean;
+
+        for (i, (slot, &ai)) in k_star[..n].iter_mut().zip(&self.alpha).enumerate() {
+            let pi = &self.points[i * d..(i + 1) * d];
+            let k = GpKernel::eval_precomputed(family, var, inv_l, x, pi);
+            *slot = k;
+            mean += k * ai;
+        }
+
+        solve_lower_inv_diag(
+            n,
+            &self.chol_l,
+            &self.inv_chol_diag,
+            &k_star[..n],
+            &mut v[..n],
+        );
+
+        let v_norm_sq = dot_unrolled8(&v[..n], &v[..n]);
+        let variance = (var - v_norm_sq).max(0.0);
+
+        if !mean.is_finite() || !variance.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        Ok(GpPrediction {
+            mean,
+            variance,
+            std_dev: variance.sqrt(),
+        })
+    }
+
+    /// Predict posterior mean, latent variance $\sigma^2(x) \ge 0$, and standard
+    /// deviation $\sigma(x)$ at query point `x` using a reusable [`GpWorkspace`]
+    /// with zero heap allocations once initialized.
+    ///
+    /// # Errors
+    ///
+    /// Rejects wrong dimension or non-finite coordinates.
+    pub fn predict_with_workspace(
+        &self,
+        x: &[f64],
+        workspace: &mut GpWorkspace,
+    ) -> Result<GpPrediction, Error> {
+        if x.len() != self.dim {
+            return Err(Error::Shape);
+        }
+
+        if !x.iter().all(|v| v.is_finite()) {
+            return Err(Error::NonFinite);
+        }
+
+        let n = self.n_points;
+        workspace.ensure_len(n);
+
+        self.predict_into_slices(x, &mut workspace.k_star[..n], &mut workspace.v[..n])
     }
 
     /// Predict posterior mean, latent variance $\sigma^2(x) \ge 0$, and standard
@@ -1452,31 +1847,18 @@ impl GaussianProcess {
         }
 
         let n = self.n_points;
+
+        if n <= 128 {
+            let mut k_star = [0.0_f64; 128];
+            let mut v = [0.0_f64; 128];
+
+            return self.predict_into_slices(x, &mut k_star[..n], &mut v[..n]);
+        }
+
         let mut k_star = vec![0.0_f64; n];
-        let mut mean = self.prior_mean;
-
-        for (i, slot) in k_star.iter_mut().enumerate() {
-            let pi = &self.points[i * self.dim..(i + 1) * self.dim];
-            let k = self.kernel.eval(x, pi);
-            *slot = k;
-            mean += k * self.alpha[i];
-        }
-
         let mut v = vec![0.0_f64; n];
-        solve_lower(n, &self.chol_l, &k_star, &mut v);
 
-        let v_norm_sq: f64 = v.iter().map(|&vi| vi * vi).sum();
-        let variance = (self.kernel.variance() - v_norm_sq).max(0.0);
-
-        if !mean.is_finite() || !variance.is_finite() {
-            return Err(Error::NonFinite);
-        }
-
-        Ok(GpPrediction {
-            mean,
-            variance,
-            std_dev: variance.sqrt(),
-        })
+        self.predict_into_slices(x, &mut k_star, &mut v)
     }
 
     /// Predict posterior mean, variance, standard deviation, and exact spatial
@@ -1614,6 +1996,15 @@ pub struct GradientEnhancedGp {
     alpha: Vec<f64>,
     /// Log marginal likelihood $\log p(\mathbf{y}, \nabla\mathbf{y} \mid X)$.
     log_marginal_likelihood: f64,
+    /// Precomputed per-axis `1 / length_scale`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    inv_length_scales: Vec<f64>,
+    /// Precomputed per-axis `1 / length_scale^2`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    inv_length_scales_sq: Vec<f64>,
+    /// Precomputed `1 / chol_l[i, i]` for division-free triangular solves.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    inv_chol_diag: Vec<f64>,
 }
 
 #[cfg(feature = "serde")]
@@ -1701,6 +2092,9 @@ impl<'de> serde::Deserialize<'de> for GradientEnhancedGp {
             }
         }
 
+        let (inv_length_scales, inv_length_scales_sq) = raw.kernel.inv_length_scales(raw.dim);
+        let inv_chol_diag = inv_chol_diag(m, &raw.chol_l);
+
         Ok(Self {
             dim: raw.dim,
             n_points: raw.n_points,
@@ -1713,6 +2107,9 @@ impl<'de> serde::Deserialize<'de> for GradientEnhancedGp {
             chol_l: raw.chol_l,
             alpha: raw.alpha,
             log_marginal_likelihood: raw.log_marginal_likelihood,
+            inv_length_scales,
+            inv_length_scales_sq,
+            inv_chol_diag,
         })
     }
 }
@@ -1888,6 +2285,9 @@ impl GradientEnhancedGp {
         let log_marginal_likelihood =
             -0.5 * data_fit - log_det_half - 0.5 * (m as f64) * core::f64::consts::TAU.ln();
 
+        let (inv_length_scales, inv_length_scales_sq) = kernel.inv_length_scales(dim);
+        let inv_chol_diag = inv_chol_diag(m, &chol_l);
+
         Ok(Self {
             dim,
             n_points: n,
@@ -1900,6 +2300,9 @@ impl GradientEnhancedGp {
             chol_l,
             alpha,
             log_marginal_likelihood,
+            inv_length_scales,
+            inv_length_scales_sq,
+            inv_chol_diag,
         })
     }
 
@@ -2125,7 +2528,13 @@ impl GradientEnhancedGp {
         }
     }
 
-    /// Predict posterior mean only at `x`.
+    /// Allocate a reusable [`GpWorkspace`] sized for zero-allocation [`Self::predict_with_workspace`] calls.
+    #[must_use]
+    pub fn new_workspace(&self) -> GpWorkspace {
+        GpWorkspace::with_capacity(self.n_points * (self.dim + 1))
+    }
+
+    /// Predict posterior mean only at `x` with zero heap allocations.
     ///
     /// # Errors
     ///
@@ -2141,21 +2550,18 @@ impl GradientEnhancedGp {
 
         let d = self.dim;
         let stride = d + 1;
-        let mut grad_x = vec![0.0_f64; d];
+        let family = self.kernel.family();
+        let var = self.kernel.variance();
+        let inv_l = &self.inv_length_scales;
+        let inv_l2 = &self.inv_length_scales_sq;
         let mut mean = self.prior_mean;
 
         for i in 0..self.n_points {
             let pi = &self.points[i * d..(i + 1) * d];
-            let k = self.kernel.eval_with_grad_a(x, pi, &mut grad_x);
             let base = i * stride;
+            let alpha_block = &self.alpha[base..base + stride];
 
-            // Cov(f(x), f(x_i)) = k(x, x_i)
-            mean += k * self.alpha[base];
-
-            // Cov(f(x), df/dx_i_q) = d/dx_i_q k(x, x_i) = -d/dx_q k(x, x_i)
-            for q in 0..d {
-                mean += (-grad_x[q]) * self.alpha[base + 1 + q];
-            }
+            mean += GpKernel::eval_gek_mean_contrib(family, var, inv_l, inv_l2, x, pi, alpha_block);
         }
 
         if mean.is_finite() {
@@ -2163,6 +2569,86 @@ impl GradientEnhancedGp {
         } else {
             Err(Error::NonFinite)
         }
+    }
+
+    #[inline]
+    fn predict_into_slices(
+        &self,
+        x: &[f64],
+        k_star: &mut [f64],
+        v: &mut [f64],
+    ) -> Result<GpPrediction, Error> {
+        let d = self.dim;
+        let stride = d + 1;
+        let m = self.n_points * stride;
+        let family = self.kernel.family();
+        let var = self.kernel.variance();
+        let inv_l = &self.inv_length_scales;
+        let inv_l2 = &self.inv_length_scales_sq;
+        let mut mean = self.prior_mean;
+
+        for i in 0..self.n_points {
+            let pi = &self.points[i * d..(i + 1) * d];
+            let base = i * stride;
+
+            mean += GpKernel::fill_gek_kstar_block(
+                family,
+                var,
+                inv_l,
+                inv_l2,
+                x,
+                pi,
+                &mut k_star[base..base + stride],
+                &self.alpha[base..base + stride],
+            );
+        }
+
+        solve_lower_inv_diag(
+            m,
+            &self.chol_l,
+            &self.inv_chol_diag,
+            &k_star[..m],
+            &mut v[..m],
+        );
+
+        let v_norm_sq = dot_unrolled8(&v[..m], &v[..m]);
+        let variance = (var - v_norm_sq).max(0.0);
+
+        if !mean.is_finite() || !variance.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        Ok(GpPrediction {
+            mean,
+            variance,
+            std_dev: variance.sqrt(),
+        })
+    }
+
+    /// Predict posterior mean, latent variance $\sigma^2(x) \ge 0$, and standard
+    /// deviation $\sigma(x)$ at query point `x` using a reusable [`GpWorkspace`]
+    /// with zero heap allocations once initialized.
+    ///
+    /// # Errors
+    ///
+    /// Rejects wrong dimension or non-finite coordinates.
+    pub fn predict_with_workspace(
+        &self,
+        x: &[f64],
+        workspace: &mut GpWorkspace,
+    ) -> Result<GpPrediction, Error> {
+        if x.len() != self.dim {
+            return Err(Error::Shape);
+        }
+
+        if !x.iter().all(|v| v.is_finite()) {
+            return Err(Error::NonFinite);
+        }
+
+        let m = self.n_points * (self.dim + 1);
+        workspace.ensure_len(m);
+
+        self.predict_into_slices(x, &mut workspace.k_star[..m], &mut workspace.v[..m])
     }
 
     /// Predict posterior mean, latent variance $\sigma^2(x) \ge 0$, and standard
@@ -2180,43 +2666,19 @@ impl GradientEnhancedGp {
             return Err(Error::NonFinite);
         }
 
-        let d = self.dim;
-        let stride = d + 1;
-        let m = self.n_points * stride;
+        let m = self.n_points * (self.dim + 1);
+
+        if m <= 320 {
+            let mut k_star = [0.0_f64; 320];
+            let mut v = [0.0_f64; 320];
+
+            return self.predict_into_slices(x, &mut k_star[..m], &mut v[..m]);
+        }
+
         let mut k_star = vec![0.0_f64; m];
-        let mut grad_x = vec![0.0_f64; d];
-        let mut mean = self.prior_mean;
-
-        for i in 0..self.n_points {
-            let pi = &self.points[i * d..(i + 1) * d];
-            let k = self.kernel.eval_with_grad_a(x, pi, &mut grad_x);
-            let base = i * stride;
-
-            k_star[base] = k;
-            mean += k * self.alpha[base];
-
-            for q in 0..d {
-                let c = -grad_x[q];
-                k_star[base + 1 + q] = c;
-                mean += c * self.alpha[base + 1 + q];
-            }
-        }
-
         let mut v = vec![0.0_f64; m];
-        solve_lower(m, &self.chol_l, &k_star, &mut v);
 
-        let v_norm_sq: f64 = v.iter().map(|&vi| vi * vi).sum();
-        let variance = (self.kernel.variance() - v_norm_sq).max(0.0);
-
-        if !mean.is_finite() || !variance.is_finite() {
-            return Err(Error::NonFinite);
-        }
-
-        Ok(GpPrediction {
-            mean,
-            variance,
-            std_dev: variance.sqrt(),
-        })
+        self.predict_into_slices(x, &mut k_star, &mut v)
     }
 
     /// Predict posterior mean, variance, standard deviation, and exact spatial

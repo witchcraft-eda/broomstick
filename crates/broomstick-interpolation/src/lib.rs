@@ -49,8 +49,8 @@ pub use cubic::{clamp_hermite_slopes, hermite, makima_slopes, pchip_slopes};
 pub use curve::{Curve, Segment};
 pub use gp::{
     FidelityObservations, GaussianProcess, GpFitOptions, GpKernel, GpLmlGradient, GpPrediction,
-    GpPredictionWithGradient, GradientEnhancedGp, MultiFidelityFitOptions, MultiFidelityGek,
-    MultiFidelityLmlGradient,
+    GpPredictionWithGradient, GpWorkspace, GradientEnhancedGp, MultiFidelityFitOptions,
+    MultiFidelityGek, MultiFidelityLmlGradient,
 };
 pub use grid::Grid;
 pub use logarithmic::{LogCurve, LogScale, log_linear, log_log, log_ratio};

@@ -9,8 +9,12 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+#[cfg(feature = "alloc")]
+mod anderson;
 mod bracket;
 mod brent;
+#[cfg(feature = "alloc")]
+mod continuation;
 mod decision;
 mod endpoints;
 mod halley;
@@ -19,6 +23,8 @@ mod interval_newton;
 #[cfg(kani)]
 mod kani_proofs;
 mod minimize;
+#[cfg(feature = "alloc")]
+mod multidim;
 mod newton;
 #[cfg(all(feature = "complex", feature = "alloc"))]
 mod poly_roots;
@@ -27,7 +33,13 @@ mod toms748;
 
 use broomstick_core::Float;
 
+#[cfg(feature = "alloc")]
+pub use anderson::{
+    AndersonAccelerator, AndersonOptions, AndersonVariant, FixedPointReport, anderson_solve,
+};
 pub use bracket::{Bracket, bisect, brent, halley, newton, toms748};
+#[cfg(feature = "alloc")]
+pub use continuation::{ContinuationOptions, ContinuationStepReport, ContinuationStepper};
 pub use decision::{Decision, bisect_by, try_bisect_by};
 #[cfg(all(feature = "interval", feature = "alloc"))]
 pub use interval_newton::interval_newton_all;
@@ -38,6 +50,11 @@ pub use interval_newton::{
 pub use minimize::{
     MinimizeError, MinimizeOptions, MinimizeReport, MinimizeStop, minimize_brent,
     minimize_brent_with, try_minimize_brent, try_minimize_brent_with,
+};
+#[cfg(feature = "alloc")]
+pub use multidim::{
+    BroydenOptions, BroydenVariant, DampedNewtonOptions, MultiRootReport, broyden_solve,
+    damped_newton_solve,
 };
 #[cfg(all(feature = "complex", feature = "alloc"))]
 pub use poly_roots::{PolyRootsError, poly_roots, poly_roots_complex};

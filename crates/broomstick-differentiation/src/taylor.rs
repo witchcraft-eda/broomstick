@@ -7,7 +7,7 @@
 
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-use broomstick_core::{Float, One, Zero};
+use broomstick_core::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, One, Zero};
 
 /// Truncated Taylor polynomial storing `N` normalized Taylor coefficients
 /// `[c_0, c_1, ..., c_{N-1}]` ($c_k = f^{(k)}(x_0) / k!$), up to derivative order `N - 1`.
@@ -424,6 +424,58 @@ impl<F: Float, const N: usize> Taylor<F, N> {
         Self::integrate_quotient(self, w, self.value().atanh())
     }
 
+    /// Inverse hyperbolic cosine `acosh(self)` via $y' = a' / \sqrt{a^2 - 1}$.
+    pub fn acosh(self) -> Self {
+        let w = (self.square() - Self::ONE).sqrt();
+        Self::integrate_quotient(self, w, self.value().acosh())
+    }
+
+    /// Base-two exponential `2^self = exp(self * ln 2)`.
+    #[inline]
+    pub fn exp2(self) -> Self {
+        (self * F::from_f64(core::f64::consts::LN_2)).exp()
+    }
+
+    /// Logarithm in base `base`: `ln(self) / ln(base)`.
+    #[inline]
+    pub fn log(self, base: F) -> Self {
+        self.ln() / base.ln()
+    }
+
+    /// Base-two logarithm `log2(self)`.
+    #[inline]
+    pub fn log2(self) -> Self {
+        self.ln() * F::from_f64(core::f64::consts::LOG2_E)
+    }
+
+    /// Base-ten logarithm `log10(self)`.
+    #[inline]
+    pub fn log10(self) -> Self {
+        self.ln() * F::from_f64(core::f64::consts::LOG10_E)
+    }
+
+    /// Real cube root `cbrt(self)`.
+    #[inline]
+    pub fn cbrt(self) -> Self {
+        if N == 0 {
+            return Self::ZERO;
+        }
+
+        let a0 = self.coeffs[0];
+
+        if a0 < F::ZERO {
+            -(-self).powf(F::ONE / F::from_f64(3.0))
+        } else {
+            self.powf(F::ONE / F::from_f64(3.0))
+        }
+    }
+
+    /// Fused multiply-add `self * a + b`.
+    #[inline]
+    pub fn mul_add(self, a: Self, b: Self) -> Self {
+        self * a + b
+    }
+
     /// Integer power `self^exp` via binary exponentiation.
     pub fn powi(self, exp: i32) -> Self {
         if exp == 0 {
@@ -660,6 +712,206 @@ impl<F: Float, const N: usize> Div<F> for Taylor<F, N> {
         }
 
         self
+    }
+}
+
+impl<F: Float, const N: usize> Field for Taylor<F, N> {}
+
+impl<F: Copy, const N: usize> Conjugate for Taylor<F, N> {
+    #[inline]
+    fn conj(self) -> Self {
+        self
+    }
+}
+
+impl<F: Float, const N: usize> Magnitude for Taylor<F, N> {
+    type Real = F;
+
+    #[inline]
+    fn abs(self) -> F {
+        Magnitude::abs(self.value())
+    }
+
+    #[inline]
+    fn abs_sq(self) -> F {
+        let v = self.value();
+        v * v
+    }
+}
+
+impl<F: Float, const N: usize> Arithmetic for Taylor<F, N> {
+    #[inline]
+    fn is_finite(self) -> bool {
+        self.coeffs.iter().all(|c| c.is_finite())
+    }
+
+    #[inline]
+    fn from_real(re: F) -> Self {
+        Self::constant(re)
+    }
+
+    #[inline]
+    fn real(self) -> F {
+        self.value()
+    }
+
+    #[inline]
+    fn imag(self) -> F {
+        F::ZERO
+    }
+
+    #[inline]
+    fn scale(self, s: F) -> Self {
+        self * s
+    }
+
+    #[inline]
+    fn scale_ratio(self, factor: F, divisor: F) -> Self {
+        Self {
+            coeffs: core::array::from_fn(|i| self.coeffs[i].scale_ratio(factor, divisor)),
+        }
+    }
+
+    #[inline]
+    fn mul_add(self, a: Self, b: Self) -> Self {
+        Self::mul_add(self, a, b)
+    }
+}
+
+impl<F: Float, const N: usize> Elementary for Taylor<F, N> {
+    #[inline]
+    fn sin(self) -> Self {
+        Self::sin(self)
+    }
+
+    #[inline]
+    fn cos(self) -> Self {
+        Self::cos(self)
+    }
+
+    #[inline]
+    fn tan(self) -> Self {
+        Self::tan(self)
+    }
+
+    #[inline]
+    fn sin_cos(self) -> (Self, Self) {
+        Self::sin_cos(self)
+    }
+
+    #[inline]
+    fn asin(self) -> Self {
+        Self::asin(self)
+    }
+
+    #[inline]
+    fn acos(self) -> Self {
+        Self::acos(self)
+    }
+
+    #[inline]
+    fn atan(self) -> Self {
+        Self::atan(self)
+    }
+
+    #[inline]
+    fn sinh(self) -> Self {
+        Self::sinh(self)
+    }
+
+    #[inline]
+    fn cosh(self) -> Self {
+        Self::cosh(self)
+    }
+
+    #[inline]
+    fn sinh_cosh(self) -> (Self, Self) {
+        Self::sinh_cosh(self)
+    }
+
+    #[inline]
+    fn tanh(self) -> Self {
+        Self::tanh(self)
+    }
+
+    #[inline]
+    fn asinh(self) -> Self {
+        Self::asinh(self)
+    }
+
+    #[inline]
+    fn acosh(self) -> Self {
+        Self::acosh(self)
+    }
+
+    #[inline]
+    fn atanh(self) -> Self {
+        Self::atanh(self)
+    }
+
+    #[inline]
+    fn recip(self) -> Self {
+        Self::recip(self)
+    }
+
+    #[inline]
+    fn powi(self, exponent: i32) -> Self {
+        Self::powi(self, exponent)
+    }
+
+    #[inline]
+    fn powf(self, exponent: Self::Real) -> Self {
+        Self::powf(self, exponent)
+    }
+
+    #[inline]
+    fn exp(self) -> Self {
+        Self::exp(self)
+    }
+
+    #[inline]
+    fn exp2(self) -> Self {
+        Self::exp2(self)
+    }
+
+    #[inline]
+    fn exp_m1(self) -> Self {
+        Self::exp_m1(self)
+    }
+
+    #[inline]
+    fn ln(self) -> Self {
+        Self::ln(self)
+    }
+
+    #[inline]
+    fn ln_1p(self) -> Self {
+        Self::ln_1p(self)
+    }
+
+    #[inline]
+    fn log(self, base: Self::Real) -> Self {
+        Self::log(self, base)
+    }
+
+    #[inline]
+    fn log2(self) -> Self {
+        Self::log2(self)
+    }
+
+    #[inline]
+    fn log10(self) -> Self {
+        Self::log10(self)
+    }
+
+    #[inline]
+    fn sqrt(self) -> Self {
+        Self::sqrt(self)
+    }
+
+    #[inline]
+    fn cbrt(self) -> Self {
+        Self::cbrt(self)
     }
 }
 

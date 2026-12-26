@@ -30,6 +30,7 @@ pub(crate) mod no_std_math;
 pub mod poly;
 pub mod product;
 pub mod scaled;
+pub mod smooth;
 pub mod special;
 
 pub use compensated::{DoubleDouble, DoubleSingle};

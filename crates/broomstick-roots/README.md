@@ -2,10 +2,14 @@
 
 Scalar root-finding (`bisect`, `brent`, `toms748`, safeguarded `newton` and
 `halley`), automatic bracket search (`bracket_outward`, `scan_brackets`),
-bounded 1D minimization (`minimize_brent`), certified 1D Interval Newton
-(`interval_newton`, `interval_newton_all` under `interval`), and Aberth–Ehrlich
-complex polynomial roots (`poly_roots`, `poly_roots_complex` under `complex` +
-`alloc`). Supports `#![no_std]` with optional `alloc`.
+bounded 1D minimization (`minimize_brent`), QR-safeguarded Anderson
+acceleration (`AndersonAccelerator`, `anderson_solve`), safeguarded
+multi-dimensional Broyden & damped Newton (`broyden_solve`,
+`damped_newton_solve`), Keller pseudo-arclength continuation
+(`ContinuationStepper`), certified 1D Interval Newton (`interval_newton`,
+`interval_newton_all` under `interval`), and Aberth–Ehrlich complex polynomial
+roots (`poly_roots`, `poly_roots_complex` under `complex` + `alloc`). Supports
+`#![no_std]` with optional `alloc`.
 
 ```rust
 use broomstick_roots::{halley, toms748};

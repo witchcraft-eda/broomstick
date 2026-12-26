@@ -674,7 +674,9 @@ fn f64_and_f32_exp_and_log_sweep_and_specials() {
 
     for x in exp_f32_vals {
         assert_ulp_f32(f32_exp(x), x.exp(), 1, "f32_exp");
-        assert_ulp_f32(f32_exp_m1(x), x.exp_m1(), 1, "f32_exp_m1");
+        // Compare against `f64::exp_m1` rounded to `f32` because Windows UCRT `expm1f`
+        // can deviate by 2 ULP (e.g. at `0.35_f32`).
+        assert_ulp_f32(f32_exp_m1(x), f64::from(x).exp_m1() as f32, 1, "f32_exp_m1");
     }
 
     assert_bits_f32(f32_exp_m1(-0.0), (-0.0_f32).exp_m1(), "f32_exp_m1(-0)");

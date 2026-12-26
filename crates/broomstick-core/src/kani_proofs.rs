@@ -5,6 +5,10 @@
 
 use crate::compensated::{DoubleDouble, DoubleSingle, fast_two_sum, two_prod, two_sum};
 use crate::scaled::Scaled;
+use crate::smooth::{
+    smooth_abs, smooth_abs_jet, smooth_abs_zero, smooth_clamp, smooth_exp_lim, smooth_exp_lim_jet,
+    smooth_hyp_clamp, smooth_max, smooth_min, smooth_step, smooth_step_sigmoid, smoother_step,
+};
 
 #[kani::proof]
 fn verify_two_sum_fast_two_sum_and_two_prod_safety() {
@@ -97,4 +101,58 @@ fn verify_scaled_arithmetic_and_shifts_never_panic() {
     if a.is_normal() && a.abs() >= 1e-100 && a.abs() <= 1e100 && (-100..=100).contains(&shift) {
         assert_eq!(sa.shifted(shift).shifted(-shift).rounded(), a);
     }
+}
+
+#[kani::proof]
+fn verify_smooth_abs_max_min_clamp_safety_f32() {
+    let a: f32 = kani::any();
+    let b: f32 = kani::any();
+    let eps: f32 = kani::any();
+
+    kani::assume(
+        a.is_finite()
+            && b.is_finite()
+            && eps.is_finite()
+            && a.abs() <= 1e6
+            && b.abs() <= 1e6
+            && eps >= 0.0
+            && eps <= 10.0,
+    );
+
+    let sa = smooth_abs(a, eps);
+    let saz = smooth_abs_zero(a, eps);
+    let smax = smooth_max(a, b, eps);
+    let smin = smooth_min(a, b, eps);
+    let scl = smooth_clamp(a, -2.0_f32, 3.0_f32, eps);
+    let st = smooth_step(a, -1.0_f32, 1.0_f32);
+    let str = smoother_step(a, -1.0_f32, 1.0_f32);
+    let sig = smooth_step_sigmoid(a, 0.0_f32, 0.5_f32);
+    let jet = smooth_abs_jet(a, eps);
+
+    assert!(sa.is_finite() && sa >= a.abs());
+    assert!(saz.is_finite() && saz >= 0.0);
+    assert!(smax.is_finite() && smax >= a && smax >= b);
+    assert!(smin.is_finite() && smin <= a && smin <= b);
+    assert!(scl.is_finite());
+    assert!(st.is_finite() && (0.0..=1.0).contains(&st));
+    assert!(str.is_finite() && (0.0..=1.0).contains(&str));
+    assert!(sig.is_finite() && (0.0..=1.0).contains(&sig));
+    assert!(jet.value.is_finite() && jet.d1.is_finite() && jet.d1.abs() <= 1.0);
+}
+
+#[kani::proof]
+fn verify_smooth_exp_lim_and_hyp_clamp_invariants_f32() {
+    let x: f32 = kani::any();
+    kani::assume(x.is_finite() && x.abs() <= 1e6);
+
+    let xm = 20.0_f32;
+    let el = smooth_exp_lim(x, xm);
+    let el_jet = smooth_exp_lim_jet(x, xm);
+
+    assert!(el.is_finite() && el >= 0.0);
+    assert!(el_jet.value.is_finite() && el_jet.d1.is_finite() && el_jet.d1 >= 0.0);
+    assert!(el_jet.d2.is_finite() && el_jet.d2 >= 0.0);
+
+    let hc = smooth_hyp_clamp(x, 1.2_f32, 0.05_f32);
+    assert!(hc.is_finite() && hc <= 1.2_f32 + 1e-5);
 }

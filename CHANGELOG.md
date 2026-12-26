@@ -2,6 +2,30 @@
 
 All notable changes to the Broomstick workspace are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **`broomstick-stats`** (Phase 3 · `BS11`):
+  - Added extreme-value tail distributions (`Gpd`, `Gev`) with smooth $\xi \to 0$ limits, cancellation-free `sf_quantile` down to $q = 10^{-12}$, and Peaks-Over-Threshold PWM (`fit_pot_pwm`) & Grimshaw profile MLE (`fit_pot_mle`) fitting (`PotFit`).
+  - Added exact binomial confidence intervals (`clopper_pearson`, `wilson_interval`, `agresti_coull_interval`) and sample-size calculators (`sample_size_zero_failures`, `sample_size_binomial_margin`, `sample_size_cpk`).
+  - Added correlated multivariate & copula samplers (`MultivariateNormal`, `MultivariateStudentT`, `GaussianCopula`, `StudentTCopula`, `CorrelationFactor::{Cholesky, LowRankPca}`, `nearest_psd_correlation`, `spearman_to_pearson`, `kendall_to_pearson`, and zero-warm-alloc `sample_correlated_qmc_into`).
+  - Added `6σ` rare-event yield engines (`importance_sampling`, `adaptive_importance_sampling`, Au–Beck `subset_simulation`, and `line_sampling`), plus streaming/exact order statistics & normality tests (`P2Quantile`, `quantile_sorted`, `quantile_unsorted`, `average_ranks`, `spearman_correlation`, `kendall_tau_b`, `ks_test_normal`, `anderson_darling_normal`).
+- **`broomstick-core` & `broomstick-differentiation`** (Phase 3 · `BS12`):
+  - Added `#![no_std]` overflow-safe $C^\infty$/$C^2$ compact-model smoothing primitives (`broomstick_core::smooth`: `smooth_abs`, `smooth_abs_zero`, `smooth_max`, `smooth_min`, `smooth_max_lse`, `smooth_min_lse`, `smooth_clamp`, `smooth_step`, `smoother_step`, `smooth_step_sigmoid`, `smooth_exp_lim`, `smooth_sqrt_pos`, `smooth_hyp_clamp`, plus exact 3-derivative `SmoothJet` evaluators).
+  - Implemented `Field`, `Conjugate`, `Magnitude`, `Arithmetic`, and `Elementary` for `Taylor<F, N>` so truncated Taylor arithmetic composes seamlessly with generic `Elementary` primitives including `smooth`.
+- **`broomstick-roots`** (Phase 3 · `BS12`):
+  - Added zero-warm-alloc QR-safeguarded Anderson acceleration (`AndersonAccelerator`, `anderson_solve`, `AndersonVariant::{TypeI, TypeII}`), safeguarded multi-dimensional Broyden (`broyden_solve`, `BroydenVariant::{Good, Bad}`) and GLL non-monotone damped Newton with LM regularization (`damped_newton_solve`), and zero-warm-alloc Keller pseudo-arclength continuation (`ContinuationStepper`) with automatic fold traversal.
+- **`broomstick-interpolation`** (Phase 3 · `BS13`):
+  - Added Nakatsukasa–Sète–Trefethen AAA barycentric rational approximation (`rational::AaaApproximant` and `ComplexAaaApproximant`) with thin-QR + one-sided Jacobi SVD, Lawson minimax IRLS refinement, exact analytic derivatives, Möbius-safeguarded pole-residue extraction (`PoleResidue`, `PoleResidueModel`), rollback-safeguarded Froissart-doublet cleanup, and LHP pole-stability filtering (`StabilityPolicy::{DiscardUnstable, MirrorToLhp}`).
+  - Added shape-preserving $C^1$ 2D & 3D Bernstein–Bézier monotone Hermite tables (`MonotoneBicubicGrid`, `MonotoneTricubicGrid`) with optional strict positivity and exact analytic gradients, plus deduplicated 2D–8D Smolyak sparse-grid Chebyshev interpolation (`SparseChebyshevGrid`).
+- **`broomstick-interval`, Proofs & Formal Verification** (Phase 3 · `BS14`):
+  - Added certified multivariate Taylor Models (`MultiTaylorModel<F, D, ORD>` under `alloc`) with exact $O(D)$ combinatorial monomial indexing, outward-rounded remainder sweeps, centered Lagrange composition (`recip`, `checked_div`, `sqrt`, and under `exact`: `exp`, `ln`, `sin`, `cos`), and box-subdivided Worst-Case Corner Analysis (`enclosure_subdivided`).
+  - Expanded `#[cfg(kani)]` harnesses in `broomstick-core` (`smooth` limiting invariants) and `broomstick-interval` (`MultiTaylorModel` dependency cancellation & remainder soundness), and added `docs/proofs/phase3_yield_smooth_and_rational.md`.
+
+## [0.3.0]
+
+- Published Phase-2 workspace baseline (`BS07`–`BS10`): Tier-2 special functions, `broomstick-stats`, `ReverseTape`/`Taylor<F, N>`/sparse coloring, B-splines/NURBS/RBF/GP surrogates, N-D Genz–Malik/Smolyak/QMC cubature, certified 1D `TaylorModel<F, N>`, `#[cfg(kani)]` harnesses, and `docs/proofs/taylor_models_and_special.md`.
+
 ## [0.2.0]
 
 ### Added

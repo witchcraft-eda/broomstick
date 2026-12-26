@@ -134,3 +134,50 @@ fn verify_taylor_model_dependency_cancellation_and_enclosure_f32() {
     let sq_enc = x.square().enclosure();
     assert!(sq_enc.contains(x0 * x0));
 }
+
+#[cfg(feature = "alloc")]
+#[kani::proof]
+fn verify_multi_taylor_dependency_and_remainder_soundness_f32() {
+    use crate::multi_taylor::MultiTaylorModel;
+
+    let a: f32 = kani::any();
+    let b: f32 = kani::any();
+    let c: f32 = kani::any();
+    let d: f32 = kani::any();
+    kani::assume(
+        a.is_finite()
+            && b.is_finite()
+            && c.is_finite()
+            && d.is_finite()
+            && a < b
+            && c < d
+            && a.abs() <= 8.0
+            && b.abs() <= 8.0
+            && c.abs() <= 8.0
+            && d.abs() <= 8.0,
+    );
+
+    let dx = Interval::from_bounds(a, b).unwrap();
+    let dy = Interval::from_bounds(c, d).unwrap();
+    let [x, y] = MultiTaylorModel::<f32, 2, 2>::variables([dx, dy]).unwrap();
+
+    // Exact cancellation x - x == [0, 0].
+    let zero = (&x - &x).enclosure();
+    assert_eq!(zero, Interval::ZERO);
+
+    // (x + y) * (x - y) must enclose x0^2 - y0^2 for any symbolic (x0, y0) in [a, b] × [c, d].
+    let x0: f32 = kani::any();
+    let y0: f32 = kani::any();
+    kani::assume(a <= x0 && x0 <= b && c <= y0 && y0 <= d);
+
+    let prod = (&x + &y) * (&x - &y);
+    let enc = prod.enclosure();
+    let exact = x0 * x0 - y0 * y0;
+
+    if exact.is_finite() {
+        assert!(enc.contains(exact));
+    }
+
+    let sq_enc = x.square().enclosure();
+    assert!(sq_enc.contains(x0 * x0));
+}

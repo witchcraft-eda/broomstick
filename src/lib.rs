@@ -109,6 +109,9 @@ pub mod prelude {
     #[cfg(feature = "interval")]
     pub use crate::interval::{Interval, TaylorModel};
 
+    #[cfg(all(feature = "interval", feature = "alloc"))]
+    pub use crate::interval::MultiTaylorModel;
+
     #[cfg(feature = "views")]
     pub use crate::views::{MatrixView, MatrixViewMut, VectorView, VectorViewMut};
 }

@@ -24,6 +24,8 @@ mod hardware;
 #[cfg(kani)]
 mod kani_proofs;
 mod kernel;
+#[cfg(feature = "alloc")]
+pub mod multi_taylor;
 pub mod taylor_model;
 
 use core::fmt::{self, Display};
@@ -38,6 +40,8 @@ pub use batch::{
 };
 pub use hardware::with_nearest;
 pub use kernel::EnclosureScalar;
+#[cfg(feature = "alloc")]
+pub use multi_taylor::MultiTaylorModel;
 pub use taylor_model::TaylorModel;
 
 /// Errors in construction or arithmetic on closed intervals.

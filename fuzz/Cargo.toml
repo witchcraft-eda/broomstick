@@ -1,0 +1,40 @@
+[package]
+name = "broomstick-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+broomstick = { path = "..", features = ["full", "exact", "serde"] }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "interval_decimal"
+path = "fuzz_targets/interval_decimal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aaa_rational"
+path = "fuzz_targets/aaa_rational.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pot_mle"
+path = "fuzz_targets/pot_mle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "continuation"
+path = "fuzz_targets/continuation.rs"
+test = false
+doc = false
+bench = false

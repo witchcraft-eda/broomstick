@@ -7,7 +7,9 @@ acceleration (`AndersonAccelerator`, `anderson_solve`), safeguarded
 multi-dimensional Broyden & damped Newton (`broyden_solve`,
 `damped_newton_solve`), Keller pseudo-arclength continuation
 (`ContinuationStepper`), certified 1D Interval Newton (`interval_newton`,
-`interval_newton_all` under `interval`), and Aberth–Ehrlich complex polynomial
+`interval_newton_all` under `interval`) and certified multivariate Interval
+Newton / Krawczyk (`interval_newton_nd_all`, `interval_newton_nd_taylor` under
+`interval` + `alloc`, `D = 2..=6`), and Aberth–Ehrlich complex polynomial
 roots (`poly_roots`, `poly_roots_complex` under `complex` + `alloc`). Supports
 `#![no_std]` with optional `alloc`.
 

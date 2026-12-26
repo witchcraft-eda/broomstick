@@ -8,7 +8,9 @@ minimization. With `alloc` (enabled by `std`), use `AndersonAccelerator` /
 `broyden_solve` / `damped_newton_solve` for multi-dimensional systems, and
 `ContinuationStepper` for pseudo-arclength continuation around fold points.
 Enabling `interval` alongside `roots` adds certified 1D Interval Newton
-(`interval_newton`, `interval_newton_all`); enabling `complex` + `alloc` adds
+(`interval_newton`, `interval_newton_all`) and (with `alloc`) certified
+multivariate Interval Newton / Krawczyk (`interval_newton_nd_all`,
+`interval_newton_nd_taylor`, `D = 2..=6`); enabling `complex` + `alloc` adds
 Aberth–Ehrlich complex polynomial root finding (`poly_roots`,
 `poly_roots_complex`).
 

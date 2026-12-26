@@ -20,6 +20,8 @@ mod endpoints;
 mod halley;
 #[cfg(feature = "interval")]
 mod interval_newton;
+#[cfg(all(feature = "interval", feature = "alloc"))]
+pub mod interval_newton_nd;
 #[cfg(kani)]
 mod kani_proofs;
 mod minimize;
@@ -47,6 +49,8 @@ pub use interval_newton::interval_newton_all;
 pub use interval_newton::{
     IntervalNewtonError, IntervalNewtonOptions, RootStatus, interval_newton,
 };
+#[cfg(all(feature = "interval", feature = "alloc"))]
+pub use interval_newton_nd::{RootBoxStatus, interval_newton_nd_all, interval_newton_nd_taylor};
 pub use minimize::{
     MinimizeError, MinimizeOptions, MinimizeReport, MinimizeStop, minimize_brent,
     minimize_brent_with, try_minimize_brent, try_minimize_brent_with,

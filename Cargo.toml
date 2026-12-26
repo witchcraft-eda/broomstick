@@ -1,5 +1,6 @@
 [workspace]
 members = [".", "crates/*"]
+exclude = ["fuzz"]
 resolver = "3"
 
 [workspace.package]
@@ -47,7 +48,7 @@ description = "Numerical computing primitives"
 readme = "README.md"
 categories = ["mathematics", "science", "no-std"]
 keywords = ["numerical", "math", "no-std", "simd", "interval"]
-exclude = [".github/*", "scripts/*"]
+exclude = [".github/*", "scripts/*", "fuzz/*"]
 
 [lints]
 workspace = true

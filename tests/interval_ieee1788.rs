@@ -2,7 +2,8 @@
 //! verification, and active 4-rounding-mode hardware soundness suite.
 
 use broomstick::interval::{
-    EnclosureError, Interval, Split, add_into, checked_div_into, dot, gemm, mul_into, sub_into, sum,
+    EnclosureError, Interval, Split, TaylorModel, add_into, checked_div_into, dot, gemm, mul_into,
+    sub_into, sum,
 };
 use broomstick::views::{MatrixView, MatrixViewMut, VectorView};
 
@@ -413,4 +414,102 @@ fn four_rounding_mode_hardware_soundness_and_restoration() {
 
     drop(_restore);
     assert_eq!(hw_rounding::read_control(), original);
+}
+
+#[test]
+fn taylor_model_encloses_100_digit_oracles_with_exponential_convergence() {
+    let mut checked = 0_usize;
+
+    for line in INTERVAL_ORACLE.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        let parts: Vec<&str> = line.split('\t').collect();
+        let func = parts[0];
+
+        if !matches!(func, "sin" | "cos" | "exp" | "ln" | "sqrt") {
+            continue;
+        }
+
+        let a = f64::from_bits(u64::from_str_radix(parts[2], 16).unwrap());
+        let exact_down = f64::from_bits(u64::from_str_radix(parts[4], 16).unwrap());
+        let exact_up = f64::from_bits(u64::from_str_radix(parts[5], 16).unwrap());
+
+        if !a.is_finite() || a.abs() > 20.0 {
+            continue;
+        }
+
+        // Build a nontrivial domain containing `a` (asymmetric around `a`) staying inside the
+        // strictly positive domain for `ln` and `sqrt`.
+        let h = if matches!(func, "ln" | "sqrt") {
+            if a <= 0.05 {
+                continue;
+            }
+            (0.05 * a).min(0.1)
+        } else {
+            0.125
+        };
+
+        let dom = iv(a - 0.3 * h, a + 0.7 * h);
+        let tm = TaylorModel::<f64, 8>::variable(dom).unwrap();
+
+        let res = match func {
+            "sin" => tm.sin().unwrap(),
+            "cos" => tm.cos().unwrap(),
+            "exp" => tm.exp().unwrap(),
+            "ln" => tm.ln().unwrap(),
+            "sqrt" => tm.sqrt().unwrap(),
+            _ => unreachable!(),
+        };
+
+        let enc = res.enclosure();
+        let (lo, hi) = enc.bounds().unwrap();
+
+        assert!(
+            lo <= exact_down && hi >= exact_up,
+            "TaylorModel {func} over {dom:?} failed to enclose 100-digit oracle at a={a}: got [{lo:e}, {hi:e}], oracle [{exact_down:e}, {exact_up:e}]"
+        );
+        checked += 1;
+    }
+
+    assert!(
+        checked >= 20,
+        "expected >= 20 oracle rows checked, got {checked}"
+    );
+
+    // Demonstrate exponential tightening with order N = 2 -> 4 -> 8 on sin^2(x) + cos^2(x) over [0.5, 1.5].
+    let dom = iv(0.5, 1.5);
+    let w2 = {
+        let x = TaylorModel::<f64, 2>::variable(dom).unwrap();
+        (x.sin().unwrap().square() + x.cos().unwrap().square())
+            .enclosure()
+            .width()
+            .unwrap()
+    };
+    let w4 = {
+        let x = TaylorModel::<f64, 4>::variable(dom).unwrap();
+        (x.sin().unwrap().square() + x.cos().unwrap().square())
+            .enclosure()
+            .width()
+            .unwrap()
+    };
+    let w8 = {
+        let x = TaylorModel::<f64, 8>::variable(dom).unwrap();
+        (x.sin().unwrap().square() + x.cos().unwrap().square())
+            .enclosure()
+            .width()
+            .unwrap()
+    };
+    let w_naive = (dom.sin().square() + dom.cos().square()).width().unwrap();
+
+    assert!(
+        w8 * 100.0 < w4,
+        "expected exponential convergence: w4={w4:e}, w8={w8:e}"
+    );
+    assert!(
+        w4 * 10.0 < w2,
+        "expected exponential convergence: w2={w2:e}, w4={w4:e}"
+    );
+    assert!(w8 * 1_000.0 < w_naive, "w8={w8:e} vs naive={w_naive:e}");
 }

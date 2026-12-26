@@ -17,7 +17,7 @@ use broomstick_sum::lanes::BlockedCompensated;
 use super::{
     F32_EXP_MASK, F32_HI_INV_SCALE, F32_HI_SCALE, F32_HI_THRESH, F32_LO_INV_SCALE, F32_LO_SCALE,
     F32_LO_THRESH, F64_EXP_MASK, F64_HI_INV_SCALE, F64_HI_SCALE, F64_HI_THRESH, F64_LO_INV_SCALE,
-    F64_LO_SCALE, F64_LO_THRESH, portable,
+    F64_LO_SCALE, F64_LO_THRESH, avx512, portable,
 };
 
 #[inline(always)]
@@ -55,74 +55,88 @@ macro_rules! dispatch {
     };
 }
 
+macro_rules! dispatch_wide {
+    ($func:ident($($arg:expr),*)) => {
+        if avx512::has_avx512f() {
+            // SAFETY: `avx512::has_avx512f()` verified AVX-512F support at compile time or runtime.
+            unsafe { avx512::$func($($arg),*) }
+        } else if has_avx2_fma() {
+            // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support at compile time or runtime.
+            unsafe { avx2::$func($($arg),*) }
+        } else {
+            portable::$func($($arg),*)
+        }
+    };
+}
+
 #[inline]
 pub(crate) fn linear_scale_f64(src: &[f64], dst: &mut [f64], scale: f64, divide: bool) {
-    dispatch!(linear_scale_f64(src, dst, scale, divide), linear_scale_f64)
+    dispatch_wide!(linear_scale_f64(src, dst, scale, divide))
 }
 
 #[inline]
 pub(crate) fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide: bool) {
-    dispatch!(linear_scale_f32(src, dst, scale, divide), linear_scale_f32)
+    dispatch_wide!(linear_scale_f32(src, dst, scale, divide))
 }
 
 #[inline]
 pub(crate) fn affine_f64(src: &[f64], dst: &mut [f64], scale: f64, offset: f64, inverse: bool) {
-    dispatch!(affine_f64(src, dst, scale, offset, inverse), affine_f64)
+    dispatch_wide!(affine_f64(src, dst, scale, offset, inverse))
 }
 
 #[inline]
 pub(crate) fn affine_f32(src: &[f32], dst: &mut [f32], scale: f64, offset: f64, inverse: bool) {
-    dispatch!(affine_f32(src, dst, scale, offset, inverse), affine_f32)
+    dispatch_wide!(affine_f32(src, dst, scale, offset, inverse))
 }
 
 #[inline]
 pub(crate) fn axpy_f64(a: f64, x: &[f64], y: &mut [f64]) {
-    dispatch!(axpy_f64(a, x, y), axpy_f64)
+    dispatch_wide!(axpy_f64(a, x, y))
 }
 
 #[inline]
 pub(crate) fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
-    dispatch!(axpy_f32(a, x, y), axpy_f32)
+    dispatch_wide!(axpy_f32(a, x, y))
 }
 
 #[inline]
 pub(crate) fn axpby_f64(a: f64, x: &[f64], b: f64, y: &[f64], dst: &mut [f64]) {
-    dispatch!(axpby_f64(a, x, b, y, dst), axpby_f64)
+    dispatch_wide!(axpby_f64(a, x, b, y, dst))
 }
 
 #[inline]
 pub(crate) fn axpby_f32(a: f32, x: &[f32], b: f32, y: &[f32], dst: &mut [f32]) {
-    dispatch!(axpby_f32(a, x, b, y, dst), axpby_f32)
+    dispatch_wide!(axpby_f32(a, x, b, y, dst))
 }
 
 #[inline]
 pub(crate) fn fma_f64(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
-    dispatch!(fma_f64(a, b, c, dst), fma_f64)
+    dispatch_wide!(fma_f64(a, b, c, dst))
 }
 
 #[inline]
 pub(crate) fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
-    dispatch!(fma_f32(a, b, c, dst), fma_f32)
+    dispatch_wide!(fma_f32(a, b, c, dst))
 }
 
 #[inline]
 pub(crate) fn abs_f64(src: &[f64], dst: &mut [f64]) {
-    dispatch!(abs_f64(src, dst), abs_f64)
+    dispatch_wide!(abs_f64(src, dst))
 }
 
 #[inline]
 pub(crate) fn abs_f32(src: &[f32], dst: &mut [f32]) {
-    dispatch!(abs_f32(src, dst), abs_f32)
+    dispatch_wide!(abs_f32(src, dst))
 }
 
 #[inline]
 pub(crate) fn clamp_f64(src: &[f64], dst: &mut [f64], lo: f64, hi: f64) {
-    dispatch!(clamp_f64(src, dst, lo, hi), clamp_f64)
+    dispatch_wide!(clamp_f64(src, dst, lo, hi))
 }
 
 #[inline]
 pub(crate) fn clamp_f32(src: &[f32], dst: &mut [f32], lo: f32, hi: f32) {
-    dispatch!(clamp_f32(src, dst, lo, hi), clamp_f32)
+    dispatch_wide!(clamp_f32(src, dst, lo, hi))
 }
 
 #[inline]
@@ -137,12 +151,12 @@ pub(crate) fn prefix_sum_f32(src: &[f32], dst: &mut [f32]) {
 
 #[inline]
 pub(crate) fn all_finite_f64(values: &[f64]) -> bool {
-    dispatch!(all_finite_f64(values), all_finite_f64)
+    dispatch_wide!(all_finite_f64(values))
 }
 
 #[inline]
 pub(crate) fn all_finite_f32(values: &[f32]) -> bool {
-    dispatch!(all_finite_f32(values), all_finite_f32)
+    dispatch_wide!(all_finite_f32(values))
 }
 
 #[inline]

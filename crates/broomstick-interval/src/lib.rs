@@ -21,7 +21,10 @@ mod decimal;
 mod functions;
 #[allow(unsafe_code)]
 mod hardware;
+#[cfg(kani)]
+mod kani_proofs;
 mod kernel;
+pub mod taylor_model;
 
 use core::fmt::{self, Display};
 use core::hash::{Hash, Hasher};
@@ -35,6 +38,7 @@ pub use batch::{
 };
 pub use hardware::with_nearest;
 pub use kernel::EnclosureScalar;
+pub use taylor_model::TaylorModel;
 
 /// Errors in construction or arithmetic on closed intervals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

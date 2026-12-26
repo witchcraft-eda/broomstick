@@ -10,6 +10,8 @@ extern crate alloc;
 extern crate std;
 
 mod borrow;
+#[cfg(kani)]
+mod kani_proofs;
 pub mod layout;
 mod storage;
 pub mod view;

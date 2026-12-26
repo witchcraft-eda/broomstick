@@ -45,7 +45,8 @@ jobs:
       - run: MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test -p broomstick-simd --lib
       - run: MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-deterministic-floats" cargo miri test -p broomstick-core --lib --tests
       - run: MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-deterministic-floats" cargo miri test -p broomstick-core --no-default-features --lib
-      - run: MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-deterministic-floats" cargo miri test -p broomstick-sum -p broomstick-complex -p broomstick-differentiation -p broomstick-roots -p broomstick-stats --lib
+      - run: MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-deterministic-floats" cargo miri test -p broomstick-sum -p broomstick-complex -p broomstick-differentiation -p broomstick-roots -p broomstick-stats -p broomstick-interpolation --lib
+      - run: MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-deterministic-floats" cargo miri test -p broomstick-quadrature --lib smolyak
 
   x86_64:
     runs-on: ubuntu-latest
@@ -54,6 +55,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: test "$(uname -m)" = x86_64
       - run: cargo test --release --all-features -p broomstick-simd -p broomstick-interval
+      - run: RUSTFLAGS="-C target-feature=+avx512f" cargo check --no-default-features -p broomstick-simd
 
   aarch64:
     runs-on: macos-15
@@ -62,6 +64,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: test "$(uname -m)" = arm64
       - run: cargo test --release --all-features -p broomstick-simd -p broomstick-interval
+      - run: RUSTFLAGS="-C target-feature=+sve,+sve2" cargo check --no-default-features -p broomstick-simd
 
   quality:
     runs-on: ubuntu-latest

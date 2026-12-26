@@ -1,8 +1,9 @@
 # broomstick-simd
 
 Transform, scan, linear-combine, and compensated-reduce slices of `f32` or
-`f64` using `aarch64` NEON, `x86_64` AVX2+FMA, `wasm32` `simd128`, and
-bit-identical portable Rust fallback kernels. Supports `#![no_std]`.
+`f64` using runtime-detected `aarch64` SVE/SVE2 + NEON, `x86_64` AVX-512F +
+AVX2+FMA, `wasm32` `simd128`, and bit-identical portable Rust fallback kernels.
+Supports `#![no_std]`.
 
 ```rust
 use broomstick_simd::{axpy_into, norm_l2, prefix_sum_into, scale_into};

@@ -16,6 +16,8 @@ mod endpoints;
 mod halley;
 #[cfg(feature = "interval")]
 mod interval_newton;
+#[cfg(kani)]
+mod kani_proofs;
 mod minimize;
 mod newton;
 #[cfg(all(feature = "complex", feature = "alloc"))]

@@ -1,8 +1,9 @@
 Slice transforms, scans, linear combinations and compensated reductions.
 
-Enable `simd`. Uses `aarch64` NEON, `x86_64` AVX2+FMA, `wasm32` `simd128`, or
-bit-identical portable Rust kernels. Reuse the output buffer across calls; any
-length mismatch leaves the destination untouched.
+Enable `simd`. Uses runtime-detected `aarch64` SVE/SVE2 + NEON, `x86_64`
+AVX-512F + AVX2+FMA, `wasm32` `simd128`, or bit-identical portable Rust kernels.
+Reuse the output buffer across calls; any length mismatch leaves the destination
+untouched.
 
 ```rust
 use broomstick::simd::{axpy_into, norm_l2, prefix_sum_into, scale_into};

@@ -7,9 +7,10 @@
 //! Scaling and affine operations use `f64` intermediates for both input types.
 //! Reductions use four lanes, so their rounding order can differ from a serial sum.
 //!
-//! Separate `aarch64` NEON, `x86_64` AVX2+FMA, `wasm32` `simd128`, and portable
-//! Rust backends keep this crate usable on stable Rust while `std::simd` remains
-//! nightly-only ([rust-lang/rust#86656](https://github.com/rust-lang/rust/issues/86656)).
+//! Separate `aarch64` SVE/SVE2 + NEON, `x86_64` AVX-512F + AVX2+FMA, `wasm32`
+//! `simd128`, and portable Rust backends keep this crate usable on stable Rust
+//! while `std::simd` remains nightly-only
+//! ([rust-lang/rust#86656](https://github.com/rust-lang/rust/issues/86656)).
 
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
@@ -19,8 +20,14 @@ use broomstick_core::Float;
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 mod neon;
 
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+mod sve;
+
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
 mod wasm;
+
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+mod avx512;
 
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 mod x86_64;

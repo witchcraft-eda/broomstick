@@ -11,7 +11,7 @@ use broomstick_sum::lanes::BlockedCompensated;
 use super::{
     F32_EXP_MASK, F32_HI_INV_SCALE, F32_HI_SCALE, F32_HI_THRESH, F32_LO_INV_SCALE, F32_LO_SCALE,
     F32_LO_THRESH, F64_EXP_MASK, F64_HI_INV_SCALE, F64_HI_SCALE, F64_HI_THRESH, F64_LO_INV_SCALE,
-    F64_LO_SCALE, F64_LO_THRESH,
+    F64_LO_SCALE, F64_LO_THRESH, sve,
 };
 
 // Keep the arithmetic in binary64 for both input types. The caller chooses
@@ -48,6 +48,11 @@ fn transform_f32(src: &[[f32; 4]], dst: &mut [[f32; 4]], op: impl Fn(float64x2_t
 
 #[inline]
 pub(crate) fn linear_scale_f64(src: &[f64], dst: &mut [f64], scale: f64, divide: bool) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::linear_scale_f64(src, dst, scale, divide) };
+    }
+
     assert_eq!(src.len(), dst.len());
 
     let (src, src_rem) = src.as_chunks::<4>();
@@ -69,6 +74,11 @@ pub(crate) fn linear_scale_f64(src: &[f64], dst: &mut [f64], scale: f64, divide:
 
 #[inline]
 pub(crate) fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide: bool) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::linear_scale_f32(src, dst, scale, divide) };
+    }
+
     assert_eq!(src.len(), dst.len());
 
     let (src, src_rem) = src.as_chunks::<4>();
@@ -90,6 +100,11 @@ pub(crate) fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide:
 
 #[inline]
 pub(crate) fn affine_f64(src: &[f64], dst: &mut [f64], scale: f64, offset: f64, inverse: bool) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::affine_f64(src, dst, scale, offset, inverse) };
+    }
+
     assert_eq!(src.len(), dst.len());
 
     let (src, src_rem) = src.as_chunks::<4>();
@@ -118,6 +133,11 @@ pub(crate) fn affine_f64(src: &[f64], dst: &mut [f64], scale: f64, offset: f64, 
 
 #[inline]
 pub(crate) fn affine_f32(src: &[f32], dst: &mut [f32], scale: f64, offset: f64, inverse: bool) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::affine_f32(src, dst, scale, offset, inverse) };
+    }
+
     assert_eq!(src.len(), dst.len());
 
     let (src, src_rem) = src.as_chunks::<4>();
@@ -146,6 +166,11 @@ pub(crate) fn affine_f32(src: &[f32], dst: &mut [f32], scale: f64, offset: f64, 
 
 #[inline]
 pub(crate) fn axpy_f64(a: f64, x: &[f64], y: &mut [f64]) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::axpy_f64(a, x, y) };
+    }
+
     assert_eq!(x.len(), y.len());
 
     let (x_chunks, x_rem) = x.as_chunks::<4>();
@@ -171,6 +196,11 @@ pub(crate) fn axpy_f64(a: f64, x: &[f64], y: &mut [f64]) {
 
 #[inline]
 pub(crate) fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::axpy_f32(a, x, y) };
+    }
+
     assert_eq!(x.len(), y.len());
 
     let (x_chunks, x_rem) = x.as_chunks::<4>();
@@ -193,6 +223,11 @@ pub(crate) fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
 
 #[inline]
 pub(crate) fn axpby_f64(a: f64, x: &[f64], b: f64, y: &[f64], dst: &mut [f64]) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::axpby_f64(a, x, b, y, dst) };
+    }
+
     assert_eq!(x.len(), y.len());
     assert_eq!(x.len(), dst.len());
 
@@ -227,6 +262,11 @@ pub(crate) fn axpby_f64(a: f64, x: &[f64], b: f64, y: &[f64], dst: &mut [f64]) {
 
 #[inline]
 pub(crate) fn axpby_f32(a: f32, x: &[f32], b: f32, y: &[f32], dst: &mut [f32]) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::axpby_f32(a, x, b, y, dst) };
+    }
+
     assert_eq!(x.len(), y.len());
     assert_eq!(x.len(), dst.len());
 
@@ -255,6 +295,11 @@ pub(crate) fn axpby_f32(a: f32, x: &[f32], b: f32, y: &[f32], dst: &mut [f32]) {
 
 #[inline]
 pub(crate) fn fma_f64(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::fma_f64(a, b, c, dst) };
+    }
+
     assert_eq!(a.len(), b.len());
     assert_eq!(a.len(), c.len());
     assert_eq!(a.len(), dst.len());
@@ -288,6 +333,11 @@ pub(crate) fn fma_f64(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
 
 #[inline]
 pub(crate) fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::fma_f32(a, b, c, dst) };
+    }
+
     assert_eq!(a.len(), b.len());
     assert_eq!(a.len(), c.len());
     assert_eq!(a.len(), dst.len());
@@ -315,6 +365,11 @@ pub(crate) fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
 
 #[inline]
 pub(crate) fn abs_f64(src: &[f64], dst: &mut [f64]) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::abs_f64(src, dst) };
+    }
+
     assert_eq!(src.len(), dst.len());
 
     let (src_chunks, src_rem) = src.as_chunks::<4>();
@@ -330,6 +385,11 @@ pub(crate) fn abs_f64(src: &[f64], dst: &mut [f64]) {
 
 #[inline]
 pub(crate) fn abs_f32(src: &[f32], dst: &mut [f32]) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::abs_f32(src, dst) };
+    }
+
     assert_eq!(src.len(), dst.len());
 
     let (src_chunks, src_rem) = src.as_chunks::<4>();
@@ -347,6 +407,11 @@ pub(crate) fn abs_f32(src: &[f32], dst: &mut [f32]) {
 
 #[inline]
 pub(crate) fn clamp_f64(src: &[f64], dst: &mut [f64], lo: f64, hi: f64) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::clamp_f64(src, dst, lo, hi) };
+    }
+
     assert_eq!(src.len(), dst.len());
 
     let (src_chunks, src_rem) = src.as_chunks::<4>();
@@ -369,6 +434,11 @@ pub(crate) fn clamp_f64(src: &[f64], dst: &mut [f64], lo: f64, hi: f64) {
 
 #[inline]
 pub(crate) fn clamp_f32(src: &[f32], dst: &mut [f32], lo: f32, hi: f32) {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::clamp_f32(src, dst, lo, hi) };
+    }
+
     assert_eq!(src.len(), dst.len());
 
     let (src_chunks, src_rem) = src.as_chunks::<4>();
@@ -406,6 +476,11 @@ pub(crate) fn prefix_sum_f32(src: &[f32], dst: &mut [f32]) {
 
 #[inline]
 pub(crate) fn all_finite_f64(values: &[f64]) -> bool {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::all_finite_f64(values) };
+    }
+
     let (chunks, rem) = values.as_chunks::<4>();
 
     // SAFETY: reading 4 `f64` values as two `uint64x2_t` bitvectors performs no FP arithmetic
@@ -430,6 +505,11 @@ pub(crate) fn all_finite_f64(values: &[f64]) -> bool {
 
 #[inline]
 pub(crate) fn all_finite_f32(values: &[f32]) -> bool {
+    if sve::has_sve() {
+        // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.
+        return unsafe { sve::all_finite_f32(values) };
+    }
+
     let (chunks, rem) = values.as_chunks::<4>();
 
     // SAFETY: reading 4 `f32` values as one `uint32x4_t` bitvector tests exponent bits directly.

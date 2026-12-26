@@ -107,7 +107,7 @@ pub mod prelude {
     pub use crate::differentiation::{Dual, HyperDual, Jet, ReverseTape, Taylor};
 
     #[cfg(feature = "interval")]
-    pub use crate::interval::Interval;
+    pub use crate::interval::{Interval, TaylorModel};
 
     #[cfg(feature = "views")]
     pub use crate::views::{MatrixView, MatrixViewMut, VectorView, VectorViewMut};

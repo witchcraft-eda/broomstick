@@ -19,6 +19,8 @@ pub mod conversion;
 mod decimal;
 #[cfg(feature = "exact")]
 mod functions;
+#[cfg(feature = "alloc")]
+pub mod global_opt;
 #[allow(unsafe_code)]
 mod hardware;
 #[cfg(kani)]
@@ -26,6 +28,8 @@ mod kani_proofs;
 mod kernel;
 #[cfg(feature = "alloc")]
 pub mod multi_taylor;
+#[cfg(feature = "alloc")]
+pub mod ode_flowpipe;
 pub mod taylor_model;
 
 use core::fmt::{self, Display};
@@ -38,10 +42,20 @@ use kernel as k;
 pub use batch::{
     BatchError, add_into, checked_div_into, dot, dot_view, gemm, mul_into, sub_into, sum,
 };
+#[cfg(feature = "alloc")]
+pub use global_opt::{
+    GlobalExtrema, GlobalOptOptions, GlobalOptimum, certified_global_extrema, certified_global_max,
+    certified_global_min, certified_global_min_krawczyk,
+};
 pub use hardware::with_nearest;
 pub use kernel::EnclosureScalar;
 #[cfg(feature = "alloc")]
 pub use multi_taylor::MultiTaylorModel;
+#[cfg(feature = "alloc")]
+pub use ode_flowpipe::{
+    FlowCoeff, FlowJet, FlowpipeOptions, FlowpipeResult, FlowpipeSegment, OdeVectorField,
+    integrate_flowpipe,
+};
 pub use taylor_model::TaylorModel;
 
 /// Errors in construction or arithmetic on closed intervals.

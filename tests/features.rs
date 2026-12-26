@@ -858,3 +858,110 @@ fn phase6_bs23_facade_integration_and_serde_validation() {
     .unwrap();
     assert!(!cusum.alarms.is_empty());
 }
+
+#[cfg(all(
+    feature = "interval",
+    feature = "interpolation",
+    feature = "alloc",
+    feature = "serde"
+))]
+#[test]
+fn phase6_bs24_facade_integration_and_serde_validation() {
+    use broomstick::interpolation::{
+        ChebFun1D, ChebFun2D, RobinBc, solve_bvp_1d, solve_bvp_2d, solve_nonlinear_bvp_1d,
+    };
+    use broomstick::interval::{
+        EnclosureError, FlowCoeff, FlowJet, FlowpipeOptions, GlobalOptOptions, Interval,
+        MultiTaylorModel, OdeVectorField, certified_global_extrema, integrate_flowpipe,
+    };
+
+    struct DecayOde;
+
+    impl OdeVectorField<1> for DecayOde {
+        fn eval<S: FlowCoeff, const K: usize>(
+            &self,
+            state: &[FlowJet<S, K>; 1],
+        ) -> Result<[FlowJet<S, K>; 1], EnclosureError> {
+            Ok([-&state[0]])
+        }
+    }
+
+    // 1. Certified global extrema over a continuous 1D box.
+    let dom = [Interval::from_bounds(-1.5, 1.5).unwrap()];
+    let ext = certified_global_extrema::<1, 3, _>(
+        dom,
+        GlobalOptOptions::default()
+            .with_tolerances(1e-6, 1e-5)
+            .with_max_boxes(500),
+        |v| {
+            let x = &v[0];
+            Ok(&(x * x) - &MultiTaylorModel::constant(1.0)?)
+        },
+    )
+    .unwrap();
+    assert!(ext.min.value_enclosure.contains(-1.0));
+    assert!(ext.max.value_enclosure.contains(1.25));
+
+    // 2. Verified Taylor-Model ODE flowpipe on x' = -x, x(0) in [0.99, 1.01].
+    let flow = integrate_flowpipe::<1, 2, 4, _>(
+        &DecayOde,
+        [Interval::from_bounds(0.99, 1.01).unwrap()],
+        FlowpipeOptions::new(1.0, 0.1).with_remainder_tol(1e-6, 100),
+    )
+    .unwrap();
+    assert!(flow.reached_t_end);
+    assert!(flow.final_enclosure[0].contains((-1.0_f64).exp()));
+
+    // 3. ChebFun1D / ChebFun2D + 1D/2D BVP + validated serde round-trip.
+    let f1 = ChebFun1D::from_fn(-1.0, 1.0, 1e-13, |x| (3.0 * x).sin()).unwrap();
+    let f1_back: ChebFun1D = serde_json::from_str(&serde_json::to_string(&f1).unwrap()).unwrap();
+    assert!((f1_back.eval(0.4).unwrap() - (1.2_f64).sin()).abs() < 1e-13);
+    assert!(serde_json::from_str::<ChebFun1D>(r#"{"domain":[1.0,0.0],"coeffs":[1.0]}"#).is_err());
+
+    let bvp1 = solve_bvp_1d(
+        0.0,
+        1.0,
+        RobinBc::dirichlet(0.0),
+        RobinBc::dirichlet(1.0),
+        1e-13,
+        |_| 1.0,
+        |_| 0.0,
+        |_| 0.0,
+        |_| 2.0,
+    )
+    .unwrap();
+    // u'' = 2, u(0) = 0, u(1) = 1 -> exact u(x) = x^2.
+    assert!((bvp1.eval(0.5).unwrap() - 0.25).abs() < 1e-13);
+
+    let bvp_nl = solve_nonlinear_bvp_1d(
+        0.0,
+        1.0,
+        RobinBc::dirichlet(0.0),
+        RobinBc::dirichlet(1.0),
+        1e-13,
+        15,
+        |x| x,
+        |x, u, _| (2.0 + u * u - x * x * x * x, 2.0 * u, 0.0),
+    )
+    .unwrap();
+    assert!((bvp_nl.eval(0.5).unwrap() - 0.25).abs() < 1e-13);
+
+    let bvp2 = solve_bvp_2d(
+        (0.0, 1.0),
+        (0.0, 1.0),
+        0.0,
+        1e-13,
+        |_, _| 4.0,
+        |x, y| x * x + y * y,
+    )
+    .unwrap();
+    let bvp2_back: ChebFun2D =
+        serde_json::from_str(&serde_json::to_string(&bvp2).unwrap()).unwrap();
+    assert!((bvp2_back.eval(0.4, 0.6).unwrap() - (0.16 + 0.36)).abs() < 1e-13);
+    assert!(
+        serde_json::from_str::<ChebFun2D>(
+            r#"{"x_domain":[0.0,1.0],"y_domain":[0.0,1.0],"nx":2,"ny":2,"coeffs":[1.0]}"#
+        )
+        .is_err()
+    );
+}

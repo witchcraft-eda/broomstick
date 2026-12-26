@@ -36,7 +36,7 @@ num-traits = { workspace = true, default-features = false, optional = true }
 num-bigint = { version = "0.4", default-features = false, optional = true }
 num-rational = { version = "0.4", default-features = false, features = ["num-bigint"], optional = true }
 num-integer = { version = "0.1", default-features = false, optional = true }
-serde = { workspace = true, default-features = false, optional = true }
+serde = { workspace = true, default-features = false, features = ["derive"], optional = true }
 thiserror = { workspace = true, default-features = false }
 
 [dev-dependencies]

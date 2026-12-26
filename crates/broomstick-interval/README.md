@@ -4,12 +4,16 @@ Outward-rounded interval arithmetic for `f32` and `f64`, certified univariate
 (`TaylorModel<F, N>`) and multivariate (`MultiTaylorModel<F, D, ORD>` under
 `alloc`) Taylor Models with outward-rounded remainder sweeps, Lagrange
 elementary composition, Picard `integrate`, and box-subdivided Worst-Case
-Corner Analysis, extended division (`div_split`), `bisect`, `contains_zero`,
-`powi`, `hypot`, bulk kernels, exact decimal parsing, and certified elementary
-enclosures (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`,
-`cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `exp`, `exp_m1`, `exp2`, `ln`,
-`ln_1p`, `log2`, `log10`, `cbrt`, `powf`) under `exact`. Supports `#![no_std]`
-(`exact` and `MultiTaylorModel` require only `alloc`) and optional `serde`.
+Corner Analysis, certified continuous-box global optimization (`global_opt`:
+`certified_global_min`/`max`/`extrema`/`min_krawczyk`), verified Taylor-Model
+IVP ODE flowpipe integration (`ode_flowpipe::integrate_flowpipe`), extended
+division (`div_split`), `bisect`, `contains_zero`, `powi`, `hypot`, bulk
+kernels, exact decimal parsing, and certified elementary enclosures (`sin`,
+`cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`,
+`acosh`, `atanh`, `exp`, `exp_m1`, `exp2`, `ln`, `ln_1p`, `log2`, `log10`,
+`cbrt`, `powf`) under `exact`. Supports `#![no_std]` (`exact`,
+`MultiTaylorModel`, `global_opt`, and `ode_flowpipe` require only `alloc`) and
+optional `serde`.
 
 ```rust
 use broomstick_interval::{Interval, TaylorModel};

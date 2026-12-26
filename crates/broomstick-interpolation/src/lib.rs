@@ -21,6 +21,7 @@ use broomstick_core::Arithmetic as _;
 mod bicubic;
 mod bspline;
 mod cell;
+pub mod chebfun;
 mod chebyshev;
 #[cfg(feature = "complex")]
 mod complex;
@@ -38,6 +39,9 @@ mod vector_aaa;
 
 pub use bicubic::BicubicGrid;
 pub use bspline::{BSplineCurve, BSplineSurface, NurbsCurve};
+pub use chebfun::{
+    ChebFun1D, ChebFun2D, RobinBc, solve_bvp_1d, solve_bvp_2d, solve_nonlinear_bvp_1d,
+};
 pub use chebyshev::ChebyshevCurve;
 #[cfg(feature = "complex")]
 pub use complex::{ComplexCurve, ComplexInterpolation};

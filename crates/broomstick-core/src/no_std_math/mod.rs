@@ -14,10 +14,12 @@ mod trig;
 #[cfg(test)]
 mod tests;
 
+#[cfg_attr(feature = "std", allow(unused_imports))]
 pub(crate) use exp_log::{
     f64_cbrt, f64_exp, f64_exp_m1, f64_exp2, f64_hypot, f64_ln, f64_ln_1p, f64_log, f64_log2,
     f64_log10, f64_powf, f64_powi, f64_sqrt,
 };
+#[cfg_attr(feature = "std", allow(unused_imports))]
 pub(crate) use f32_math::{
     f32_acos, f32_acosh, f32_asin, f32_asinh, f32_atan, f32_atan2, f32_atanh, f32_cbrt, f32_ceil,
     f32_cos, f32_cosh, f32_div_euclid, f32_exp, f32_exp_m1, f32_exp2, f32_floor, f32_hypot, f32_ln,
@@ -26,8 +28,11 @@ pub(crate) use f32_math::{
 };
 #[cfg(not(feature = "std"))]
 pub(crate) use fma::dekker_two_prod_err;
+#[cfg_attr(feature = "std", allow(unused_imports))]
 pub(crate) use fma::{f32_mul_add, f64_mul_add};
+#[cfg_attr(feature = "std", allow(unused_imports))]
 pub(crate) use hyperbolic::{f64_acosh, f64_asinh, f64_atanh, f64_cosh, f64_sinh, f64_tanh};
+#[cfg_attr(feature = "std", allow(unused_imports))]
 pub(crate) use trig::{
     f64_acos, f64_asin, f64_atan, f64_atan2, f64_cos, f64_sin, f64_sin_cos, f64_tan,
 };

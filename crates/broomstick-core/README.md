@@ -6,10 +6,14 @@ including elementary functions) and `DoubleSingle` (~48-bit), extended-range
 (`poly`), overflow-safe $C^\infty$/$C^2$ compact-model smoothing primitives
 (`smooth`), `#![no_std]` + `alloc` Wilkinson–Talbot–Heckbert axis nice-tick
 generation (`ticks`: linear, SI engineering, log-decade, and symmetric-log),
-and `#![no_std]` special functions (`special`: `erf`, `erfc`,
-`erfcx`, `erfinv`, `erfcinv`, `lgamma`, `tgamma`, `ln_beta`, `normal_cdf`,
-`normal_inv_cdf`, Bessel, incomplete gamma/beta, digamma/trigamma, Lambert $W$,
-and Carlson elliptic integrals). Supports `#![no_std]` with built-in IEEE-754
+bit-identical cross-ISA `<= 1 ULP` scalar math (`math`: `exp`, `expm1`, `ln`,
+`ln_1p`, `sin_cos`, `tanh`, `pow`, `atan2`, `sqrt`, `recip_sqrt`, `limexp`,
+`softplus`), and `#![no_std]` real & complex special functions (`special`:
+`erf`, `erfc`, `erfcx`, `erfinv`, `erfcinv`, `lgamma`, `tgamma`, `ln_beta`,
+`normal_cdf`, `normal_inv_cdf`, Bessel, incomplete gamma/beta, digamma/trigamma,
+Lambert $W$, Carlson elliptic integrals, plus `special::complex`: Faddeeva
+$w(z)$, `cerf`/`cerfc`, `cgamma`/`cln_gamma`, and complex Bessel/Hankel
+$J_\nu, Y_\nu, H_\nu^{(1,2)}, I_\nu, K_\nu$). Supports `#![no_std]` with built-in IEEE-754
 math fallbacks, and optional `serde` serialization for `DoubleDouble`,
 `DoubleSingle`, `Scaled`, and `SmoothJet`.
 

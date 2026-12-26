@@ -24,7 +24,7 @@ mod field;
 mod identity;
 #[cfg(kani)]
 mod kani_proofs;
-#[cfg(any(not(feature = "std"), test))]
+pub mod math;
 #[cfg_attr(feature = "std", allow(dead_code))]
 pub(crate) mod no_std_math;
 pub mod poly;

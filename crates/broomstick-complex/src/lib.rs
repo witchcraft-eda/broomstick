@@ -98,6 +98,20 @@ impl<Q> From<(Q, Q)> for Complex<Q> {
     }
 }
 
+impl From<broomstick_core::special::ComplexF64> for Complex<f64> {
+    #[inline]
+    fn from(z: broomstick_core::special::ComplexF64) -> Self {
+        Self::new(z.re, z.im)
+    }
+}
+
+impl From<Complex<f64>> for broomstick_core::special::ComplexF64 {
+    #[inline]
+    fn from(z: Complex<f64>) -> Self {
+        Self::new(z.re, z.im)
+    }
+}
+
 impl<Q> From<Complex<Q>> for (Q, Q) {
     fn from(value: Complex<Q>) -> Self {
         (value.re, value.im)

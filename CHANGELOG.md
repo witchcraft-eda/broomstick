@@ -2,6 +2,13 @@
 
 All notable changes to the Broomstick workspace are documented in this file.
 
+## [0.5.0]
+
+### Added
+- **`broomstick-core`** (Phase 6 · `BS22`):
+  - Added bit-identical cross-ISA `<= 1 ULP` pure-Rust scalar math facade (`broomstick_core::math`: `exp`, `expm1`, `ln`, `ln_1p`, `sin_cos`, `sin`, `cos`, `tanh`, `pow`, `atan2`, `sqrt`, `recip_sqrt`, `limexp`, `softplus` for `f64`/`f32`), sharing single-source FMA polynomials and Payne–Hanek reduction with `broomstick-simd::elem` and certified via a `1.5M`-vector `SHA-256` golden determinism test (`tests/cross_isa_determinism.rs`).
+  - Added `#![no_std]` zero-alloc complex special functions (`broomstick_core::special::complex`: `ComplexF64`, `faddeeva`, `cerf`, `cerfc`, `cgamma`, `cln_gamma`, `bessel_j`, `bessel_y`, `hankel_1`, `hankel_2`, `bessel_i`, `bessel_k`) audited against 100-digit oracles across all four quadrants and branch cuts, with lossless `From` bridges to `broomstick_complex::Complex<f64>`.
+
 ## [0.4.0]
 
 ### Added

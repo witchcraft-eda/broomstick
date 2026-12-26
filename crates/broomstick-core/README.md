@@ -4,7 +4,9 @@ Scalar traits, checked arithmetic, extended-precision `DoubleDouble` (~106-bit,
 including elementary functions) and `DoubleSingle` (~48-bit), extended-range
 `Scaled`, safe product bounds, compensated polynomial and Chebyshev evaluation
 (`poly`), overflow-safe $C^\infty$/$C^2$ compact-model smoothing primitives
-(`smooth`), and `#![no_std]` special functions (`special`: `erf`, `erfc`,
+(`smooth`), `#![no_std]` + `alloc` Wilkinson–Talbot–Heckbert axis nice-tick
+generation (`ticks`: linear, SI engineering, log-decade, and symmetric-log),
+and `#![no_std]` special functions (`special`: `erf`, `erfc`,
 `erfcx`, `erfinv`, `erfcinv`, `lgamma`, `tgamma`, `ln_beta`, `normal_cdf`,
 `normal_inv_cdf`, Bessel, incomplete gamma/beta, digamma/trigamma, Lambert $W$,
 and Carlson elliptic integrals). Supports `#![no_std]` with built-in IEEE-754

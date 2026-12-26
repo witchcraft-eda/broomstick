@@ -32,6 +32,8 @@ pub mod product;
 pub mod scaled;
 pub mod smooth;
 pub mod special;
+#[cfg(feature = "alloc")]
+pub mod ticks;
 
 pub use compensated::{DoubleDouble, DoubleSingle};
 pub use field::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, Real, Scalar};

@@ -654,6 +654,38 @@ fn phase3_and_phase4_types_round_trip_and_validate_serde() {
         serde_json::from_value::<broomstick::interpolation::GradientEnhancedGp>(corrupt_gek)
             .is_err()
     );
+
+    // Phase-5 ticks & viz serde round-trip + SiPrefix validation:
+    let si = broomstick::core::ticks::si_engineering_ticks(
+        0.0,
+        500e-9,
+        broomstick::core::ticks::TickConfig::default(),
+    )
+    .unwrap();
+    let si_back: broomstick::core::ticks::SiTickLayout =
+        serde_json::from_str(&serde_json::to_string(&si).unwrap()).unwrap();
+    assert_eq!(si_back.prefix, si.prefix);
+    assert_eq!(
+        si_back.scaled_major,
+        vec![0.0, 100.0, 200.0, 300.0, 400.0, 500.0]
+    );
+    assert_eq!(si_back.scaled_minor.len(), si.scaled_minor.len());
+    assert!(
+        serde_json::from_str::<broomstick::core::ticks::SiPrefix>(
+            r#"{"exponent":5,"symbol":"bogus","scale":1e5}"#
+        )
+        .is_err()
+    );
+
+    let kde = broomstick::stats::viz::kde_1d(
+        &[-1.0, -0.4, 0.0, 0.5, 1.2],
+        16,
+        broomstick::stats::viz::KdeBandwidth::Silverman,
+    )
+    .unwrap();
+    let kde_back: broomstick::stats::viz::KdeResult =
+        serde_json::from_str(&serde_json::to_string(&kde).unwrap()).unwrap();
+    assert_eq!(kde_back.grid.len(), kde.grid.len());
 }
 
 #[cfg(all(

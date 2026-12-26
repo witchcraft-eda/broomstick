@@ -18,7 +18,7 @@ all-features = true
 
 [features]
 default = ["std"]
-alloc = []
+alloc = ["serde?/alloc"]
 std = ["alloc", "thiserror/std"]
 serde = ["dep:serde"]
 

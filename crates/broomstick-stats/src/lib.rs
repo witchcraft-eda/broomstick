@@ -24,6 +24,8 @@ pub mod qmc;
 pub mod rare_event;
 #[cfg(feature = "alloc")]
 pub mod sensitivity;
+#[cfg(feature = "alloc")]
+pub mod viz;
 
 pub use acquisition::{
     AcquisitionValue, ConstraintSense, ConstraintSpec, ObjectiveSense, bichon_eff,
@@ -72,6 +74,12 @@ pub use sensitivity::{
     MorrisOptions, MorrisReport, ParetoEntry, RegressionSensitivityReport, SobolOptions,
     SobolSensitivityReport, morris_screening, sobol_indices, sobol_indices_from_samples,
     src_coefficients, srrc_coefficients,
+};
+#[cfg(feature = "alloc")]
+pub use viz::{
+    ContourLevel, ContourPolyline, EcdfPoint, KdeBandwidth, KdeResult, QqDistribution,
+    QqPlotResult, QqPoint, ecdf_bands, kde_1d, kde_1d_at, marching_squares_contours,
+    qq_plot_points, select_kde_bandwidth,
 };
 
 /// Errors produced by distribution constructors, quantile inversion, and QMC generators.

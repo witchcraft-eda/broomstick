@@ -5,7 +5,8 @@ All notable changes to the Broomstick workspace are documented in this file.
 ## [0.4.0]
 
 ### Added
-- **`broomstick-stats`** (Phase 3 · `BS11`, Phase 4 · `BS15`, Phase 5 · `BS19`):
+- **`broomstick-stats`** (Phase 3 · `BS11`, Phase 4 · `BS15`, Phase 5 · `BS19`–`BS20`):
+  - Added publication statistical visualization & contour kernels (`viz` under `alloc`): 1D Gaussian KDE (`kde_1d`, `kde_1d_at`, `select_kde_bandwidth`) with Scott, Silverman, and Sheather–Jones (1991) plug-in selectors; exact Normal/Student-$t$/GPD `qq_plot_points` & `ecdf_bands` with simultaneous Kolmogorov–Smirnov (DKW) envelopes; and exact sub-cell `marching_squares_contours` with Nielson–Hamann Asymptotic Decider saddle disambiguation and zero-leak topological edge stitching.
   - Added Bayesian optimization & active-learning `6σ` acquisition functions (`acquisition`: `#![no_std]` `expected_improvement`, underflow-safe Laplace-CF `log_expected_improvement`, `probability_of_improvement`, `ucb`, `echard_u`, `bichon_eff` / `bichon_eff_scaled` with exact gradients; under `alloc`, `constrained_expected_improvement` / `log_constrained_expected_improvement`, exact 2D/3D `ehvi_2d` / `ehvi_3d` with exact gradients, QMC `qnehvi`, `hypervolume_2d`/`hypervolume_3d`, and `ak_mcs_status`/`select_ak_mcs_batch`/`ak_ss_select_level`).
   - Added extreme-value tail distributions (`Gpd`, `Gev`) with smooth $\xi \to 0$ limits, cancellation-free `sf_quantile` down to $q = 10^{-12}$, and Peaks-Over-Threshold PWM (`fit_pot_pwm`) & Grimshaw profile MLE (`fit_pot_mle`) fitting (`PotFit`).
   - Added continuous distributions (`Beta`, `Gamma`, `Cauchy`, `Laplace`) and `DiscreteDistribution` (`Binomial`, `Poisson`, `Geometric`, `NegativeBinomial`), all audited to `<= 4 ULP` against 140-digit reference oracles.
@@ -16,7 +17,8 @@ All notable changes to the Broomstick workspace are documented in this file.
 - **`broomstick-simd`** (Phase 4 · `BS16`):
   - Added cross-architecture `<= 1 ULP` vectorized elementary math kernels (`elem`: `exp_into`, `expm1_into`, `ln_into`, `ln_1p_into`, `sin_cos_into`, `tanh_into`, `sqrt_into`, `recip_sqrt_into`, `limexp_into`, `softplus_into`) for `f32` and `f64` across `aarch64` NEON, `x86_64` AVX-512F and AVX2+FMA, `wasm32` `simd128`, and `#![forbid(unsafe_code)]` portable fallback, audited against 100-digit oracles in `tests/ulp_audit.rs`.
   - Completed runtime-detected Zen 5 `AVX-512F` kernels for `min_max`, `max_abs`, `sum_abs`, `norm_l2`, and bit-identical 2×4-lane (`f64`) / 4×4-lane (`f32`) `sum_blocked_neumaier` and `dot_blocked_neumaier`, and 2×-unrolled all `AVX-512F` slice transforms (`linear_scale`, `affine`, `axpy`, `axpby`, `fma`, `abs`, `clamp`, `all_finite`).
-- **`broomstick-core` & `broomstick-differentiation`** (Phase 3 · `BS12`):
+- **`broomstick-core` & `broomstick-differentiation`** (Phase 3 · `BS12` & Phase 5 · `BS20`):
+  - Added `#![no_std]` + `alloc` Wilkinson–Talbot–Heckbert nice-tick engine (`broomstick_core::ticks`: `extended_wilkinson_ticks`, `si_engineering_ticks`, `log_decade_ticks` with `2, 3, 5` or full minor ticks, `symlog_ticks`, and validated `SiPrefix` `serde` round-tripping).
   - Added `#![no_std]` overflow-safe $C^\infty$/$C^2$ compact-model smoothing primitives (`broomstick_core::smooth`: `smooth_abs`, `smooth_abs_zero`, `smooth_max`, `smooth_min`, `smooth_max_lse`, `smooth_min_lse`, `smooth_clamp`, `smooth_step`, `smoother_step`, `smooth_step_sigmoid`, `smooth_exp_lim`, `smooth_sqrt_pos`, `smooth_hyp_clamp`, plus exact 3-derivative `SmoothJet` evaluators).
   - Implemented `Field`, `Conjugate`, `Magnitude`, `Arithmetic`, and `Elementary` for `Taylor<F, N>` so truncated Taylor arithmetic composes seamlessly with generic `Elementary` primitives including `smooth`.
 - **`broomstick-roots`** (Phase 3 · `BS12` & Phase 4 · `BS18`):

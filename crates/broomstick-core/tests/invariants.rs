@@ -1,3 +1,5 @@
+//! Integration tests for `DoubleDouble` and polynomial arithmetic invariants.
+
 use broomstick_core::compensated::DoubleDouble;
 use broomstick_core::poly::{
     RealRoots, compensated_horner, cubic_roots, horner, horner_with_deriv, quadratic_roots,

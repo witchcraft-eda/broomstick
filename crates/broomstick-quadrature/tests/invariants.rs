@@ -1,3 +1,5 @@
+//! Integration tests for adaptive Gauss-Kronrod and tanh-sinh quadrature invariants.
+
 use broomstick_quadrature::{
     AdaptiveOptions, gauss_kronrod, gauss_kronrod_with, tanh_sinh, tanh_sinh_with,
     try_gauss_kronrod, try_tanh_sinh,

@@ -1,3 +1,5 @@
+//! Integration tests for strided `VectorView` and `MatrixView` slicing and quadrants.
+
 use broomstick_views::*;
 
 #[test]

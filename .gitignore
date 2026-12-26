@@ -1,5 +1,7 @@
 /target/
 /Cargo.lock
+/fuzz/target/
+/fuzz/Cargo.lock
 /.cargo/config.toml
 /.cargo/oss-stub/
 **/*.rs.bk

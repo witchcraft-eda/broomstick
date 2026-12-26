@@ -1,3 +1,5 @@
+//! Integration tests for scaled complex dot products and norm estimation.
+
 use broomstick_complex::Complex;
 use broomstick_sum::scaled_dot_with_norms;
 

@@ -1,3 +1,5 @@
+//! Integration tests for 1D curves, N-D grids, and boundary policies.
+
 use broomstick_interpolation::*;
 
 #[test]

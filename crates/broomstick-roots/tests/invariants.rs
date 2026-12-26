@@ -1,3 +1,5 @@
+//! Integration tests for root bracketing and solver convergence invariants.
+
 use broomstick_core::Float;
 #[cfg(feature = "alloc")]
 use broomstick_roots::scan_brackets;

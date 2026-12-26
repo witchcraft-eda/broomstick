@@ -5,6 +5,10 @@ All notable changes to the Broomstick workspace are documented in this file.
 ## [0.5.0]
 
 ### Added
+- **Workspace Lint Hygiene, Modularity & Wave `P0` Performance** (Phase 7 · `BS25`):
+  - Enforced `missing_docs = "deny"` in `[workspace.lints.rust]` across all 12 crates, tests, examples, and benchmarks.
+  - Split all 11 monolithic modules `> 1,500` lines (`gp`, `monotone_nd`, `chebfun`, `rational`, `vector_aaa`, `mcmc`, `acquisition`, `distributions`, `elem/macros`, `avx512`, `double_double`) into cohesive `<= 1,500`-line submodules with zero public API changes.
+  - Added 4-way NEON ILP unrolling for `broomstick-simd::elem` and `dot2`, bit-major `Sobol` direction layout, reusable zero-alloc `GpWorkspace` for `GaussianProcess`/`GradientEnhancedGp`, counting-allocator zero-allocation regression test (`tests/zero_alloc_hot_loops.rs`), `--json` canonical bench scorecard output in `benches/numerics.rs`, and 3 Phase-6 fuzz targets (`chebfun`, `hmc`, `complex_special`; 10 total targets in `fuzz/` and `scripts/verify_formal.py`).
 - **`broomstick-interval`, `broomstick-interpolation` & Proofs** (Phase 6 · `BS24`):
   - Added certified continuous-box global optimization (`broomstick_interval::global_opt`: `certified_global_min`, `certified_global_max`, `certified_global_extrema`, `certified_global_min_krawczyk`, `GlobalOptOptions`, `GlobalOptimum`, `GlobalExtrema`) combining `MultiTaylorModel` range enclosures, certified midpoint/vertex incumbents, first-order monotonicity pruning, non-convexity rejection, and N-D Krawczyk stationary-point contraction (`0` missed global optima on Six-Hump Camel, Branin–Hoo, and 3D Rosenbrock).
   - Added verified Taylor-Model IVP ODE flowpipe integration (`broomstick_interval::ode_flowpipe`: `integrate_flowpipe`, `OdeVectorField`, `FlowJet`, `FlowCoeff`, `FlowpipeOptions`, `FlowpipeResult`, `FlowpipeSegment`) pairing Phase-1 Picard–Lindelöf rough enclosures with Phase-2 high-order spatial Taylor-Model propagation and certified Lagrange remainders (eliminating the classical interval wrapping effect across full-period harmonic oscillation and strictly enclosing nonlinear Logistic and Lotka–Volterra trajectories).

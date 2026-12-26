@@ -1,3 +1,5 @@
+//! Integration tests for monotonicity, continuity, and shape-preserving interpolation invariants.
+
 use broomstick_interpolation::{Axis, Boundary, Curve, Grid, Interpolation};
 
 const KINDS: [Interpolation; 2] = [Interpolation::Linear, Interpolation::MonotoneCubic];

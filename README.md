@@ -6,7 +6,7 @@ Built `#![no_std]`-first with `#![forbid(unsafe_code)]` across every crate excep
 
 ```toml
 [dependencies]
-broomstick = "0.4"
+broomstick = "0.5"
 ```
 
 Only `core` and `std` are enabled by default; add `features = ["full"]` for all modules or enable individual features. Disable default features (`default-features = false`) for `#![no_std]` usage (adding `alloc` for allocating APIs like `interpolation`, `quadrature`, `MatrixStorage`, `poly_roots`, `interval_newton_all`, `Sobol`, `sparse_coloring`, and `exact` for `#![no_std]` + `alloc` certified interval transcendentals).
@@ -49,18 +49,25 @@ Every numerical guarantee in Broomstick is backed by committed mathematical proo
   - **C99 Annex G Complex Conformance (`tests/c99_annex_g.rs`):** Full `f32`/`f64` Annex G.5/G.6 edge tables, branch cuts, signed zeros, and `1e±308` scaling.
   - **IEEE 1788.1 (ITF1788) & 4-Rounding-Mode Hardware Suite (`tests/interval_ieee1788.rs`):** Actively switches `FPCR`/`MXCSR` across `RNE`, `RTP`, `RTN`, `RTZ`, and `FTZ`/`DAZ`, verifying 100-digit enclosures, Taylor Models, batch kernels, decimal round-trips, and panic-unwind restoration.
   - **QUADPACK, BBJ, Genz & TOMS 748 Suites (`tests/quadpack_toms748.rs`):** Singular, spike, oscillatory, improper, and 2D–6D Genz integrals plus all 15 Alefeld–Potra–Shi problems, Wilkinson's `W_20`, and clustered/even-multiplicity roots.
-  - **Miri Strict Provenance, Kani & Fuzzing:** `MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test` verified across `broomstick-views`, `broomstick-simd` (portable), `broomstick-core`, `broomstick-sum`, `broomstick-complex`, `broomstick-differentiation`, `broomstick-interpolation`, `broomstick-quadrature`, `broomstick-roots`, and `broomstick-stats`; 17 `#[cfg(kani)]` formal harnesses across `core`, `interval`, `views`, and `roots` plus 7 `cargo-fuzz` targets under `fuzz/` (`interval_decimal`, `aaa_rational`, `pot_mle`, `continuation`, `gek`, `ticks`, `marching_squares`) driven by `scripts/verify_formal.py`.
+  - **Miri Strict Provenance, Kani & Fuzzing:** `MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test` verified across `broomstick-views`, `broomstick-simd` (portable), `broomstick-core`, `broomstick-sum`, `broomstick-complex`, `broomstick-differentiation`, `broomstick-interpolation`, `broomstick-quadrature`, `broomstick-roots`, and `broomstick-stats`; 17 `#[cfg(kani)]` formal harnesses across `core`, `interval`, `views`, and `roots` plus 10 `cargo-fuzz` targets under `fuzz/` (`interval_decimal`, `aaa_rational`, `pot_mle`, `continuation`, `gek`, `ticks`, `marching_squares`, `chebfun`, `hmc`, `complex_special`) driven by `scripts/verify_formal.py`.
+  - **Zero-Allocation Hot Loops (`tests/zero_alloc_hot_loops.rs`):** Global counting-allocator regression suite enforcing `alloc_count == 0` across post-init `simd::elem`, `dot2`, `Sobol`/`OwenSobol`, and `GaussianProcess`/`GradientEnhancedGp` predictions.
 
-## Benchmarks (`aarch64-macos`, `cargo bench --features full --bench numerics`)
+## Benchmarks (`aarch64-macos`, `cargo bench --features full --bench numerics [-- --json]`)
 
 | Benchmark | Throughput / Latency | Notes |
 | :--- | ---: | :--- |
 | `simd/affine_f64` (4096) | `0.093 ns/item` | NEON 4-lane transform |
 | `simd/axpy_f64` (1024) | `0.115 ns/item` | NEON FMA linear combination |
 | `simd/fma_f64` (1024) | `0.159 ns/item` | NEON single-rounding FMA |
-| `elem/exp_f64` vs `elem/exp_f64_scalar` | `1.161` vs `2.140 ns/item` | 1.84× speedup (`<= 1 ULP`, NEON; `0.529 ns/item` in `f32`) |
-| `elem/ln_f64` / `elem/sin_cos_f64` | `1.622` / `2.222 ns/item` | NEON `<= 1 ULP` (`0.739` / `0.946 ns/item` in `f32`) |
+| `elem/exp_f64` vs `elem/exp_f64_scalar` | `1.093` vs `1.710 ns/item` | 4-way NEON ILP (`<= 1 ULP`; `0.362 ns/item` in `f32`) |
+| `elem/ln_f64` / `elem/sin_cos_f64` | `1.353` / `1.674 ns/item` | 4-way NEON ILP (`0.539` / `0.735 ns/item` in `f32`) |
+| `elem/tanh_f64` vs `elem/tanh_f64_scalar` | `1.063` vs `2.913 ns/item` | 2.74× speedup (`<= 1 ULP`, NEON) |
+| `elem/limexp_f64` | `1.146 ns/item` | SPICE overflow-capped exponential (`<= 1 ULP`) |
 | `sum/simd_blocked` vs `sum/neumaier` | `0.345` vs `0.898 ns/item` | 2.6× speedup with 4-lane compensation |
+| `sum/dot2_f64` / `sum/dot2_f32` | `0.503` / `0.518 ns/item` | 4-way unrolled Ogita–Rump–Oishi `dot2` (`0` allocs) |
+| `qmc/sobol_32d` / `qmc/sobol_fixed_16d` | `4.381` / `2.618 ns/point` | Bit-major Gray-code Sobol (`0` allocs) |
+| `gp/predict_mean_8d_64n` / `gp/predict_8d_64n` | `285.5 ns` / `631.6 ns` | Precomputed inv-length-scales + stack fast path (`0` allocs) |
+| `gek/predict_mean_8d_32n` / `gek/predict_8d_32n` | `219.6 ns` / `4.73 µs` | Reusable `GpWorkspace` (`0` allocs) |
 | `interval/mul_into` vs `interval/multiply` | `2.05` vs `116.6 ns/item` | 57× speedup via NEON `FPCR` batch scope |
 | `curve/value_cached` vs `curve/value` | `5.81` vs `21.96 ns/item` | 3.8× speedup via monotone cursor |
 | `diff/dual_elem` / `diff/jet_grad4` | `7.77` / `15.77 ns/call` | Zero-alloc forward-mode AD |

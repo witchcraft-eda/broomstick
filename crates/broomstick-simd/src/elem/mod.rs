@@ -17,7 +17,9 @@ use broomstick_core::Float;
 use crate::LengthMismatch;
 
 #[macro_use]
-mod macros;
+mod macros_f64;
+#[macro_use]
+mod macros_f32;
 
 mod portable;
 mod scalar;

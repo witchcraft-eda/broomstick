@@ -1,3 +1,5 @@
+//! Integration tests for bicubic grids, logarithmic curves, splines, and cursors.
+
 use broomstick_interpolation::{
     Axis, BicubicGrid, Boundary, Cursor, Curve, Error, Interpolation, LogCurve, LogScale,
     SliceAxis, SplineBoundary,

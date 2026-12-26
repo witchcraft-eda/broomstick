@@ -1,5 +1,6 @@
-//! Run with cargo bench --features full --bench numerics [-- filter].
+//! Run with `cargo bench --features full --bench numerics [-- [--json] [filter]]`.
 
+use std::cell::RefCell;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,11 @@ use broomstick::{Complex64, Interval, interval, roots, simd};
 const LEN: usize = 4096;
 const SAMPLES: usize = 9;
 const MIN_TIME: Duration = Duration::from_millis(10);
+
+thread_local! {
+    static JSON_MODE: RefCell<bool> = const { RefCell::new(false) };
+    static RECORDS: RefCell<Vec<(String, f64, f64)>> = const { RefCell::new(Vec::new()) };
+}
 
 fn measure<T>(name: &str, count: usize, mut operation: impl FnMut() -> T) {
     if !std::env::args()
@@ -49,7 +55,13 @@ fn measure<T>(name: &str, count: usize, mut operation: impl FnMut() -> T) {
     samples.sort_unstable();
 
     let ns = samples[SAMPLES / 2].as_secs_f64() * 1e9 / iterations as f64;
-    println!("{name:<32} {ns:>12.2} {:>12.3}", ns / count as f64);
+    let ns_per_item = ns / count as f64;
+
+    if JSON_MODE.with(|m| *m.borrow()) {
+        RECORDS.with(|r| r.borrow_mut().push((name.to_owned(), ns, ns_per_item)));
+    } else {
+        println!("{name:<32} {ns:>12.2} {:>12.3}", ns_per_item);
+    }
 }
 
 fn complex() {
@@ -460,12 +472,18 @@ fn qmc_and_gek() {
 }
 
 fn main() {
-    println!(
-        "{}-{} | {SAMPLES} samples | {LEN} items per batch",
-        std::env::consts::ARCH,
-        std::env::consts::OS
-    );
-    println!("{:<32} {:>12} {:>12}", "Benchmark", "ns/call", "ns/item");
+    let json_mode = std::env::args().any(|a| a == "--json");
+    JSON_MODE.with(|m| *m.borrow_mut() = json_mode);
+
+    if !json_mode {
+        println!(
+            "{}-{} | {SAMPLES} samples | {LEN} items per batch",
+            std::env::consts::ARCH,
+            std::env::consts::OS
+        );
+        println!("{:<32} {:>12} {:>12}", "Benchmark", "ns/call", "ns/item");
+    }
+
     complex();
     slices();
     qmc_and_gek();
@@ -474,4 +492,38 @@ fn main() {
     intervals();
     quadrature();
     searches();
+
+    if json_mode {
+        let git_sha = std::process::Command::new("git")
+            .args(["rev-parse", "--short", "HEAD"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_else(|| "unknown".to_owned());
+        let host_profile = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+
+        println!("{{");
+        println!("  \"git_sha\": \"{git_sha}\",");
+        println!("  \"host_profile\": \"{host_profile}\",");
+        println!("  \"cpu_arch\": \"{}\",", std::env::consts::ARCH);
+        println!("  \"gpu_arch\": \"none\",");
+        println!("  \"samples\": {SAMPLES},");
+        println!("  \"batch_len\": {LEN},");
+        println!("  \"benchmarks\": {{");
+
+        RECORDS.with(|r| {
+            let recs = r.borrow();
+
+            for (idx, (name, ns_call, ns_item)) in recs.iter().enumerate() {
+                let comma = if idx + 1 < recs.len() { "," } else { "" };
+                println!(
+                    "    \"{name}\": {{ \"ns_per_call\": {ns_call:.3}, \"ns_per_item\": {ns_item:.4} }}{comma}"
+                );
+            }
+        });
+
+        println!("  }}");
+        println!("}}");
+    }
 }

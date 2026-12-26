@@ -1,3 +1,5 @@
+//! Integration tests for outward-rounded interval arithmetic operations.
+
 use std::collections::HashSet;
 
 use broomstick_interval::{

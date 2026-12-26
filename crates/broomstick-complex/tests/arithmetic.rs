@@ -1,3 +1,5 @@
+//! Integration tests for compensated complex arithmetic, products, and quotients.
+
 use broomstick_complex::Complex;
 use broomstick_core::{Arithmetic, Float, Magnitude, One, Zero};
 use broomstick_sum::{ProductAccumulator, sum_products};

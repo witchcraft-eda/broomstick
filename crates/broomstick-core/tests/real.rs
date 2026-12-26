@@ -1,3 +1,5 @@
+//! Integration tests for real scalar traits, `Scaled`, and elementary functions.
+
 use core::num::FpCategory;
 
 use broomstick_core::{Elementary, Float, Scaled};

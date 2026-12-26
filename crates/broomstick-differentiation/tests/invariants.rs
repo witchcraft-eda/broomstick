@@ -1,3 +1,5 @@
+//! Integration tests for numerical and automatic differentiation invariants.
+
 use broomstick_core::{Elementary, Float, Zero};
 use broomstick_differentiation::{
     Dual, HyperDual, Jet, gradient, hessian_forward, jacobian, jacobian_forward,

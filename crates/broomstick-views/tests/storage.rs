@@ -1,3 +1,5 @@
+//! Integration tests for owned `MatrixStorage` layouts and view conversions.
+
 use std::sync::Arc;
 
 use broomstick_views::{MatrixLayout, MatrixStorage};

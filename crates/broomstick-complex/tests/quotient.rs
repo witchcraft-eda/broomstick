@@ -1,3 +1,5 @@
+//! Integration tests for checked complex quotient validation and scaling.
+
 use broomstick_complex::{Complex, Complex64};
 use broomstick_core::checked::{self, RangeError, Underflow, validate_quotient};
 

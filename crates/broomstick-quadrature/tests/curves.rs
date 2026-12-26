@@ -1,3 +1,5 @@
+//! Integration tests for sampled curve, power-law, and RMS quadrature.
+
 use broomstick_interpolation::{Axis, Boundary, Curve, Interpolation};
 use broomstick_quadrature::{
     cumulative_trapezoid, integrate_curve, integrated_rms, power_law, trapezoid,

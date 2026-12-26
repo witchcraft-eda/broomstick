@@ -1,3 +1,5 @@
+//! Integration tests for 1D root-finding and minimization solvers.
+
 use broomstick_core::Float;
 use broomstick_roots::{Bracket, Error, Options, Stop};
 

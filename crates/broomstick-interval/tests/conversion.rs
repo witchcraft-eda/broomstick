@@ -1,3 +1,5 @@
+//! Integration tests for exact endpoint and decimal interval conversions.
+
 use broomstick_interval::conversion::{Endpoint, Rounding::*};
 
 #[cfg(feature = "exact")]

@@ -1,3 +1,5 @@
+//! Integration tests for online statistics and covariance invariants.
+
 use broomstick_sum::{OnlineCovariance, OnlineStats};
 
 struct Rng(u64);

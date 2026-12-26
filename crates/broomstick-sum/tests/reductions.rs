@@ -1,3 +1,5 @@
+//! Integration tests for compensated summation and dot-product reductions.
+
 use broomstick_core::{Float, Scaled};
 use broomstick_sum::{
     Accumulator, BlockedNeumaier, ExactSum, Kahan, LengthMismatch, Naive, Neumaier,

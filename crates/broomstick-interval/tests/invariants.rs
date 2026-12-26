@@ -1,3 +1,5 @@
+//! Integration tests for interval containment, splitting, and batch error invariants.
+
 use broomstick_interval::{
     BatchError, EnclosureError, Interval, Split, add_into, checked_div_into, gemm, mul_into,
     sub_into,

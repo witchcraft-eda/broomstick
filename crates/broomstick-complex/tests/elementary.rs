@@ -1,3 +1,5 @@
+//! Integration tests for complex elementary functions and branch cuts.
+
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, LN_2, PI};
 
 use broomstick_complex::Complex;

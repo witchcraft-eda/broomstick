@@ -1,3 +1,5 @@
+//! Integration tests for forward-mode, reverse-mode, and sparse automatic differentiation.
+
 use core::ops::{Add, Div, Mul, Sub};
 
 use broomstick_core::{Elementary, Float, One, Zero};

@@ -1,3 +1,5 @@
+//! Integration tests for hardware-rounded batch interval kernels.
+
 use broomstick_interval::{self as enclosure, Interval};
 
 macro_rules! precision {

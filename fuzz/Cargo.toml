@@ -59,3 +59,26 @@ path = "fuzz_targets/marching_squares.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "chebfun"
+path = "fuzz_targets/chebfun.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hmc"
+path = "fuzz_targets/hmc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "complex_special"
+path = "fuzz_targets/complex_special.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

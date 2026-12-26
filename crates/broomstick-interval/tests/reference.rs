@@ -1,3 +1,5 @@
+//! Reference oracle integration tests for certified interval elementary functions.
+
 use broomstick_interval::Interval;
 
 macro_rules! reference {

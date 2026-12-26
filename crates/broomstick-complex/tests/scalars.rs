@@ -1,3 +1,5 @@
+//! Integration tests for scalar-trait implementations on `Complex`.
+
 use broomstick_complex::Complex;
 use broomstick_core::{Arithmetic, Elementary, Float};
 

@@ -9,8 +9,9 @@ use broomstick::differentiation::{
     jacobian_forward_into, optimal_step_central, richardson, second_derivative, taylor_derivatives,
 };
 use broomstick::interpolation::{
-    Axis, BSplineCurve, BSplineSurface, BicubicGrid, Boundary, ChebyshevCurve, Curve,
-    GaussianProcess, GpKernel, Interpolation, NurbsCurve, RbfInterpolator, RbfKernel,
+    AaaApproximant, AaaOptions, Axis, BSplineCurve, BSplineSurface, BicubicGrid, Boundary,
+    ChebyshevCurve, Curve, GaussianProcess, GpKernel, Interpolation, MonotoneBicubicGrid,
+    MonotoneTricubicGrid, NurbsCurve, RbfInterpolator, RbfKernel, SparseChebyshevGrid,
     SplineBoundary,
 };
 use broomstick::interval::Interval;
@@ -916,4 +917,100 @@ fn smooth_exp_lim_diode_circuit_converges_under_newton_broyden_and_anderson() {
 
     assert!((x[0] - (0.5 * x[0].cos() + 0.1 * x[1])).abs() < 1e-11);
     assert!((x[1] - (0.5 * x[1].sin() + 0.1 * x[0] + 0.2)).abs() < 1e-11);
+}
+
+#[test]
+fn aaa_rational_monotone_nd_and_sparse_grid_derivatives_match_richardson() {
+    // 1. AAA barycentric rational analytic derivative matches Richardson extrapolation on tan(x).
+    let xs: Vec<f64> = (0..100).map(|i| -1.4 + 2.8 * (i as f64) / 99.0).collect();
+    let ys: Vec<f64> = xs.iter().map(|&x| x.tan()).collect();
+    let aaa = AaaApproximant::fit(&xs, &ys, AaaOptions::default().with_tol(1e-13)).unwrap();
+
+    for &x in &[-0.95_f64, 0.0, 0.77, aaa.support_nodes()[0]] {
+        let (_, dv) = aaa.eval_with_derivative(x).unwrap();
+        let r = richardson(|t| aaa.eval(t).unwrap(), x).unwrap();
+        assert!((dv - r.value).abs() <= 1e-10 * dv.abs().max(1.0));
+    }
+
+    // 2. MonotoneBicubicGrid and MonotoneTricubicGrid gradients match Richardson extrapolation.
+    let bx = vec![0.0, 0.3, 0.8, 1.5];
+    let by = vec![0.0, 0.4, 1.0, 1.6];
+    let mut bvals = Vec::with_capacity(bx.len() * by.len());
+
+    for &x in &bx {
+        for &y in &by {
+            bvals.push((0.8 * x).exp() * (y / (y + 0.5)));
+        }
+    }
+
+    let m2 = MonotoneBicubicGrid::new(
+        [
+            Axis::new(bx, Boundary::Clamp),
+            Axis::new(by, Boundary::Clamp),
+        ],
+        bvals,
+        true,
+    )
+    .unwrap();
+
+    let pt2 = [0.55, 0.65];
+    let (_, g2) = m2.sample_with_gradient(pt2).unwrap();
+    let r2x = richardson(|t| m2.sample([t, pt2[1]]).unwrap(), pt2[0]).unwrap();
+    let r2y = richardson(|t| m2.sample([pt2[0], t]).unwrap(), pt2[1]).unwrap();
+    assert!((g2[0] - r2x.value).abs() <= 1e-9 * g2[0].abs().max(1.0));
+    assert!((g2[1] - r2y.value).abs() <= 1e-9 * g2[1].abs().max(1.0));
+
+    let tx = vec![0.0, 0.5, 1.2];
+    let ty = vec![0.0, 0.4, 1.0];
+    let tz = vec![0.0, 0.6, 1.4];
+    let mut tvals = Vec::with_capacity(tx.len() * ty.len() * tz.len());
+
+    for &x in &tx {
+        for &y in &ty {
+            for &z in &tz {
+                tvals.push(x * x + y * (1.0 + z));
+            }
+        }
+    }
+
+    let m3 = MonotoneTricubicGrid::new(
+        [
+            Axis::new(tx, Boundary::Clamp),
+            Axis::new(ty, Boundary::Clamp),
+            Axis::new(tz, Boundary::Clamp),
+        ],
+        tvals,
+        true,
+    )
+    .unwrap();
+
+    let pt3 = [0.75, 0.62, 0.91];
+    let (_, g3) = m3.sample_with_gradient(pt3).unwrap();
+    let r3x = richardson(|t| m3.sample([t, pt3[1], pt3[2]]).unwrap(), pt3[0]).unwrap();
+    let r3y = richardson(|t| m3.sample([pt3[0], t, pt3[2]]).unwrap(), pt3[1]).unwrap();
+    let r3z = richardson(|t| m3.sample([pt3[0], pt3[1], t]).unwrap(), pt3[2]).unwrap();
+    assert!((g3[0] - r3x.value).abs() <= 1e-9 * g3[0].abs().max(1.0));
+    assert!((g3[1] - r3y.value).abs() <= 1e-9 * g3[1].abs().max(1.0));
+    assert!((g3[2] - r3z.value).abs() <= 1e-9 * g3[2].abs().max(1.0));
+
+    // 3. SparseChebyshevGrid 3D gradient agrees with Richardson extrapolation.
+    let sg = SparseChebyshevGrid::from_fn(&[(-1.0, 1.0), (0.0, 2.0), (1.0, 3.0)], 4, |p| {
+        (0.5 * p[0]).sin() + (0.3 * p[1]).exp() * p[2]
+    })
+    .unwrap();
+    let q3 = [0.23, 1.15, 2.4];
+    let (_, gs) = sg.sample_with_gradient(&q3).unwrap();
+
+    for axis in 0..3 {
+        let r = richardson(
+            |t| {
+                let mut p = q3;
+                p[axis] = t;
+                sg.sample(&p).unwrap()
+            },
+            q3[axis],
+        )
+        .unwrap();
+        assert!((gs[axis] - r.value).abs() <= 1e-9 * gs[axis].abs().max(1.0));
+    }
 }

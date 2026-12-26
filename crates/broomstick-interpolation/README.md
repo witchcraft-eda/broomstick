@@ -3,13 +3,17 @@
 Shape-preserving PCHIP, Modified Akima (`Makima`), and global $C^2$ cubic
 splines (`Curve` with cursor-accelerated `sample_many_into`), spectral
 barycentric Chebyshev interpolation (`ChebyshevCurve` with analytic derivative
-and exact Clenshaw–Curtis `integrate`), parametric B-splines and rational NURBS
-(`BSplineCurve`, `BSplineSurface`, `NurbsCurve`), scattered-data polyharmonic
-RBF (`RbfInterpolator`) and Gaussian Process / Kriging (`GaussianProcess`)
-surrogates, logarithmic (`LogCurve`) and complex (`ComplexCurve`) curves, root
-crossings, multilinear $N$-D grids (`Grid`), and 2D bicubic Hermite surfaces
-(`BicubicGrid`). Supports `#![no_std]` with `alloc`, plus optional `complex`
-and `serde`.
+and exact Clenshaw–Curtis `integrate`), AAA barycentric rational approximation
+(`AaaApproximant`, `ComplexAaaApproximant` with Lawson refinement, pole-residue
+extraction, Froissart cleanup, and LHP stability filtering), parametric
+B-splines and rational NURBS (`BSplineCurve`, `BSplineSurface`, `NurbsCurve`),
+scattered-data polyharmonic RBF (`RbfInterpolator`) and Gaussian Process /
+Kriging (`GaussianProcess`) surrogates, logarithmic (`LogCurve`) and complex
+(`ComplexCurve`) curves, root crossings, multilinear $N$-D grids (`Grid`), 2D
+bicubic surfaces (`BicubicGrid`), shape-preserving 2D/3D monotone Hermite
+tables (`MonotoneBicubicGrid`, `MonotoneTricubicGrid`), and Smolyak sparse-grid
+Chebyshev surfaces (`SparseChebyshevGrid`). Supports `#![no_std]` with `alloc`,
+plus optional `complex` and `serde`.
 
 ```rust
 use broomstick_interpolation::{

@@ -28,6 +28,8 @@ mod cubic;
 mod curve;
 mod grid;
 mod logarithmic;
+mod monotone_nd;
+pub mod rational;
 mod spline;
 mod surrogate;
 
@@ -40,6 +42,10 @@ pub use cubic::{clamp_hermite_slopes, hermite, makima_slopes, pchip_slopes};
 pub use curve::{Curve, Segment};
 pub use grid::Grid;
 pub use logarithmic::{LogCurve, LogScale, log_linear, log_log, log_ratio};
+pub use monotone_nd::{MonotoneBicubicGrid, MonotoneTricubicGrid, SparseChebyshevGrid};
+#[cfg(feature = "complex")]
+pub use rational::ComplexAaaApproximant;
+pub use rational::{AaaApproximant, AaaOptions, PoleResidue, PoleResidueModel, StabilityPolicy};
 pub use spline::SplineBoundary;
 pub use surrogate::{GaussianProcess, GpKernel, GpPrediction, RbfInterpolator, RbfKernel};
 

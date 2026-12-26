@@ -110,13 +110,52 @@ pub trait Elementary: Arithmetic {
 /// Forward to the corresponding inherent methods on both scalar families.
 #[cfg(feature = "std")]
 macro_rules! elementary_methods {
-    ($ty:ty) => {
-        forward_unary!($ty, sin, cos, tan, asin, acos, atan);
-        forward_unary!($ty, sinh, cosh, tanh, asinh, acosh);
-        forward_unary!($ty, recip);
-        forward_unary!($ty, exp, exp2, exp_m1);
-        forward_unary!($ty, ln, ln_1p, log2, log10);
-        forward_unary!($ty, sqrt, cbrt);
+    (f32) => {
+        forward_unary!(f32, sin, cos, tan, asin, acos, atan);
+        forward_unary!(f32, sinh, cosh, tanh, asinh, acosh);
+        forward_unary!(f32, recip);
+        forward_unary!(f32, exp, exp2);
+        forward_unary!(f32, ln, ln_1p, log2, log10);
+        forward_unary!(f32, sqrt, cbrt);
+
+        #[inline]
+        fn exp_m1(self) -> Self {
+            // Windows UCRT `expm1f` reaches 2 ULP error around `x = 0.35`; evaluating in
+            // `f64` preserves signed zero/special values and guarantees `<= 1 ULP` everywhere.
+            f64::from(self).exp_m1() as f32
+        }
+
+        #[inline]
+        fn atanh(self) -> Self {
+            if self.is_nan() {
+                self
+            } else {
+                f32::atanh(self.abs()).copysign(self)
+            }
+        }
+
+        #[inline]
+        fn sin_cos(self) -> (Self, Self) {
+            f32::sin_cos(self)
+        }
+
+        #[inline]
+        fn powf(self, exponent: Self::Real) -> Self {
+            f32::powf(self, exponent)
+        }
+
+        #[inline]
+        fn log(self, base: Self::Real) -> Self {
+            f32::log(self, base)
+        }
+    };
+    (f64) => {
+        forward_unary!(f64, sin, cos, tan, asin, acos, atan);
+        forward_unary!(f64, sinh, cosh, tanh, asinh, acosh);
+        forward_unary!(f64, recip);
+        forward_unary!(f64, exp, exp2, exp_m1);
+        forward_unary!(f64, ln, ln_1p, log2, log10);
+        forward_unary!(f64, sqrt, cbrt);
 
         #[inline]
         fn atanh(self) -> Self {
@@ -126,23 +165,23 @@ macro_rules! elementary_methods {
             if self.is_nan() {
                 self
             } else {
-                <$ty>::atanh(self.abs()).copysign(self)
+                f64::atanh(self.abs()).copysign(self)
             }
         }
 
         #[inline]
         fn sin_cos(self) -> (Self, Self) {
-            <$ty>::sin_cos(self)
+            f64::sin_cos(self)
         }
 
         #[inline]
         fn powf(self, exponent: Self::Real) -> Self {
-            <$ty>::powf(self, exponent)
+            f64::powf(self, exponent)
         }
 
         #[inline]
         fn log(self, base: Self::Real) -> Self {
-            <$ty>::log(self, base)
+            f64::log(self, base)
         }
     };
 }

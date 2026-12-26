@@ -144,6 +144,13 @@ fn real_methods_match_the_primitive_in_both_precisions() {
             check_val!($ty, <$ty as Elementary>::powi(x, -3), x.powi(-3), "powi");
             check_val!($ty, <$ty as Elementary>::powf(x, 0.25), x.powf(0.25), "powf");
             check_val!($ty, <$ty as Elementary>::log(x, 3.0), x.log(3.0), "log");
+            let em1_diff = (<$ty as Elementary>::exp_m1(x).to_f64() - x.exp_m1().to_f64()).abs();
+            assert!(
+                em1_diff <= 2.0 * <$ty as Float>::EPSILON.to_f64() * x.exp_m1().to_f64().abs().max(1.0),
+                "exp_m1: {:?} vs {:?}",
+                <$ty as Elementary>::exp_m1(x),
+                x.exp_m1()
+            );
 
             check_val!($ty, <$ty as Float>::atan2(x, -x), x.atan2(-x), "atan2");
             assert_eq!(<$ty as Float>::next_float(x), x.next_up());
@@ -158,7 +165,7 @@ fn real_methods_match_the_primitive_in_both_precisions() {
         ($ty:ty) => {
             check!(
                 $ty, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, atanh, recip, exp,
-                exp2, exp_m1, ln, ln_1p, log2, log10, sqrt, cbrt
+                exp2, ln, ln_1p, log2, log10, sqrt, cbrt
             );
         };
     }

@@ -1,10 +1,10 @@
-//! `x86_64` AVX2 + FMA 4-lane vector kernels matching [`super::portable`] bit-for-bit.
+//! `x86_64` AVX-512F (8-lane `f64` / 16-lane `f32`) and AVX2 + FMA (4-lane) vector kernels
+//! matching [`super::portable`] bit-for-bit.
 //!
-//! Under `std` without compile-time `+avx2,+fma`, dispatches dynamically via
-//! `is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")` and
-//! falls back to [`super::portable`] on older CPUs. Under `#![no_std]`, uses
-//! AVX2 + FMA directly when enabled at compile time and falls back cleanly to
-//! [`super::portable`] otherwise.
+//! Under `std` without compile-time feature flags, dispatches dynamically via
+//! `is_x86_feature_detected!("avx512f")` and `is_x86_feature_detected!("avx2") &&
+//! is_x86_feature_detected!("fma")` and falls back cleanly to [`super::portable`] on older CPUs.
+//! Under `#![no_std]`, uses AVX-512F / AVX2 + FMA directly when enabled at compile time.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::arch::x86_64::*;
@@ -19,6 +19,44 @@ use super::{
     F32_LO_THRESH, F64_EXP_MASK, F64_HI_INV_SCALE, F64_HI_SCALE, F64_HI_THRESH, F64_LO_INV_SCALE,
     F64_LO_SCALE, F64_LO_THRESH, portable,
 };
+
+#[inline(always)]
+fn has_avx512f() -> bool {
+    #[cfg(all(
+        target_feature = "avx512f",
+        target_feature = "avx2",
+        target_feature = "fma"
+    ))]
+    {
+        true
+    }
+
+    #[cfg(all(
+        feature = "std",
+        not(all(
+            target_feature = "avx512f",
+            target_feature = "avx2",
+            target_feature = "fma"
+        ))
+    ))]
+    {
+        std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+    }
+
+    #[cfg(all(
+        not(feature = "std"),
+        not(all(
+            target_feature = "avx512f",
+            target_feature = "avx2",
+            target_feature = "fma"
+        ))
+    ))]
+    {
+        false
+    }
+}
 
 #[inline(always)]
 fn has_avx2_fma() -> bool {
@@ -55,64 +93,78 @@ macro_rules! dispatch {
     };
 }
 
+macro_rules! dispatch_avx512 {
+    ($func:ident($($arg:expr),*), $fallback:ident) => {
+        if has_avx512f() {
+            // SAFETY: `has_avx512f()` verified AVX-512F, AVX2, and FMA support.
+            unsafe { avx512::$func($($arg),*) }
+        } else if has_avx2_fma() {
+            // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support.
+            unsafe { avx2::$func($($arg),*) }
+        } else {
+            portable::$fallback($($arg),*)
+        }
+    };
+}
+
 #[inline]
 pub(crate) fn linear_scale_f64(src: &[f64], dst: &mut [f64], scale: f64, divide: bool) {
-    dispatch!(linear_scale_f64(src, dst, scale, divide), linear_scale_f64)
+    dispatch_avx512!(linear_scale_f64(src, dst, scale, divide), linear_scale_f64)
 }
 
 #[inline]
 pub(crate) fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide: bool) {
-    dispatch!(linear_scale_f32(src, dst, scale, divide), linear_scale_f32)
+    dispatch_avx512!(linear_scale_f32(src, dst, scale, divide), linear_scale_f32)
 }
 
 #[inline]
 pub(crate) fn affine_f64(src: &[f64], dst: &mut [f64], scale: f64, offset: f64, inverse: bool) {
-    dispatch!(affine_f64(src, dst, scale, offset, inverse), affine_f64)
+    dispatch_avx512!(affine_f64(src, dst, scale, offset, inverse), affine_f64)
 }
 
 #[inline]
 pub(crate) fn affine_f32(src: &[f32], dst: &mut [f32], scale: f64, offset: f64, inverse: bool) {
-    dispatch!(affine_f32(src, dst, scale, offset, inverse), affine_f32)
+    dispatch_avx512!(affine_f32(src, dst, scale, offset, inverse), affine_f32)
 }
 
 #[inline]
 pub(crate) fn axpy_f64(a: f64, x: &[f64], y: &mut [f64]) {
-    dispatch!(axpy_f64(a, x, y), axpy_f64)
+    dispatch_avx512!(axpy_f64(a, x, y), axpy_f64)
 }
 
 #[inline]
 pub(crate) fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
-    dispatch!(axpy_f32(a, x, y), axpy_f32)
+    dispatch_avx512!(axpy_f32(a, x, y), axpy_f32)
 }
 
 #[inline]
 pub(crate) fn axpby_f64(a: f64, x: &[f64], b: f64, y: &[f64], dst: &mut [f64]) {
-    dispatch!(axpby_f64(a, x, b, y, dst), axpby_f64)
+    dispatch_avx512!(axpby_f64(a, x, b, y, dst), axpby_f64)
 }
 
 #[inline]
 pub(crate) fn axpby_f32(a: f32, x: &[f32], b: f32, y: &[f32], dst: &mut [f32]) {
-    dispatch!(axpby_f32(a, x, b, y, dst), axpby_f32)
+    dispatch_avx512!(axpby_f32(a, x, b, y, dst), axpby_f32)
 }
 
 #[inline]
 pub(crate) fn fma_f64(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
-    dispatch!(fma_f64(a, b, c, dst), fma_f64)
+    dispatch_avx512!(fma_f64(a, b, c, dst), fma_f64)
 }
 
 #[inline]
 pub(crate) fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
-    dispatch!(fma_f32(a, b, c, dst), fma_f32)
+    dispatch_avx512!(fma_f32(a, b, c, dst), fma_f32)
 }
 
 #[inline]
 pub(crate) fn abs_f64(src: &[f64], dst: &mut [f64]) {
-    dispatch!(abs_f64(src, dst), abs_f64)
+    dispatch_avx512!(abs_f64(src, dst), abs_f64)
 }
 
 #[inline]
 pub(crate) fn abs_f32(src: &[f32], dst: &mut [f32]) {
-    dispatch!(abs_f32(src, dst), abs_f32)
+    dispatch_avx512!(abs_f32(src, dst), abs_f32)
 }
 
 #[inline]
@@ -137,12 +189,12 @@ pub(crate) fn prefix_sum_f32(src: &[f32], dst: &mut [f32]) {
 
 #[inline]
 pub(crate) fn all_finite_f64(values: &[f64]) -> bool {
-    dispatch!(all_finite_f64(values), all_finite_f64)
+    dispatch_avx512!(all_finite_f64(values), all_finite_f64)
 }
 
 #[inline]
 pub(crate) fn all_finite_f32(values: &[f32]) -> bool {
-    dispatch!(all_finite_f32(values), all_finite_f32)
+    dispatch_avx512!(all_finite_f32(values), all_finite_f32)
 }
 
 #[inline]
@@ -209,6 +261,335 @@ pub(crate) fn norm_l2_f64(values: &[f64]) -> f64 {
 #[inline]
 pub(crate) fn norm_l2_f32(values: &[f32]) -> f32 {
     dispatch!(norm_l2_f32(values), norm_l2_f32)
+}
+
+mod avx512 {
+    use super::*;
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    #[inline]
+    unsafe fn transform_f64(
+        src: &[[f64; 8]],
+        dst: &mut [[f64; 8]],
+        op: impl Fn(__m512d) -> __m512d,
+    ) {
+        for (input, output) in src.iter().zip(dst) {
+            // SAFETY: Each chunk holds 8 contiguous `f64` elements for one 512-bit load/store.
+            unsafe {
+                let v = _mm512_loadu_pd(input.as_ptr());
+                _mm512_storeu_pd(output.as_mut_ptr(), op(v));
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    #[inline]
+    unsafe fn transform_f32_wide(
+        src: &[[f32; 8]],
+        dst: &mut [[f32; 8]],
+        op: impl Fn(__m512d) -> __m512d,
+    ) {
+        for (input, output) in src.iter().zip(dst) {
+            // SAFETY: Each chunk holds 8 `f32` elements widened to `f64x8` and narrowed back.
+            unsafe {
+                let v = _mm512_cvtps_pd(_mm256_loadu_ps(input.as_ptr()));
+                _mm256_storeu_ps(output.as_mut_ptr(), _mm512_cvtpd_ps(op(v)));
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn linear_scale_f64(src: &[f64], dst: &mut [f64], scale: f64, divide: bool) {
+        assert_eq!(src.len(), dst.len());
+        let (src, src_rem) = src.as_chunks::<8>();
+        let (dst, dst_rem) = dst.as_chunks_mut::<8>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            let factor = _mm512_set1_pd(scale);
+            if divide {
+                transform_f64(src, dst, |x| _mm512_div_pd(x, factor));
+            } else {
+                transform_f64(src, dst, |x| _mm512_mul_pd(x, factor));
+            }
+            avx2::linear_scale_f64(src_rem, dst_rem, scale, divide);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide: bool) {
+        assert_eq!(src.len(), dst.len());
+        let (src, src_rem) = src.as_chunks::<8>();
+        let (dst, dst_rem) = dst.as_chunks_mut::<8>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            let factor = _mm512_set1_pd(scale);
+            if divide {
+                transform_f32_wide(src, dst, |x| _mm512_div_pd(x, factor));
+            } else {
+                transform_f32_wide(src, dst, |x| _mm512_mul_pd(x, factor));
+            }
+            avx2::linear_scale_f32(src_rem, dst_rem, scale, divide);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn affine_f64(
+        src: &[f64],
+        dst: &mut [f64],
+        scale: f64,
+        offset: f64,
+        inverse: bool,
+    ) {
+        assert_eq!(src.len(), dst.len());
+        let (src, src_rem) = src.as_chunks::<8>();
+        let (dst, dst_rem) = dst.as_chunks_mut::<8>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            let factor = _mm512_set1_pd(scale);
+            let shift = _mm512_set1_pd(offset);
+            if inverse {
+                if scale == 1.0 {
+                    transform_f64(src, dst, |x| _mm512_sub_pd(x, shift));
+                } else {
+                    transform_f64(src, dst, |x| _mm512_div_pd(_mm512_sub_pd(x, shift), factor));
+                }
+            } else if scale == 1.0 {
+                transform_f64(src, dst, |x| _mm512_add_pd(x, shift));
+            } else {
+                transform_f64(src, dst, |x| _mm512_add_pd(_mm512_mul_pd(x, factor), shift));
+            }
+            avx2::affine_f64(src_rem, dst_rem, scale, offset, inverse);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn affine_f32(
+        src: &[f32],
+        dst: &mut [f32],
+        scale: f64,
+        offset: f64,
+        inverse: bool,
+    ) {
+        assert_eq!(src.len(), dst.len());
+        let (src, src_rem) = src.as_chunks::<8>();
+        let (dst, dst_rem) = dst.as_chunks_mut::<8>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            let factor = _mm512_set1_pd(scale);
+            let shift = _mm512_set1_pd(offset);
+            if inverse {
+                if scale == 1.0 {
+                    transform_f32_wide(src, dst, |x| _mm512_sub_pd(x, shift));
+                } else {
+                    transform_f32_wide(src, dst, |x| {
+                        _mm512_div_pd(_mm512_sub_pd(x, shift), factor)
+                    });
+                }
+            } else if scale == 1.0 {
+                transform_f32_wide(src, dst, |x| _mm512_add_pd(x, shift));
+            } else {
+                transform_f32_wide(src, dst, |x| _mm512_add_pd(_mm512_mul_pd(x, factor), shift));
+            }
+            avx2::affine_f32(src_rem, dst_rem, scale, offset, inverse);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn axpy_f64(a: f64, x: &[f64], y: &mut [f64]) {
+        assert_eq!(x.len(), y.len());
+        let (x_chunks, x_rem) = x.as_chunks::<8>();
+        let (y_chunks, y_rem) = y.as_chunks_mut::<8>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            let va = _mm512_set1_pd(a);
+            for (xc, yc) in x_chunks.iter().zip(y_chunks) {
+                let vx = _mm512_loadu_pd(xc.as_ptr());
+                let vy = _mm512_loadu_pd(yc.as_ptr());
+                _mm512_storeu_pd(yc.as_mut_ptr(), _mm512_add_pd(_mm512_mul_pd(va, vx), vy));
+            }
+            avx2::axpy_f64(a, x_rem, y_rem);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
+        assert_eq!(x.len(), y.len());
+        let (x_chunks, x_rem) = x.as_chunks::<16>();
+        let (y_chunks, y_rem) = y.as_chunks_mut::<16>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            let va = _mm512_set1_ps(a);
+            for (xc, yc) in x_chunks.iter().zip(y_chunks) {
+                let vx = _mm512_loadu_ps(xc.as_ptr());
+                let vy = _mm512_loadu_ps(yc.as_ptr());
+                _mm512_storeu_ps(yc.as_mut_ptr(), _mm512_add_ps(_mm512_mul_ps(va, vx), vy));
+            }
+            avx2::axpy_f32(a, x_rem, y_rem);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn axpby_f64(a: f64, x: &[f64], b: f64, y: &[f64], dst: &mut [f64]) {
+        assert_eq!(x.len(), y.len());
+        assert_eq!(x.len(), dst.len());
+        let (x_chunks, x_rem) = x.as_chunks::<8>();
+        let (y_chunks, y_rem) = y.as_chunks::<8>();
+        let (d_chunks, d_rem) = dst.as_chunks_mut::<8>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            let va = _mm512_set1_pd(a);
+            let vb = _mm512_set1_pd(b);
+            for ((xc, yc), dc) in x_chunks.iter().zip(y_chunks).zip(d_chunks) {
+                let vx = _mm512_loadu_pd(xc.as_ptr());
+                let vy = _mm512_loadu_pd(yc.as_ptr());
+                _mm512_storeu_pd(
+                    dc.as_mut_ptr(),
+                    _mm512_add_pd(_mm512_mul_pd(va, vx), _mm512_mul_pd(vb, vy)),
+                );
+            }
+            avx2::axpby_f64(a, x_rem, b, y_rem, d_rem);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn axpby_f32(a: f32, x: &[f32], b: f32, y: &[f32], dst: &mut [f32]) {
+        assert_eq!(x.len(), y.len());
+        assert_eq!(x.len(), dst.len());
+        let (x_chunks, x_rem) = x.as_chunks::<16>();
+        let (y_chunks, y_rem) = y.as_chunks::<16>();
+        let (d_chunks, d_rem) = dst.as_chunks_mut::<16>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            let va = _mm512_set1_ps(a);
+            let vb = _mm512_set1_ps(b);
+            for ((xc, yc), dc) in x_chunks.iter().zip(y_chunks).zip(d_chunks) {
+                let vx = _mm512_loadu_ps(xc.as_ptr());
+                let vy = _mm512_loadu_ps(yc.as_ptr());
+                _mm512_storeu_ps(
+                    dc.as_mut_ptr(),
+                    _mm512_add_ps(_mm512_mul_ps(va, vx), _mm512_mul_ps(vb, vy)),
+                );
+            }
+            avx2::axpby_f32(a, x_rem, b, y_rem, d_rem);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn fma_f64(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
+        assert_eq!(a.len(), b.len());
+        assert_eq!(a.len(), c.len());
+        assert_eq!(a.len(), dst.len());
+        let (a_chunks, a_rem) = a.as_chunks::<8>();
+        let (b_chunks, b_rem) = b.as_chunks::<8>();
+        let (c_chunks, c_rem) = c.as_chunks::<8>();
+        let (d_chunks, d_rem) = dst.as_chunks_mut::<8>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            for (((ac, bc), cc), dc) in a_chunks.iter().zip(b_chunks).zip(c_chunks).zip(d_chunks) {
+                let r = _mm512_fmadd_pd(
+                    _mm512_loadu_pd(ac.as_ptr()),
+                    _mm512_loadu_pd(bc.as_ptr()),
+                    _mm512_loadu_pd(cc.as_ptr()),
+                );
+                _mm512_storeu_pd(dc.as_mut_ptr(), r);
+            }
+            avx2::fma_f64(a_rem, b_rem, c_rem, d_rem);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
+        assert_eq!(a.len(), b.len());
+        assert_eq!(a.len(), c.len());
+        assert_eq!(a.len(), dst.len());
+        let (a_chunks, a_rem) = a.as_chunks::<16>();
+        let (b_chunks, b_rem) = b.as_chunks::<16>();
+        let (c_chunks, c_rem) = c.as_chunks::<16>();
+        let (d_chunks, d_rem) = dst.as_chunks_mut::<16>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            for (((ac, bc), cc), dc) in a_chunks.iter().zip(b_chunks).zip(c_chunks).zip(d_chunks) {
+                let r = _mm512_fmadd_ps(
+                    _mm512_loadu_ps(ac.as_ptr()),
+                    _mm512_loadu_ps(bc.as_ptr()),
+                    _mm512_loadu_ps(cc.as_ptr()),
+                );
+                _mm512_storeu_ps(dc.as_mut_ptr(), r);
+            }
+            avx2::fma_f32(a_rem, b_rem, c_rem, d_rem);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn abs_f64(src: &[f64], dst: &mut [f64]) {
+        assert_eq!(src.len(), dst.len());
+        let (src_chunks, src_rem) = src.as_chunks::<8>();
+        let (dst_chunks, dst_rem) = dst.as_chunks_mut::<8>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features; clearing the IEEE-754
+        // sign bit via integer AND matches `portable::abs_f64` bit-for-bit including `-0.0` & NaN.
+        unsafe {
+            let abs_mask = _mm512_set1_epi64(0x7FFF_FFFF_FFFF_FFFF_u64 as i64);
+            for (input, output) in src_chunks.iter().zip(dst_chunks) {
+                let bits = _mm512_castpd_si512(_mm512_loadu_pd(input.as_ptr()));
+                _mm512_storeu_pd(
+                    output.as_mut_ptr(),
+                    _mm512_castsi512_pd(_mm512_and_si512(bits, abs_mask)),
+                );
+            }
+            avx2::abs_f64(src_rem, dst_rem);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn abs_f32(src: &[f32], dst: &mut [f32]) {
+        assert_eq!(src.len(), dst.len());
+        let (src_chunks, src_rem) = src.as_chunks::<16>();
+        let (dst_chunks, dst_rem) = dst.as_chunks_mut::<16>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA target features.
+        unsafe {
+            let abs_mask = _mm512_set1_epi32(0x7FFF_FFFF_u32 as i32);
+            for (input, output) in src_chunks.iter().zip(dst_chunks) {
+                let bits = _mm512_castps_si512(_mm512_loadu_ps(input.as_ptr()));
+                _mm512_storeu_ps(
+                    output.as_mut_ptr(),
+                    _mm512_castsi512_ps(_mm512_and_si512(bits, abs_mask)),
+                );
+            }
+            avx2::abs_f32(src_rem, dst_rem);
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn all_finite_f64(values: &[f64]) -> bool {
+        let (chunks, rem) = values.as_chunks::<8>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA; exponent-all-ones test is exact.
+        unsafe {
+            let exp_mask = _mm512_set1_epi64(F64_EXP_MASK as i64);
+            for chunk in chunks {
+                let bits = _mm512_castpd_si512(_mm512_loadu_pd(chunk.as_ptr()));
+                if _mm512_cmpeq_epi64_mask(_mm512_and_si512(bits, exp_mask), exp_mask) != 0 {
+                    return false;
+                }
+            }
+            avx2::all_finite_f64(rem)
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn all_finite_f32(values: &[f32]) -> bool {
+        let (chunks, rem) = values.as_chunks::<16>();
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA; exponent-all-ones test is exact.
+        unsafe {
+            let exp_mask = _mm512_set1_epi32(F32_EXP_MASK as i32);
+            for chunk in chunks {
+                let bits = _mm512_castps_si512(_mm512_loadu_ps(chunk.as_ptr()));
+                if _mm512_cmpeq_epi32_mask(_mm512_and_si512(bits, exp_mask), exp_mask) != 0 {
+                    return false;
+                }
+            }
+            avx2::all_finite_f32(rem)
+        }
+    }
 }
 
 mod avx2 {

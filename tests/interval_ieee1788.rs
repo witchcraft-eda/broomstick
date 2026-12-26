@@ -255,6 +255,7 @@ mod hw_rounding {
 
     const MASK_ALL: u32 = 0x1F80;
 
+    #[allow(clippy::identity_op)]
     pub(super) const MODES: [(&str, u32); 5] = [
         ("RNE", MASK_ALL | (0 << 13)),
         ("RTN (-inf)", MASK_ALL | (1 << 13)),

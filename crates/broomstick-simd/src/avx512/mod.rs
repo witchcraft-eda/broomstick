@@ -14,16 +14,23 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::arch::x86_64::*;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::x86_64::avx2;
 use super::{F32_EXP_MASK, F64_EXP_MASK};
 
+pub(crate) mod dq_vl;
 mod reductions;
 
 pub(crate) use reductions::*;
 
 pub(super) const F64_ABS_MASK: i64 = 0x7FFF_FFFF_FFFF_FFFF_u64 as i64;
 pub(super) const F32_ABS_MASK: i32 = 0x7FFF_FFFF_u32 as i32;
+
+const DEFAULT_STREAM_THRESHOLD_BYTES: usize = 48 * 1024 * 1024;
+const MIN_STREAM_THRESHOLD_BYTES: usize = 4 * 1024 * 1024;
+const MAX_STREAM_THRESHOLD_BYTES: usize = 256 * 1024 * 1024;
+static STREAM_THRESHOLD_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 #[inline(always)]
 pub(crate) fn has_avx512f() -> bool {
@@ -61,6 +68,121 @@ pub(crate) fn has_avx512f() -> bool {
     {
         false
     }
+}
+
+#[inline(always)]
+pub(crate) fn has_avx512_dq_vl() -> bool {
+    #[cfg(all(
+        target_feature = "avx512f",
+        target_feature = "avx512dq",
+        target_feature = "avx512vl",
+        target_feature = "avx2",
+        target_feature = "fma"
+    ))]
+    {
+        true
+    }
+
+    #[cfg(all(
+        feature = "std",
+        not(all(
+            target_feature = "avx512f",
+            target_feature = "avx512dq",
+            target_feature = "avx512vl",
+            target_feature = "avx2",
+            target_feature = "fma"
+        ))
+    ))]
+    {
+        std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512dq")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+            && std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+    }
+
+    #[cfg(all(
+        not(feature = "std"),
+        not(all(
+            target_feature = "avx512f",
+            target_feature = "avx512dq",
+            target_feature = "avx512vl",
+            target_feature = "avx2",
+            target_feature = "fma"
+        ))
+    ))]
+    {
+        false
+    }
+}
+
+/// Detect the L3 cache size via CPUID (AMD leaf `0x8000_001D` or Intel leaf `0x4`)
+/// and return `L3 / 2` clamped to `[4 MiB, 256 MiB]` as the non-temporal store threshold.
+#[cold]
+#[inline(never)]
+fn detect_stream_threshold_bytes() -> usize {
+    fn probe_leaf(leaf: u32) -> Option<usize> {
+        for subleaf in 0_u32..16 {
+            let res = __cpuid_count(leaf, subleaf);
+            let cache_type = res.eax & 0x1F;
+            if cache_type == 0 {
+                break;
+            }
+            let level = (res.eax >> 5) & 0x7;
+            if level == 3 {
+                let line_size = ((res.ebx & 0xFFF) as usize) + 1;
+                let partitions = (((res.ebx >> 12) & 0x3FF) as usize) + 1;
+                let ways = (((res.ebx >> 22) & 0x3FF) as usize) + 1;
+                let sets = (res.ecx as usize) + 1;
+                let bytes = ways
+                    .saturating_mul(partitions)
+                    .saturating_mul(line_size)
+                    .saturating_mul(sets);
+                if bytes > 0 {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    }
+
+    let mut l3_bytes = None;
+
+    let max_ext = __cpuid(0x8000_0000).eax;
+    if max_ext >= 0x8000_001D {
+        let ext_feat = __cpuid(0x8000_0001).ecx;
+        if (ext_feat & (1_u32 << 22)) != 0 {
+            l3_bytes = probe_leaf(0x8000_001D);
+        }
+    }
+
+    if l3_bytes.is_none() && __cpuid(0).eax >= 4 {
+        l3_bytes = probe_leaf(4);
+    }
+
+    let threshold = l3_bytes
+        .map(|b| (b / 2).clamp(MIN_STREAM_THRESHOLD_BYTES, MAX_STREAM_THRESHOLD_BYTES))
+        .unwrap_or(DEFAULT_STREAM_THRESHOLD_BYTES);
+
+    STREAM_THRESHOLD_BYTES.store(threshold, Ordering::Relaxed);
+    threshold
+}
+
+/// Output byte threshold (`L3 / 2`, e.g. `48 MiB` on a `96 MiB` 3D V-Cache Zen 5)
+/// above which non-temporal streaming stores (`VMOVNTPD`/`VMOVNTPS`) bypass RFO.
+#[inline(always)]
+pub(crate) fn stream_threshold_bytes() -> usize {
+    let cached = STREAM_THRESHOLD_BYTES.load(Ordering::Relaxed);
+    if cached != 0 {
+        cached
+    } else {
+        detect_stream_threshold_bytes()
+    }
+}
+
+#[inline(always)]
+pub(crate) fn should_stream_bytes(dst_bytes: usize) -> bool {
+    dst_bytes >= stream_threshold_bytes()
 }
 
 // ---------------------------------------------------------------------------

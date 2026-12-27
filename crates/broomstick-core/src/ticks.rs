@@ -856,8 +856,24 @@ pub fn log_decade_ticks(
     }
 
     if major.is_empty() {
-        major.push(10.0_f64.powi(dec_lo));
-        major.push(10.0_f64.powi(dec_hi));
+        let lo = 10.0_f64.powi(dec_lo);
+        let hi = 10.0_f64.powi(dec_hi);
+
+        if lo.is_finite() && lo > 0.0 {
+            major.push(lo);
+        }
+
+        if hi.is_finite() && hi > 0.0 && major.last().is_none_or(|&prev| hi > prev) {
+            major.push(hi);
+        }
+
+        if major.is_empty() {
+            major.push(dmin);
+
+            if dmax > dmin {
+                major.push(dmax);
+            }
+        }
     }
 
     let mut minor = Vec::new();
@@ -1095,5 +1111,28 @@ mod tests {
 
         let sub2 = extended_wilkinson_ticks(1e-320, 5e-320, TickConfig::default()).unwrap();
         assert!(sub2.major.len() >= 2 && sub2.major.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn log_decade_ticks_subnormal_and_max_never_emit_zero_or_inf() {
+        // Reproduces the stride-skip fallback when `dec_lo = -324` (`10^-324 == 0.0`)
+        // or `dec_hi = 309` (`10^309 == +inf`).
+        for (dmin, dmax, target) in [
+            (f64::from_bits(1), 1e-317, 2),
+            (f64::from_bits(1), 5e-323, 2),
+            (f64::from_bits(1), f64::MAX, 2),
+            (1e301, f64::MAX, 2),
+            (1.5e307, f64::MAX, 1),
+        ] {
+            let layout = log_decade_ticks(dmin, dmax, target, LogMinorStyle::TwoThreeFive).unwrap();
+            assert!(!layout.major.is_empty());
+            assert!(
+                layout.major.iter().all(|&v| v.is_finite() && v > 0.0),
+                "non-finite or non-positive major for ({dmin:e}, {dmax:e}, {target}): {:?}",
+                layout.major
+            );
+            assert!(layout.major.windows(2).all(|w| w[0] < w[1]));
+            assert!(layout.minor.iter().all(|&v| v.is_finite() && v > 0.0));
+        }
     }
 }

@@ -7,7 +7,7 @@
 //! Scaling and affine operations use `f64` intermediates for both input types.
 //! Reductions use four lanes, so their rounding order can differ from a serial sum.
 //!
-//! Separate `aarch64` SVE/SVE2 + NEON, `x86_64` AVX-512F + AVX2+FMA, `wasm32`
+//! Separate `aarch64` SVE/SVE2 + NEON, `x86_64` AVX-512F+DQ+VL / AVX-512F + AVX2+FMA, `wasm32`
 //! `simd128`, and portable Rust backends keep this crate usable on stable Rust
 //! while `std::simd` remains nightly-only
 //! ([rust-lang/rust#86656](https://github.com/rust-lang/rust/issues/86656)).
@@ -561,3 +561,6 @@ mod tests {
     )
 ))]
 mod parity_tests;
+
+#[cfg(all(test, target_arch = "x86_64", not(miri)))]
+mod parity_tests_dq_vl;

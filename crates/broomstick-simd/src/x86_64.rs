@@ -44,6 +44,23 @@ pub(crate) fn has_avx2_fma() -> bool {
     }
 }
 
+macro_rules! dispatch_wide_dq_vl {
+    ($func:ident($($arg:expr),*)) => {
+        if avx512::has_avx512_dq_vl() {
+            // SAFETY: `avx512::has_avx512_dq_vl()` verified AVX-512F/DQ/VL, AVX2, and FMA support.
+            unsafe { avx512::dq_vl::$func($($arg),*) }
+        } else if avx512::has_avx512f() {
+            // SAFETY: `avx512::has_avx512f()` verified AVX-512F, AVX2, and FMA support.
+            unsafe { avx512::$func($($arg),*) }
+        } else if has_avx2_fma() {
+            // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support at compile time or runtime.
+            unsafe { avx2::$func($($arg),*) }
+        } else {
+            portable::$func($($arg),*)
+        }
+    };
+}
+
 macro_rules! dispatch_wide {
     ($func:ident($($arg:expr),*)) => {
         if avx512::has_avx512f() {
@@ -60,72 +77,72 @@ macro_rules! dispatch_wide {
 
 #[inline]
 pub(crate) fn linear_scale_f64(src: &[f64], dst: &mut [f64], scale: f64, divide: bool) {
-    dispatch_wide!(linear_scale_f64(src, dst, scale, divide))
+    dispatch_wide_dq_vl!(linear_scale_f64(src, dst, scale, divide))
 }
 
 #[inline]
 pub(crate) fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide: bool) {
-    dispatch_wide!(linear_scale_f32(src, dst, scale, divide))
+    dispatch_wide_dq_vl!(linear_scale_f32(src, dst, scale, divide))
 }
 
 #[inline]
 pub(crate) fn affine_f64(src: &[f64], dst: &mut [f64], scale: f64, offset: f64, inverse: bool) {
-    dispatch_wide!(affine_f64(src, dst, scale, offset, inverse))
+    dispatch_wide_dq_vl!(affine_f64(src, dst, scale, offset, inverse))
 }
 
 #[inline]
 pub(crate) fn affine_f32(src: &[f32], dst: &mut [f32], scale: f64, offset: f64, inverse: bool) {
-    dispatch_wide!(affine_f32(src, dst, scale, offset, inverse))
+    dispatch_wide_dq_vl!(affine_f32(src, dst, scale, offset, inverse))
 }
 
 #[inline]
 pub(crate) fn axpy_f64(a: f64, x: &[f64], y: &mut [f64]) {
-    dispatch_wide!(axpy_f64(a, x, y))
+    dispatch_wide_dq_vl!(axpy_f64(a, x, y))
 }
 
 #[inline]
 pub(crate) fn axpy_f32(a: f32, x: &[f32], y: &mut [f32]) {
-    dispatch_wide!(axpy_f32(a, x, y))
+    dispatch_wide_dq_vl!(axpy_f32(a, x, y))
 }
 
 #[inline]
 pub(crate) fn axpby_f64(a: f64, x: &[f64], b: f64, y: &[f64], dst: &mut [f64]) {
-    dispatch_wide!(axpby_f64(a, x, b, y, dst))
+    dispatch_wide_dq_vl!(axpby_f64(a, x, b, y, dst))
 }
 
 #[inline]
 pub(crate) fn axpby_f32(a: f32, x: &[f32], b: f32, y: &[f32], dst: &mut [f32]) {
-    dispatch_wide!(axpby_f32(a, x, b, y, dst))
+    dispatch_wide_dq_vl!(axpby_f32(a, x, b, y, dst))
 }
 
 #[inline]
 pub(crate) fn fma_f64(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
-    dispatch_wide!(fma_f64(a, b, c, dst))
+    dispatch_wide_dq_vl!(fma_f64(a, b, c, dst))
 }
 
 #[inline]
 pub(crate) fn fma_f32(a: &[f32], b: &[f32], c: &[f32], dst: &mut [f32]) {
-    dispatch_wide!(fma_f32(a, b, c, dst))
+    dispatch_wide_dq_vl!(fma_f32(a, b, c, dst))
 }
 
 #[inline]
 pub(crate) fn abs_f64(src: &[f64], dst: &mut [f64]) {
-    dispatch_wide!(abs_f64(src, dst))
+    dispatch_wide_dq_vl!(abs_f64(src, dst))
 }
 
 #[inline]
 pub(crate) fn abs_f32(src: &[f32], dst: &mut [f32]) {
-    dispatch_wide!(abs_f32(src, dst))
+    dispatch_wide_dq_vl!(abs_f32(src, dst))
 }
 
 #[inline]
 pub(crate) fn clamp_f64(src: &[f64], dst: &mut [f64], lo: f64, hi: f64) {
-    dispatch_wide!(clamp_f64(src, dst, lo, hi))
+    dispatch_wide_dq_vl!(clamp_f64(src, dst, lo, hi))
 }
 
 #[inline]
 pub(crate) fn clamp_f32(src: &[f32], dst: &mut [f32], lo: f32, hi: f32) {
-    dispatch_wide!(clamp_f32(src, dst, lo, hi))
+    dispatch_wide_dq_vl!(clamp_f32(src, dst, lo, hi))
 }
 
 #[inline]
@@ -140,32 +157,32 @@ pub(crate) fn prefix_sum_f32(src: &[f32], dst: &mut [f32]) {
 
 #[inline]
 pub(crate) fn all_finite_f64(values: &[f64]) -> bool {
-    dispatch_wide!(all_finite_f64(values))
+    dispatch_wide_dq_vl!(all_finite_f64(values))
 }
 
 #[inline]
 pub(crate) fn all_finite_f32(values: &[f32]) -> bool {
-    dispatch_wide!(all_finite_f32(values))
+    dispatch_wide_dq_vl!(all_finite_f32(values))
 }
 
 #[inline]
 pub(crate) fn min_max_f64(values: &[f64]) -> Option<(f64, f64)> {
-    dispatch_wide!(min_max_f64(values))
+    dispatch_wide_dq_vl!(min_max_f64(values))
 }
 
 #[inline]
 pub(crate) fn min_max_f32(values: &[f32]) -> Option<(f32, f32)> {
-    dispatch_wide!(min_max_f32(values))
+    dispatch_wide_dq_vl!(min_max_f32(values))
 }
 
 #[inline]
 pub(crate) fn max_abs_f64(values: &[f64]) -> Option<f64> {
-    dispatch_wide!(max_abs_f64(values))
+    dispatch_wide_dq_vl!(max_abs_f64(values))
 }
 
 #[inline]
 pub(crate) fn max_abs_f32(values: &[f32]) -> Option<f32> {
-    dispatch_wide!(max_abs_f32(values))
+    dispatch_wide_dq_vl!(max_abs_f32(values))
 }
 
 #[inline]

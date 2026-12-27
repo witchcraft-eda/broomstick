@@ -4,7 +4,7 @@
 //! heap allocations, checks all slice lengths atomically before writing, and
 //! dispatches to:
 //! - `aarch64` ARM NEON (`2 × f64`, `4 × f32`),
-//! - `x86_64` AVX-512F (`8 × f64`, `16 × f32`) or AVX2+FMA (`4 × f64`, `8 × f32`),
+//! - `x86_64` AVX-512F+DQ+VL / AVX-512F (`8 × f64`, `16 × f32`) or AVX2+FMA (`4 × f64`, `8 × f32`),
 //! - `wasm32` `simd128` (`2 × f64`, `4 × f32`), or
 //! - pure-Rust `#![forbid(unsafe_code)]` portable fallback.
 //!

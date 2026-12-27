@@ -25,12 +25,15 @@ thread_local! {
     static RECORDS: RefCell<Vec<(String, f64, f64)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn measure<T>(name: &str, count: usize, mut operation: impl FnMut() -> T) {
-    if !std::env::args()
+fn matches_filter(name: &str) -> bool {
+    std::env::args()
         .skip(1)
         .filter(|a| !a.starts_with('-'))
         .all(|a| name.contains(&a))
-    {
+}
+
+fn measure<T>(name: &str, count: usize, mut operation: impl FnMut() -> T) {
+    if !matches_filter(name) {
         return;
     }
 
@@ -392,6 +395,197 @@ fn slices() {
     }
 }
 
+fn odd_tails() {
+    let tail_ops = [
+        "axpy_f64",
+        "fma_f64",
+        "affine_f32",
+        "fma_f32",
+        "all_finite_f64",
+        "exp_f64",
+        "ln_f64",
+        "sin_cos_f64",
+        "exp_f32",
+        "ln_f32",
+        "sin_cos_f32",
+    ];
+
+    for &n in &[15usize, 63, 131, 4093] {
+        if !tail_ops
+            .iter()
+            .any(|op| matches_filter(&format!("tail/{op}/{n}")))
+        {
+            continue;
+        }
+
+        let xs64: Vec<f64> = (0..n).map(|i| (i as f64 * 0.013).sin()).collect();
+        let ys64: Vec<f64> = (0..n).map(|i| (i as f64 * 0.019).cos()).collect();
+        let zs64: Vec<f64> = (0..n).map(|i| (i as f64) * 1e-4).collect();
+        let pos64: Vec<f64> = (0..n).map(|i| 0.25 + (i as f64) * 0.01).collect();
+        let xs32: Vec<f32> = xs64.iter().map(|&v| v as f32).collect();
+        let ys32: Vec<f32> = ys64.iter().map(|&v| v as f32).collect();
+        let zs32: Vec<f32> = zs64.iter().map(|&v| v as f32).collect();
+        let pos32: Vec<f32> = pos64.iter().map(|&v| v as f32).collect();
+        let mut out64 = vec![0.0_f64; n];
+        let mut cos64 = vec![0.0_f64; n];
+        let mut out32 = vec![0.0_f32; n];
+        let mut cos32 = vec![0.0_f32; n];
+
+        measure(&format!("tail/axpy_f64/{n}"), n, || {
+            simd::axpy_into(1.5, black_box(&xs64), black_box(&mut out64)).unwrap();
+        });
+        measure(&format!("tail/fma_f64/{n}"), n, || {
+            simd::fma_into(
+                black_box(&xs64),
+                black_box(&ys64),
+                black_box(&zs64),
+                black_box(&mut out64),
+            )
+            .unwrap();
+        });
+        measure(&format!("tail/affine_f32/{n}"), n, || {
+            simd::affine_into(black_box(&xs32), black_box(&mut out32), 1.8, 32.0).unwrap();
+        });
+        measure(&format!("tail/fma_f32/{n}"), n, || {
+            simd::fma_into(
+                black_box(&xs32),
+                black_box(&ys32),
+                black_box(&zs32),
+                black_box(&mut out32),
+            )
+            .unwrap();
+        });
+        measure(&format!("tail/all_finite_f64/{n}"), n, || {
+            simd::all_finite(black_box(&xs64))
+        });
+        measure(&format!("tail/exp_f64/{n}"), n, || {
+            simd::elem::exp_into(black_box(&xs64), black_box(&mut out64)).unwrap();
+        });
+        measure(&format!("tail/ln_f64/{n}"), n, || {
+            simd::elem::ln_into(black_box(&pos64), black_box(&mut out64)).unwrap();
+        });
+        measure(&format!("tail/sin_cos_f64/{n}"), n, || {
+            simd::elem::sin_cos_into(
+                black_box(&xs64),
+                black_box(&mut out64),
+                black_box(&mut cos64),
+            )
+            .unwrap();
+        });
+        measure(&format!("tail/exp_f32/{n}"), n, || {
+            simd::elem::exp_into(black_box(&xs32), black_box(&mut out32)).unwrap();
+        });
+        measure(&format!("tail/ln_f32/{n}"), n, || {
+            simd::elem::ln_into(black_box(&pos32), black_box(&mut out32)).unwrap();
+        });
+        measure(&format!("tail/sin_cos_f32/{n}"), n, || {
+            simd::elem::sin_cos_into(
+                black_box(&xs32),
+                black_box(&mut out32),
+                black_box(&mut cos32),
+            )
+            .unwrap();
+        });
+    }
+}
+
+fn streaming_dram() {
+    const N64: usize = 8 * 1024 * 1024;
+    const N32: usize = 16 * 1024 * 1024;
+
+    // 64 MiB per slice (8M x f64, 16M x f32) exceeds 96 MiB L3 / 2 and stresses DDR5 RFO traffic.
+    let stream_names = [
+        "stream/scale_f64_64m",
+        "stream/affine_f64_64m",
+        "stream/abs_f64_64m",
+        "stream/clamp_f64_64m",
+        "stream/axpy_f64_64m",
+        "stream/axpby_f64_64m",
+        "stream/fma_f64_64m",
+        "stream/sqrt_f64_64m",
+        "stream/exp_f64_64m",
+        "stream/scale_f32_64m",
+        "stream/fma_f32_64m",
+        "stream/sqrt_f32_64m",
+        "stream/exp_f32_64m",
+    ];
+
+    if !stream_names.iter().any(|n| matches_filter(n)) {
+        return;
+    }
+
+    {
+        let a: Vec<f64> = (0..N64)
+            .map(|i| 0.25 + ((i & 1023) as f64) * 0.001)
+            .collect();
+        let b: Vec<f64> = (0..N64).map(|i| 1.5 - ((i & 511) as f64) * 0.002).collect();
+        let c: Vec<f64> = (0..N64).map(|i| ((i & 255) as f64) * 1e-3).collect();
+        let mut dst = vec![0.0_f64; N64];
+
+        measure("stream/scale_f64_64m", N64, || {
+            simd::scale_into(black_box(&a), black_box(&mut dst), 1.8).unwrap();
+        });
+        measure("stream/affine_f64_64m", N64, || {
+            simd::affine_into(black_box(&a), black_box(&mut dst), 1.8, 32.0).unwrap();
+        });
+        measure("stream/abs_f64_64m", N64, || {
+            simd::abs_into(black_box(&a), black_box(&mut dst)).unwrap();
+        });
+        measure("stream/clamp_f64_64m", N64, || {
+            simd::clamp_into(black_box(&a), black_box(&mut dst), 0.3, 1.0).unwrap();
+        });
+        measure("stream/axpy_f64_64m", N64, || {
+            simd::axpy_into(1.5, black_box(&a), black_box(&mut dst)).unwrap();
+        });
+        measure("stream/axpby_f64_64m", N64, || {
+            simd::axpby_into(1.5, black_box(&a), -0.5, black_box(&b), black_box(&mut dst)).unwrap();
+        });
+        measure("stream/fma_f64_64m", N64, || {
+            simd::fma_into(
+                black_box(&a),
+                black_box(&b),
+                black_box(&c),
+                black_box(&mut dst),
+            )
+            .unwrap();
+        });
+        measure("stream/sqrt_f64_64m", N64, || {
+            simd::elem::sqrt_into(black_box(&a), black_box(&mut dst)).unwrap();
+        });
+        measure("stream/exp_f64_64m", N64, || {
+            simd::elem::exp_into(black_box(&a), black_box(&mut dst)).unwrap();
+        });
+    }
+
+    {
+        let a: Vec<f32> = (0..N32)
+            .map(|i| 0.25 + ((i & 1023) as f32) * 0.001)
+            .collect();
+        let b: Vec<f32> = (0..N32).map(|i| 1.5 - ((i & 511) as f32) * 0.002).collect();
+        let c: Vec<f32> = (0..N32).map(|i| ((i & 255) as f32) * 1e-3).collect();
+        let mut dst = vec![0.0_f32; N32];
+
+        measure("stream/scale_f32_64m", N32, || {
+            simd::scale_into(black_box(&a), black_box(&mut dst), 1.8).unwrap();
+        });
+        measure("stream/fma_f32_64m", N32, || {
+            simd::fma_into(
+                black_box(&a),
+                black_box(&b),
+                black_box(&c),
+                black_box(&mut dst),
+            )
+            .unwrap();
+        });
+        measure("stream/sqrt_f32_64m", N32, || {
+            simd::elem::sqrt_into(black_box(&a), black_box(&mut dst)).unwrap();
+        });
+        measure("stream/exp_f32_64m", N32, || {
+            simd::elem::exp_into(black_box(&a), black_box(&mut dst)).unwrap();
+        });
+    }
+}
+
 fn interpolation() {
     let knots: Vec<_> = (0..LEN).map(|i| i as f64).collect();
     let samples = knots.iter().map(|x| (x / 20.).sin()).collect();
@@ -736,6 +930,8 @@ fn main() {
 
     complex();
     slices();
+    odd_tails();
+    streaming_dram();
     qmc_and_gek();
     polynomials_and_ad();
     interpolation();

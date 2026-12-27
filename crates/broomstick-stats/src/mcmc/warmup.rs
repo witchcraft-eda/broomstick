@@ -1,9 +1,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
-#[allow(unused_imports)]
-use broomstick_core::{Elementary as _, Float as _};
+use broomstick_core::math::{exp_f64, ln_f64, pow_f64, sin_cos_f64, sqrt_f64};
 
 use crate::StatsError;
 use crate::qmc::splitmix64;
@@ -46,8 +44,8 @@ impl Rng {
         // `uniform01()` lies strictly in (0, 1), so `u1.ln()` is strictly negative and finite.
         let u1 = self.uniform01();
         let u2 = self.uniform01();
-        let r = (-2.0 * u1.ln()).sqrt();
-        let (s, c) = (core::f64::consts::TAU * u2).sin_cos();
+        let r = sqrt_f64(-2.0 * ln_f64(u1));
+        let (s, c) = sin_cos_f64(core::f64::consts::TAU * u2);
 
         self.spare = Some(r * s);
 
@@ -77,7 +75,7 @@ pub(super) fn cholesky_lower_spd(a: &[f64], n: usize) -> Result<Vec<f64>, StatsE
                     return Err(StatsError::InvalidParameter);
                 }
 
-                l[i * n + j] = sum.sqrt();
+                l[i * n + j] = sqrt_f64(sum);
             } else {
                 l[i * n + j] = sum / l[j * n + j];
             }
@@ -122,7 +120,7 @@ impl PreparedMetric {
                     return Err(StatsError::InvalidParameter);
                 }
 
-                let sqrt_mass = inv_diag.iter().map(|&v| (1.0 / v).sqrt()).collect();
+                let sqrt_mass = inv_diag.iter().map(|&v| sqrt_f64(1.0 / v)).collect();
 
                 Ok(Self::Diagonal {
                     inv_mass: inv_diag.clone(),
@@ -269,7 +267,7 @@ pub(super) struct DualAveraging {
 impl DualAveraging {
     pub(super) fn new(initial_eps: f64, target_accept: f64) -> Self {
         Self {
-            mu: (10.0 * initial_eps).ln(),
+            mu: ln_f64(10.0 * initial_eps),
             log_eps_bar: 0.0,
             h_bar: 0.0,
             gamma: 0.05,
@@ -281,7 +279,7 @@ impl DualAveraging {
     }
 
     pub(super) fn reset(&mut self, eps: f64) {
-        self.mu = (10.0 * eps).ln();
+        self.mu = ln_f64(10.0 * eps);
         self.log_eps_bar = 0.0;
         self.h_bar = 0.0;
         self.step = 0;
@@ -295,19 +293,19 @@ impl DualAveraging {
 
         self.h_bar = (1.0 - eta) * self.h_bar + eta * (self.target_accept - stat);
 
-        let log_eps = (self.mu - (m.sqrt() / self.gamma) * self.h_bar).clamp(-16.0, 6.0);
-        let weight = m.powf(-self.kappa);
+        let log_eps = (self.mu - (sqrt_f64(m) / self.gamma) * self.h_bar).clamp(-16.0, 6.0);
+        let weight = pow_f64(m, -self.kappa);
 
         self.log_eps_bar = weight * log_eps + (1.0 - weight) * self.log_eps_bar;
 
-        log_eps.exp()
+        exp_f64(log_eps)
     }
 
     pub(super) fn final_step_size(&self, fallback: f64) -> f64 {
         if self.step == 0 {
             fallback
         } else {
-            self.log_eps_bar.clamp(-16.0, 6.0).exp()
+            exp_f64(self.log_eps_bar.clamp(-16.0, 6.0))
         }
     }
 }
@@ -553,7 +551,11 @@ where
         f64::NEG_INFINITY
     };
 
-    let direction = if log_ratio > 0.5_f64.ln() { 1.0 } else { -1.0 };
+    let direction = if log_ratio > -core::f64::consts::LN_2 {
+        1.0
+    } else {
+        -1.0
+    };
 
     for _ in 0..20 {
         let next_eps = if direction > 0.0 {
@@ -589,7 +591,7 @@ where
 
         eps = next_eps;
 
-        if direction * lr <= -direction * 0.5_f64.ln() {
+        if direction * lr <= direction * core::f64::consts::LN_2 {
             break;
         }
     }
@@ -608,7 +610,7 @@ pub(super) fn log_sum_exp_pair(a: f64, b: f64) -> f64 {
     }
 
     let m = a.max(b);
-    m + ((a - m).exp() + (b - m).exp()).ln()
+    m + ln_f64(exp_f64(a - m) + exp_f64(b - m))
 }
 
 /// Coordinate-invariant and time-reversible U-turn criterion between two endpoints

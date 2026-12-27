@@ -1,9 +1,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
-#[allow(unused_imports)]
-use broomstick_core::{Elementary as _, Float as _};
+use broomstick_core::math::exp_f64;
 
 #[cfg(feature = "differentiation")]
 use broomstick_differentiation::{RevVar, ReverseTape};
@@ -299,7 +297,7 @@ impl NutsWorkspace {
                 if !delta_h.is_finite() || delta_h > max_energy_error {
                     (f64::NEG_INFINITY, 0.0, true)
                 } else {
-                    (-delta_h, (-delta_h).min(0.0).exp(), false)
+                    (-delta_h, exp_f64((-delta_h).min(0.0)), false)
                 }
             } else {
                 (f64::NEG_INFINITY, 0.0, true)
@@ -322,7 +320,7 @@ impl NutsWorkspace {
                 lp_prop = lp_cur;
             } else {
                 let new_log_w = log_sum_exp_pair(sub_log_w, log_w);
-                let p_accept = (log_w - new_log_w).exp();
+                let p_accept = exp_f64(log_w - new_log_w);
 
                 if self.rng.uniform01() < p_accept {
                     self.q_prop.copy_from_slice(&self.q_cur);
@@ -464,7 +462,7 @@ impl NutsWorkspace {
 
             // Biased progressive sampling (Betancourt 2017, Prop. A.1):
             // accept valid subtree proposal with prob min(1, w_sub / w_tree).
-            let accept_sub = (sub.log_sum_weight - log_w_tree).min(0.0).exp();
+            let accept_sub = exp_f64((sub.log_sum_weight - log_w_tree).min(0.0));
 
             if self.rng.uniform01() < accept_sub {
                 q.copy_from_slice(&self.q_prop);

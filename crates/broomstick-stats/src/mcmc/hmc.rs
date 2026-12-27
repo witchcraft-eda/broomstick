@@ -1,9 +1,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
-#[allow(unused_imports)]
-use broomstick_core::{Elementary as _, Float as _};
+use broomstick_core::math::exp_f64;
 
 #[cfg(feature = "differentiation")]
 use broomstick_differentiation::{RevVar, ReverseTape};
@@ -149,7 +147,7 @@ where
             if !energy_err.is_finite() || energy_err > config.max_energy_error {
                 (0.0, true)
             } else {
-                ((-energy_err).min(0.0).exp(), false)
+                (exp_f64((-energy_err).min(0.0)), false)
             }
         } else {
             (0.0, true)

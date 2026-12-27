@@ -146,7 +146,7 @@ fn nuts_recovers_exact_banana_posterior_moments() {
         .enumerate()
     {
         let cfg = NutsConfig {
-            num_samples: 4_000,
+            num_samples: 8_000,
             num_warmup: 800,
             initial_step_size: 0.12,
             max_tree_depth: 10,

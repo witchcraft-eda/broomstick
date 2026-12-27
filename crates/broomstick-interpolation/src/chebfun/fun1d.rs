@@ -553,11 +553,24 @@ impl ChebFun1D {
             return Ok(());
         }
 
-        // Boyd subdivision for high-degree polynomials (keeps colleague matrices <= 40x40!).
-        if d > 40 && depth < 12 {
-            let mid = a.midpoint(b);
+        // Boyd/Chebfun asymmetric subdivision for high-degree polynomials (keeps
+        // colleague matrices <= 40x40 and avoids splitting symmetric roots on the
+        // exact midpoint). Check endpoints & split point as exact-boundary candidates.
+        for &xb in &[a, b] {
+            if chebyshev_eval_on(coeffs, a, b, xb).abs() <= 1e-12 * vscale {
+                out.push(xb);
+            }
+        }
 
-            for &(sub_a, sub_b) in &[(a, mid), (mid, b)] {
+        if d > 40 && depth < 12 {
+            // Chebfun standard asymmetric split parameter avoids landing on symmetric zeros.
+            let split = map_unit_to_domain(a, b, -0.004_849_834_917_525);
+
+            if chebyshev_eval_on(coeffs, a, b, split).abs() <= 1e-12 * vscale {
+                out.push(split);
+            }
+
+            for &(sub_a, sub_b) in &[(a, split), (split, b)] {
                 let sub =
                     ChebFun1D::from_fn_with_max_degree(sub_a, sub_b, 1e-14, d.max(32), |x| {
                         chebyshev_eval_on(coeffs, a, b, x)
@@ -589,7 +602,7 @@ impl ChebFun1D {
         let eigs = real_eigenvalues_from_schur(d, &schur_t);
 
         for t in eigs {
-            if (-1.0 - 1e-7..=1.0 + 1e-7).contains(&t) {
+            if (-1.0 - 1e-5..=1.0 + 1e-5).contains(&t) {
                 out.push(map_unit_to_domain(a, b, t.clamp(-1.0, 1.0)));
             }
         }

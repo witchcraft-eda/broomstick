@@ -146,11 +146,11 @@ fn nuts_recovers_exact_banana_posterior_moments() {
         .enumerate()
     {
         let cfg = NutsConfig {
-            num_samples: 2_000,
-            num_warmup: 500,
+            num_samples: 4_000,
+            num_warmup: 800,
             initial_step_size: 0.12,
             max_tree_depth: 10,
-            target_accept: 0.92,
+            target_accept: 0.95,
             adapt_step_size: true,
             mass_matrix_adaptation: MassMatrixAdaptation::Diagonal,
             initial_mass_matrix: None,
@@ -314,10 +314,10 @@ fn nuts_and_hmc_tape_match_exact_gradients_on_banana_and_mvn() {
     for (idx, &init) in [[0.0, 0.0], [1.0, 0.5]].iter().enumerate() {
         let cfg = NutsConfig {
             num_samples: 2_500,
-            num_warmup: 500,
+            num_warmup: 800,
             initial_step_size: 0.15,
             max_tree_depth: 10,
-            target_accept: 0.92,
+            target_accept: 0.95,
             adapt_step_size: true,
             mass_matrix_adaptation: MassMatrixAdaptation::Diagonal,
             initial_mass_matrix: None,

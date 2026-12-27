@@ -401,7 +401,11 @@ fn legibility(q: f64, j: f64) -> f64 {
 
 #[inline]
 fn clean_tick_value(val: f64, step: f64) -> f64 {
-    if val.abs() <= 1e-12 * step { 0.0 } else { val }
+    if val == 0.0 || (step.is_finite() && val.abs() <= 1e-12 * step) {
+        0.0
+    } else {
+        val
+    }
 }
 
 /// Core Talbot–Lin–Hanrahan (2010) branch-and-bound solver over a rescaled finite
@@ -586,21 +590,27 @@ fn linear_ticks_with_q(
     );
 
     let count = (((lmax_s - lmin_s) / step_s).round() as usize).clamp(1, 256);
-    let step = step_s * inv_rescale;
+    let raw_step = step_s * inv_rescale;
+    let step = if raw_step.is_finite() { raw_step } else { 0.0 };
     let mut major = Vec::with_capacity(count + 1);
 
     for i in 0..=count {
         let v_s = lmin_s + (i as f64) * step_s;
         let v = clean_tick_value(v_s * inv_rescale, step);
 
-        if v.is_finite() {
+        if v.is_finite() && major.last().is_none_or(|&prev| v > prev) {
             major.push(v);
         }
     }
 
     if major.is_empty() {
-        major.push(clean_tick_value(dmin, 1.0));
-        major.push(clean_tick_value(dmax, 1.0));
+        let lo = if dmin == 0.0 { 0.0 } else { dmin };
+        let hi = if dmax == 0.0 { 0.0 } else { dmax };
+        major.push(lo);
+
+        if hi > lo {
+            major.push(hi);
+        }
     }
 
     // Generate clean minor ticks (4 subdivisions for step leading digit 2/5, 5 for 1).
@@ -619,12 +629,21 @@ fn linear_ticks_with_q(
     let mut minor = Vec::with_capacity(major.len().saturating_sub(1) * (n_sub - 1));
 
     for w in major.windows(2) {
-        let sub_step = (w[1] - w[0]) / (n_sub as f64);
+        let n_sub_f = n_sub as f64;
+        let sub_step = (w[1] / n_sub_f) - (w[0] / n_sub_f);
+
+        if !sub_step.is_finite() || sub_step <= 0.0 {
+            continue;
+        }
 
         for k in 1..n_sub {
             let mv = clean_tick_value(w[0] + (k as f64) * sub_step, step);
 
-            if mv.is_finite() {
+            if mv.is_finite()
+                && mv > w[0]
+                && mv < w[1]
+                && minor.last().is_none_or(|&prev| mv > prev)
+            {
                 minor.push(mv);
             }
         }
@@ -664,8 +683,12 @@ pub fn extended_wilkinson_ticks(
 /// Snap a positive decimal step (e.g. `99.99999999999999` -> `100.0`, `0.20000000000000004` -> `0.2`)
 /// to its nearest 4-significant-digit decimal value when within `1e-10` relative tolerance.
 fn snap_clean_decimal(val: f64, ref_step: f64) -> f64 {
-    if !val.is_finite() || val.abs() <= 1e-12 * ref_step {
+    if !val.is_finite() || val == 0.0 || (ref_step.is_finite() && val.abs() <= 1e-12 * ref_step) {
         return 0.0;
+    }
+
+    if !ref_step.is_finite() || ref_step <= 0.0 {
+        return val;
     }
 
     let exp = ref_step.abs().log10().floor() as i32;
@@ -778,7 +801,12 @@ pub fn log_decade_ticks(
             for mult in [1.0, 2.0, 3.0, 5.0] {
                 let v = mult * base;
 
-                if v >= dmin * (1.0 - 1e-12) && v <= dmax * (1.0 + 1e-12) {
+                if v.is_finite()
+                    && v > 0.0
+                    && v >= dmin * (1.0 - 1e-12)
+                    && v <= dmax * (1.0 + 1e-12)
+                    && major.last().is_none_or(|&prev| v > prev)
+                {
                     major.push(v);
                 }
             }
@@ -787,7 +815,12 @@ pub fn log_decade_ticks(
                 for mult in [4.0, 6.0, 7.0, 8.0, 9.0] {
                     let v = mult * base;
 
-                    if v >= dmin && v <= dmax {
+                    if v.is_finite()
+                        && v > 0.0
+                        && v >= dmin
+                        && v <= dmax
+                        && minor.last().is_none_or(|&prev| v > prev)
+                    {
                         minor.push(v);
                     }
                 }
@@ -847,7 +880,7 @@ pub fn log_decade_ticks(
         if exp >= dec_lo && exp <= dec_hi {
             let v = 10.0_f64.powi(exp);
 
-            if v.is_finite() && v > 0.0 {
+            if v.is_finite() && v > 0.0 && major.last().is_none_or(|&prev| v > prev) {
                 major.push(v);
             }
         }
@@ -895,7 +928,12 @@ pub fn log_decade_ticks(
             for &m in mults {
                 let v = m * base;
 
-                if v.is_finite() && v >= dmin && v <= dmax {
+                if v.is_finite()
+                    && v > 0.0
+                    && v >= dmin
+                    && v <= dmax
+                    && minor.last().is_none_or(|&prev| v > prev)
+                {
                     minor.push(v);
                 }
             }
@@ -1133,6 +1171,61 @@ mod tests {
             );
             assert!(layout.major.windows(2).all(|w| w[0] < w[1]));
             assert!(layout.minor.iter().all(|&v| v.is_finite() && v > 0.0));
+        }
+    }
+
+    #[test]
+    fn ticks_preserve_strict_monotonicity_for_subnormal_narrow_and_extreme_ranges() {
+        let cases = [
+            // Exact cargo-fuzz reproducer (10-ULP subnormal span with target = 15, loose = true).
+            (0.0, f64::from_bits(10), 15, true),
+            (0.0, f64::from_bits(1), 15, true),
+            (f64::from_bits(1), f64::from_bits(10), 12, false),
+            // Narrow normal-scale span (< target_count ULPs wide).
+            (1.0, 1.0 + 4.0 * f64::EPSILON, 15, true),
+            (1.0, 1.0 + f64::EPSILON, 10, false),
+            // Extreme magnitude spans near f64::MAX.
+            (-f64::MAX, f64::MAX, 2, true),
+            (-f64::MAX, f64::MAX, 8, false),
+            (1.0e308, f64::MAX, 5, true),
+            (f64::MAX, f64::MAX, 5, true),
+        ];
+
+        for (dmin, dmax, target, loose) in cases {
+            let cfg = TickConfig::default()
+                .with_target_count(target)
+                .with_loose(loose);
+            let lin = extended_wilkinson_ticks(dmin, dmax, cfg).unwrap();
+            assert!(!lin.major.is_empty());
+            assert!(lin.major.iter().all(|v| v.is_finite()));
+            assert!(
+                lin.major.windows(2).all(|w| w[0] < w[1]),
+                "non-monotonic major ticks for ({dmin:e}, {dmax:e}, {target}, {loose}): {:?}",
+                lin.major
+            );
+            assert!(lin.minor.iter().all(|v| v.is_finite()));
+            assert!(lin.minor.windows(2).all(|w| w[0] < w[1]));
+
+            let si = si_engineering_ticks(dmin, dmax, cfg).unwrap();
+            assert_eq!(si.scaled_major.len(), si.layout.major.len());
+            assert!(si.scaled_major.iter().all(|v| v.is_finite()));
+            assert!(si.scaled_minor.iter().all(|v| v.is_finite()));
+
+            if dmin > 0.0 {
+                let log_t =
+                    log_decade_ticks(dmin, dmax, target, LogMinorStyle::FullDecade).unwrap();
+                assert!(!log_t.major.is_empty());
+                assert!(log_t.major.iter().all(|&v| v.is_finite() && v > 0.0));
+                assert!(log_t.major.windows(2).all(|w| w[0] < w[1]));
+                assert!(log_t.minor.iter().all(|&v| v.is_finite() && v > 0.0));
+                assert!(log_t.minor.windows(2).all(|w| w[0] < w[1]));
+            }
+
+            let sym =
+                symlog_ticks(dmin, dmax, 1.0e-6, target, LogMinorStyle::TwoThreeFive).unwrap();
+            assert!(!sym.major.is_empty());
+            assert!(sym.major.iter().all(|v| v.is_finite()));
+            assert!(sym.major.windows(2).all(|w| w[0] < w[1]));
         }
     }
 }

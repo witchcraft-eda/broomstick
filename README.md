@@ -51,7 +51,7 @@ Every numerical guarantee in Broomstick is backed by committed mathematical proo
   - **QUADPACK, BBJ, Genz & TOMS 748 Suites (`tests/quadpack_toms748.rs`):** Singular, spike, oscillatory, improper, and 2D–6D Genz integrals plus all 15 Alefeld–Potra–Shi problems, Wilkinson's `W_20`, and clustered/even-multiplicity roots.
   - **Cross-ISA `1M`-Vector Bit-Exact Determinism (`tests/cross_isa_determinism.rs`):** Verified bit-for-bit (`to_bits()`) between `broomstick-core::math` and `broomstick-simd::elem` across Apple Silicon ARM64 NEON, AMD Zen 5 `x86_64` AVX-512F+DQ+VL (4-way ZMM ILP, masked tails, NT streaming stores), AVX-512F, & AVX2+FMA (both Linux and Windows MSVC) with golden SHA-256 digest `1d01dc24e12aef027bffd0d088ef70d9e8e62a9758834d9b44a5590a8a935edb`.
   - **Zero-Allocation Hot Loops (`tests/zero_alloc_hot_loops.rs`):** Thread-local counting `GlobalAlloc` regression suite enforcing `alloc_count == 0` post-init across all 20 `simd::elem` kernels (`f64` + `f32`), SIMD transforms/scans/reductions, `dot2`/compensated sums, `Sobol`/`OwenSobol`/`Halton` QMC streams, distributions/acquisitions, `Curve`/`BicubicGrid`/`MonotoneBicubicGrid`, `GaussianProcess`/`GradientEnhancedGp` predictions (stack fast path & reusable `GpWorkspace`), forward & warm-reused `ReverseTape` AD, `core::math`/`special`/`smooth`/`DoubleDouble`, roots, fixed quadrature, intervals/`TaylorModel`, and `Complex64`.
-  - **Miri Strict Provenance, Kani & Fuzzing:** `MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test` verified across `broomstick-views`, `broomstick-simd` (portable), `broomstick-core`, `broomstick-sum`, `broomstick-complex`, `broomstick-differentiation`, `broomstick-interpolation`, `broomstick-quadrature`, `broomstick-roots`, and `broomstick-stats`; 17 `#[cfg(kani)]` formal harnesses across `core`, `interval`, `views`, and `roots` plus 10 `cargo-fuzz` targets under `fuzz/` (`interval_decimal`, `aaa_rational`, `pot_mle`, `continuation`, `gek`, `ticks`, `marching_squares`, `chebfun`, `hmc`, `complex_special`) driven by `scripts/verify_formal.py`.
+  - **Miri Strict Provenance, Kani & Fuzzing:** `MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test` verified across `broomstick-views`, `broomstick-simd` (portable), `broomstick-core`, `broomstick-sum`, `broomstick-complex`, `broomstick-differentiation`, `broomstick-interpolation`, `broomstick-quadrature`, `broomstick-roots`, and `broomstick-stats`; 17 `#[cfg(kani)]` formal harnesses across `core`, `interval`, `views`, and `roots` (`0` real counterexamples under Kani `0.69.0` / CBMC `6.11.0`) plus 10 `cargo-fuzz` targets under `fuzz/` (`interval_decimal`, `aaa_rational`, `pot_mle`, `continuation`, `gek`, `ticks`, `marching_squares`, `chebfun`, `hmc`, `complex_special`; `18.17M` combined executions, `0` crashes) driven by `scripts/verify_formal.py`.
 
 ## Benchmarks (`aarch64-macos`, `cargo bench --features full --bench numerics [-- --json]`)
 
@@ -135,6 +135,33 @@ Verified with golden `1M`-vector cross-ISA SHA-256 `1d01dc24e12aef027bffd0d088ef
 | `sum/dot2_f64` / `sum/dot2_f32` | `0.964` / `0.996 ns/item` | Ogita–Rump–Oishi `~106-bit`/`~48-bit` `Dot2` (`2.56 ns/item` default target-cpu) |
 | `stats/sobol_8d` / `stats/owen_sobol_8d` | `6.77` / `24.86 ns/pt` | Zero-alloc 8D Gray-code Sobol & 53-bit Owen-Sobol (`next_into`) |
 | `gp/gek_predict_4d_32` / `predict_grad` | `5.27` / `13.32 µs/call` | 4D Matérn-5/2 GEK (32 sites, 160×160 block Cholesky) |
+
+### Zen 5 Upward-Rounding `interval::hardware::Batch` (`4096` items, `MXCSR` AVX-512F / AVX2)
+
+| Benchmark (`ns/item`) | Before (Scalar MXCSR) | After (AVX-512F / Fused `mul_add`) | Scalar `Interval` | Speedup |
+| :--- | ---: | ---: | ---: | :--- |
+| `interval/add_into` (default / native) | `4.760` / `4.849` | `1.421` / `1.439` | `18.141` / `19.868` | **3.35×** / **3.37×** (**12.8×** / **13.8×** vs. scalar) |
+| `interval/sub_into` (default / native) | `4.761` / `4.851` | `1.420` / `1.451` | — | **3.35×** / **3.34×** (4-strip 8-wide ZMM) |
+| `interval/mul_into` (default / native) | `4.959` / `5.034` | `1.366` / `1.413` | `69.524` / `66.111` | **3.63×** / **3.56×** (**50.9×** / **46.8×** vs. scalar) |
+| `interval/checked_div_into` (default / native) | `6.171` / `5.820` | `2.832` / `2.852` | `62.549` / `61.419` | **2.18×** / **2.04×** (**22.1×** / **21.5×** vs. scalar) |
+| `interval/dot` (default / native) | `5.941` / `8.546` | `3.791` / `3.421` | — | **1.57×** / **2.50×** (fused `Batch::mul_add`) |
+| `interval/mul_into_f32` (default / native) | `2.074` / `2.000` | `1.538` / `1.488` | — | **1.35×** / **1.34×** (4-strip 16-wide ZMM) |
+| `interval/gemm_16` (default / native) | `4.988` / `5.564` | `3.901` / `3.735` | — | **1.28×** / **1.49×** (fused `Batch::mul_add`) |
+
+### Zen 5 Exact 2D/3D EHVI (`Ehvi2dCache` / `Ehvi3dCache`, Zero-Alloc Warm Queries)
+
+| Benchmark (`µs/call`) | Before (default / native) | After (default / native) | Speedup (default / native) | Notes |
+| :--- | ---: | ---: | :--- | :--- |
+| `ehvi/2d_uncached_p50` | `24.93` / `20.27` | `7.34` / `5.31` | **3.40×** / **3.82×** | Hybrid `erf`/`erfcx` + strip reuse |
+| `ehvi/2d_cached_p50` | `24.56` / `19.81` | `6.64` / `4.86` | **3.70×** / **4.08×** | `0` allocs, boundary-reuse `ψ` |
+| `ehvi/2d_cached_grad_p50` | `24.57` / `19.88` | `6.73` / `4.92` | **3.65×** / **4.04×** | Exact value + `∂/∂μ, ∂/∂σ` |
+| `ehvi/3d_uncached_p50` | `81.22` / `71.58` | `17.34` / `15.75` | **4.68×** / **4.54×** | Hybrid `normal_cdf` + indexed cells |
+| `ehvi/3d_cached_p50` | `78.46` / `68.69` | `9.96` / `7.99` | **7.88×** / **8.60×** | **1.74×** / **1.97×** vs. uncached (`0` allocs) |
+| `ehvi/3d_cached_grad_p50` | `78.73` / `68.88` | `10.34` / `8.27` | **7.62×** / **8.33×** | Stack `ψ`/`Φ` tables (`0` allocs) |
+| `ehvi/3d_uncached_p200` | `337.06` / `300.34` | `73.64` / `67.80` | **4.58×** / **4.43×** | `P = 200` Pareto front |
+| `ehvi/3d_cached_p200` | `324.27` / `286.22` | `38.02` / `30.81` | **8.53×** / **9.29×** | **1.94×** / **2.20×** vs. uncached (`0` allocs) |
+| `ehvi/3d_cached_grad_p200` | `324.46` / `287.04` | `39.20` / `31.84` | **8.28×** / **9.02×** | Exact 3D EHVI + gradient (`0` allocs) |
+| `ehvi/3d_qnehvi_ws_p50_q4` | `20.52` / `21.00` | `16.07` / `14.06` | **1.28×** / **1.49×** | Bounding-box skip + reusable workspace |
 
 ## License
 

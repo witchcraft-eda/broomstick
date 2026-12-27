@@ -8,7 +8,7 @@ use super::{f64_round, f64_trunc};
 const LN2_HI: f64 = 0.693_147_180_369_123_8;
 const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
 
-/// Bit-accurate `sqrt(x)` for `f64` using exponent scaling and Newton-Raphson.
+/// Bit-exact IEEE-754 correctly rounded `sqrt(x)` for `f64` using `u128::isqrt`.
 pub(crate) fn f64_sqrt(x: f64) -> f64 {
     if x.is_nan() || x < 0.0 {
         return f64::NAN;
@@ -18,21 +18,33 @@ pub(crate) fn f64_sqrt(x: f64) -> f64 {
         return x;
     }
 
-    let (mut m, mut e) = decompose(x);
+    let bits = x.to_bits();
+    let exp_raw = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & 0x000f_ffff_ffff_ffff;
+
+    let (mut sig, mut e) = if exp_raw == 0 {
+        // Subnormal: normalize MSB to bit 52. `frac` is non-zero because `x != 0.0`.
+        let shift = frac.leading_zeros() - 11;
+        (u128::from(frac << shift), -1022 - (shift as i32))
+    } else {
+        (u128::from(frac | (1_u64 << 52)), exp_raw - 1023)
+    };
 
     if e & 1 != 0 {
-        m *= 2.0;
+        sig <<= 1;
         e -= 1;
     }
 
-    // m in [1.0, 4.0)
-    let mut y = 0.41731 + 0.59016 * m;
+    // `sig` in [2^52, 2^54 - 2], `e` even in [-1074, 1022].
+    // `radicand = sig << 54` is even with 107..=108 bits, so `q = isqrt(radicand)`
+    // yields 53 significand bits plus 1 half-ULP guard bit. Exact ties cannot occur
+    // because an odd `q` cannot satisfy `q * q == radicand`, so `(q + 1) >> 1` gives
+    // exact IEEE-754 round-to-nearest-even across every `f64` bit pattern.
+    let q = (sig << 54).isqrt();
+    let m = ((q + 1) >> 1) as u64;
+    let out_exp = ((e >> 1) + 1023) as u64;
 
-    for _ in 0..6 {
-        y = y.midpoint(m / y);
-    }
-
-    scale_pow2(y, e >> 1)
+    f64::from_bits((out_exp << 52) | (m & 0x000f_ffff_ffff_ffff))
 }
 
 pub(crate) fn f64_cbrt(x: f64) -> f64 {

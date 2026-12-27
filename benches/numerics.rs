@@ -12,8 +12,11 @@ use broomstick::interpolation::{
     Interpolation,
 };
 use broomstick::quadrature::AdaptiveOptions;
+use broomstick::stats::ObjectiveSense;
+use broomstick::stats::acquisition::{Ehvi2dCache, Ehvi3dCache, QnehviWorkspace, ehvi_2d, ehvi_3d};
 use broomstick::stats::qmc::{OwenSobol, Sobol, SobolFixed};
 use broomstick::sum::{Neumaier, OnlineStats, SumAlgorithm, dot2};
+use broomstick::views::{MatrixView, MatrixViewMut};
 use broomstick::{Complex64, Interval, interval, roots, simd};
 
 const LEN: usize = 4096;
@@ -681,7 +684,11 @@ fn intervals() {
     let a = Interval::<f64>::from_bounds(-1.25, 2.5).unwrap();
     let b = Interval::<f64>::from_bounds(0.5, 1.5).unwrap();
 
+    measure("interval/add", 1, || black_box(a) + black_box(b));
     measure("interval/multiply", 1, || black_box(a) * black_box(b));
+    measure("interval/divide", 1, || {
+        black_box(a).checked_div(black_box(b)).unwrap()
+    });
     measure("interval/exp", 1, || black_box(a).exp());
     measure("interval/ln", 1, || black_box(b).ln().unwrap());
     measure("interval/atan", 1, || black_box(a).atan());
@@ -696,8 +703,183 @@ fn intervals() {
     let rhs = vec![b; LEN];
     let mut out = vec![Interval::empty(); LEN];
 
+    measure("interval/add_into", LEN, || {
+        interval::add_into(black_box(&lhs), black_box(&rhs), black_box(&mut out)).unwrap();
+    });
+    measure("interval/sub_into", LEN, || {
+        interval::sub_into(black_box(&lhs), black_box(&rhs), black_box(&mut out)).unwrap();
+    });
     measure("interval/mul_into", LEN, || {
         interval::mul_into(black_box(&lhs), black_box(&rhs), black_box(&mut out)).unwrap();
+    });
+    measure("interval/checked_div_into", LEN, || {
+        interval::checked_div_into(black_box(&lhs), black_box(&rhs), black_box(&mut out)).unwrap();
+    });
+    measure("interval/dot", LEN, || {
+        interval::dot(black_box(&lhs), black_box(&rhs)).unwrap()
+    });
+
+    let a32 = Interval::<f32>::from_bounds(-1.25, 2.5).unwrap();
+    let b32 = Interval::<f32>::from_bounds(0.5, 1.5).unwrap();
+    let lhs32 = vec![a32; LEN];
+    let rhs32 = vec![b32; LEN];
+    let mut out32 = vec![Interval::empty(); LEN];
+
+    measure("interval/mul_into_f32", LEN, || {
+        interval::mul_into(black_box(&lhs32), black_box(&rhs32), black_box(&mut out32)).unwrap();
+    });
+
+    let gemm_m = 16;
+    let mat_a = vec![a; gemm_m * gemm_m];
+    let mat_b = vec![b; gemm_m * gemm_m];
+    let mut mat_c = vec![Interval::ZERO; gemm_m * gemm_m];
+
+    measure("interval/gemm_16", gemm_m * gemm_m * gemm_m, || {
+        let va = MatrixView::from_row_major(black_box(&mat_a), gemm_m, gemm_m).unwrap();
+        let vb = MatrixView::from_row_major(black_box(&mat_b), gemm_m, gemm_m).unwrap();
+        let vc = MatrixViewMut::from_row_major(black_box(&mut mat_c), gemm_m, gemm_m).unwrap();
+        interval::gemm(va, vb, vc).unwrap();
+    });
+}
+
+fn ehvi() {
+    let ehvi_names = [
+        "ehvi/2d_uncached_p50",
+        "ehvi/2d_cached_p50",
+        "ehvi/2d_cached_grad_p50",
+        "ehvi/3d_uncached_p50",
+        "ehvi/3d_cached_p50",
+        "ehvi/3d_cached_grad_p50",
+        "ehvi/3d_uncached_p200",
+        "ehvi/3d_cached_p200",
+        "ehvi/3d_cached_grad_p200",
+        "ehvi/3d_qnehvi_ws_p50_q4",
+    ];
+
+    if !ehvi_names.iter().any(|n| matches_filter(n)) {
+        return;
+    }
+
+    let front_2d: Vec<[f64; 2]> = (0..50)
+        .map(|i| {
+            let t = (i as f64 + 0.5) / 50.0;
+            [0.2 + 2.0 * t, 0.2 + 2.0 * (1.0 - t).sqrt()]
+        })
+        .collect();
+    let ref_2d = [3.0, 3.0];
+    let senses_2d = [ObjectiveSense::Minimize, ObjectiveSense::Minimize];
+    let cache_2d = Ehvi2dCache::new(&front_2d, ref_2d, senses_2d).unwrap();
+    let mean_2d = [0.85, 0.95];
+    let std_2d = [0.22, 0.25];
+
+    measure("ehvi/2d_uncached_p50", 1, || {
+        ehvi_2d(
+            black_box(mean_2d),
+            black_box(std_2d),
+            black_box(&front_2d),
+            ref_2d,
+            senses_2d,
+        )
+        .unwrap()
+    });
+    measure("ehvi/2d_cached_p50", 1, || {
+        cache_2d
+            .evaluate(black_box(mean_2d), black_box(std_2d))
+            .unwrap()
+    });
+    measure("ehvi/2d_cached_grad_p50", 1, || {
+        cache_2d
+            .evaluate_with_gradient(black_box(mean_2d), black_box(std_2d))
+            .unwrap()
+    });
+
+    let make_front_3d = |p: usize| -> Vec<[f64; 3]> {
+        let mut sobol = Sobol::new(2).unwrap();
+        sobol.seek(1);
+        let mut uv = [0.0_f64; 2];
+        let mut out = Vec::with_capacity(p);
+
+        for _ in 0..p {
+            sobol.next_into(&mut uv).unwrap();
+            let a = uv[0] * core::f64::consts::FRAC_PI_2;
+            let b = uv[1] * core::f64::consts::FRAC_PI_2;
+            // Quarter-sphere Pareto surface: all points strictly non-dominated!
+            out.push([a.cos() * b.cos(), a.cos() * b.sin(), a.sin()]);
+        }
+
+        out
+    };
+
+    let ref_3d = [0.0, 0.0, 0.0];
+    let senses_3d = [
+        ObjectiveSense::Maximize,
+        ObjectiveSense::Maximize,
+        ObjectiveSense::Maximize,
+    ];
+    let mean_3d = [0.65, 0.65, 0.65];
+    let std_3d = [0.18, 0.18, 0.18];
+
+    let front_3d_50 = make_front_3d(50);
+    let cache_3d_50 = Ehvi3dCache::new(&front_3d_50, ref_3d, senses_3d).unwrap();
+
+    measure("ehvi/3d_uncached_p50", 1, || {
+        ehvi_3d(
+            black_box(mean_3d),
+            black_box(std_3d),
+            black_box(&front_3d_50),
+            ref_3d,
+            senses_3d,
+        )
+        .unwrap()
+    });
+    measure("ehvi/3d_cached_p50", 1, || {
+        cache_3d_50
+            .evaluate(black_box(mean_3d), black_box(std_3d))
+            .unwrap()
+    });
+    measure("ehvi/3d_cached_grad_p50", 1, || {
+        cache_3d_50
+            .evaluate_with_gradient(black_box(mean_3d), black_box(std_3d))
+            .unwrap()
+    });
+
+    let front_3d_200 = make_front_3d(200);
+    let cache_3d_200 = Ehvi3dCache::new(&front_3d_200, ref_3d, senses_3d).unwrap();
+
+    measure("ehvi/3d_uncached_p200", 1, || {
+        ehvi_3d(
+            black_box(mean_3d),
+            black_box(std_3d),
+            black_box(&front_3d_200),
+            ref_3d,
+            senses_3d,
+        )
+        .unwrap()
+    });
+    measure("ehvi/3d_cached_p200", 1, || {
+        cache_3d_200
+            .evaluate(black_box(mean_3d), black_box(std_3d))
+            .unwrap()
+    });
+    measure("ehvi/3d_cached_grad_p200", 1, || {
+        cache_3d_200
+            .evaluate_with_gradient(black_box(mean_3d), black_box(std_3d))
+            .unwrap()
+    });
+
+    let mut qws = QnehviWorkspace::new(3, 4, 64, 0xCAFE_BABE).unwrap();
+    let q_means = [
+        [0.62, 0.68, 0.60],
+        [0.70, 0.58, 0.66],
+        [0.55, 0.72, 0.64],
+        [0.64, 0.64, 0.72],
+    ];
+    let q_stds = [[0.18, 0.18, 0.18]; 4];
+
+    measure("ehvi/3d_qnehvi_ws_p50_q4", 64, || {
+        cache_3d_50
+            .qnehvi_with_workspace(black_box(&q_means), black_box(&q_stds), black_box(&mut qws))
+            .unwrap()
     });
 }
 
@@ -933,6 +1115,7 @@ fn main() {
     odd_tails();
     streaming_dram();
     qmc_and_gek();
+    ehvi();
     polynomials_and_ad();
     interpolation();
     intervals();

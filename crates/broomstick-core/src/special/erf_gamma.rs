@@ -7,7 +7,7 @@
 
 use crate::compensated::{DD_LN_2, DD_PI, DoubleDouble, two_prod};
 use crate::scaled::{decompose, scale_pow2};
-use crate::{Elementary, Float, One, Zero};
+use crate::{Elementary, Float, One};
 
 /// Exact 106-bit `sqrt(2)`.
 const DD_SQRT_2: DoubleDouble =
@@ -172,21 +172,73 @@ const X_SQRT_PI_ERFCX_4_TO_12_CHEB: [f64; 18] = [
     -1.103_432_954_413_646_4e-20,
 ];
 
-/// Evaluate a Chebyshev series on `[-1, 1]` using `DoubleDouble` arithmetic
-/// when high precision is needed for subtracting `1 - erf(x)`.
-fn cheb_dd(coeffs: &[f64], s: DoubleDouble) -> DoubleDouble {
-    let two_s = s.shifted(1);
-    let mut b1 = DoubleDouble::ZERO;
-    let mut b2 = DoubleDouble::ZERO;
+/// Evaluate `ERF_OVER_X_CHEB` on `[-1, 1]` using hybrid `f64`/`DoubleDouble`
+/// Clenshaw recurrence: terms `k >= 4` have `|c_k| < 3e-5` so plain `f64` FMA
+/// yields > 65 bits of precision, while the final 4 terms use `DoubleDouble`.
+#[inline]
+fn cheb_erf_unit_dd(s: DoubleDouble) -> DoubleDouble {
+    let sf = s.rounded();
+    let two_sf = sf + sf;
+    let mut b1f = 0.0_f64;
+    let mut b2f = 0.0_f64;
 
-    for &c in coeffs[1..].iter().rev() {
+    for &c in ERF_OVER_X_CHEB[4..].iter().rev() {
+        let b0f = crate::Arithmetic::mul_add(two_sf, b1f, c - b2f);
+        b2f = b1f;
+        b1f = b0f;
+    }
+
+    let two_s = s.shifted(1);
+    let mut b1 = DoubleDouble::from(b1f);
+    let mut b2 = DoubleDouble::from(b2f);
+
+    for &c in ERF_OVER_X_CHEB[1..4].iter().rev() {
         let b0 = two_s * b1 - b2 + DoubleDouble::from(c);
 
         b2 = b1;
         b1 = b0;
     }
 
-    s * b1 - b2 + DoubleDouble::from(coeffs[0])
+    s * b1 - b2 + DoubleDouble::from(ERF_OVER_X_CHEB[0])
+}
+
+/// Hybrid FMA/compensated Clenshaw evaluation for well-conditioned rapidly
+/// decaying Chebyshev expansions (`erfcx` on `[1, 4]` and `[4, 12]`): evaluates
+/// trailing terms `k >= 3` (`|c_k| < 4e-4`) in plain `f64` FMA and the final 3
+/// terms with error-free compensation, preserving `<= 1 ULP` accuracy.
+#[inline]
+fn cheb_hybrid_f64(coeffs: &[f64], s: f64) -> f64 {
+    let two_s = s + s;
+    let mut b1 = 0.0_f64;
+    let mut b2 = 0.0_f64;
+
+    for &c in coeffs[3..].iter().rev() {
+        let b0 = crate::Arithmetic::mul_add(two_s, b1, c - b2);
+        b2 = b1;
+        b1 = b0;
+    }
+
+    let mut e1 = 0.0_f64;
+    let mut e2 = 0.0_f64;
+
+    for &ck in coeffs[1..3].iter().rev() {
+        let (p, pi) = two_prod(two_s, b1);
+        let (s1, e_s1) = crate::compensated::two_sum(p, -b2);
+        let (b0, e_s2) = crate::compensated::two_sum(s1, ck);
+        let e0 = crate::Arithmetic::mul_add(two_s, e1, ((pi + e_s1) + e_s2) - e2);
+
+        b2 = b1;
+        e2 = e1;
+        b1 = b0;
+        e1 = e0;
+    }
+
+    let (p, pi) = two_prod(s, b1);
+    let (s1, e_s1) = crate::compensated::two_sum(p, -b2);
+    let (s2, e_s2) = crate::compensated::two_sum(s1, coeffs[0]);
+    let err = crate::Arithmetic::mul_add(s, e1, ((pi + e_s1) + e_s2) - e2);
+
+    s2 + err
 }
 
 /// Evaluate `erf(x)` for `0 <= x <= 1` with ~60+ bits of accuracy (returning a `DoubleDouble`)
@@ -195,7 +247,7 @@ fn erf_unit_dd(x: f64) -> DoubleDouble {
     let xd = DoubleDouble::from(x);
     let s = (xd * xd).shifted(1) - DoubleDouble::ONE;
 
-    xd * cheb_dd(&ERF_OVER_X_CHEB, s)
+    xd * cheb_erf_unit_dd(s)
 }
 
 /// Evaluate `erfcx(x) = exp(x^2) * erfc(x)` for `x >= 0`.
@@ -210,12 +262,12 @@ fn erfcx_nonneg_f64(x: f64) -> f64 {
     if x <= 4.0 {
         let s = (13.0 - 7.0 * x) / (3.0 * (x + 1.0));
 
-        return crate::poly::chebyshev_eval(&ERFCX_1_TO_4_CHEB, s);
+        return cheb_hybrid_f64(&ERFCX_1_TO_4_CHEB, s);
     }
 
     if x <= 12.0 {
         let s = (12.0 - 2.0 * x) / x;
-        let scaled = crate::poly::chebyshev_eval(&X_SQRT_PI_ERFCX_4_TO_12_CHEB, s);
+        let scaled = cheb_hybrid_f64(&X_SQRT_PI_ERFCX_4_TO_12_CHEB, s);
 
         return scaled / (x * SQRT_PI);
     }
@@ -239,7 +291,8 @@ fn erfcx_nonneg_f64(x: f64) -> f64 {
 fn exp_neg_sq_times(x: f64, scale: f64) -> f64 {
     let (x2_hi, x2_lo) = two_prod(x, x);
     let e_half = Elementary::exp(-0.5 * x2_hi);
-    let e_lo = Elementary::exp(-x2_lo);
+    // |x2_lo| <= 0.5 * ulp(x^2) < 1e-13 for x <= 27.3, so exp(-x2_lo) = 1 - x2_lo to > 80 bits.
+    let e_lo = 1.0 - x2_lo;
 
     ((e_half * scale) * e_lo) * e_half
 }
@@ -716,10 +769,11 @@ fn normal_cdf_f64(x: f64) -> f64 {
     let ax = x.abs();
 
     if ax <= core::f64::consts::SQRT_2 {
-        // Compute erf(x / sqrt(2)) using DoubleDouble argument so no precision is lost.
+        // 2 * (ax / sqrt(2))^2 - 1 = ax^2 - 1 exactly via two_prod(ax, ax).
+        let (x2_hi, x2_lo) = two_prod(ax, ax);
+        let s = DoubleDouble::new(x2_hi, x2_lo) - DoubleDouble::ONE;
         let z = DoubleDouble::from(ax) * DD_FRAC_1_SQRT_2;
-        let s = (z * z).shifted(1) - DoubleDouble::ONE;
-        let erf_z = z * cheb_dd(&ERF_OVER_X_CHEB, s);
+        let erf_z = z * cheb_erf_unit_dd(s);
         let half = DoubleDouble::from(0.5);
 
         return if x >= 0.0 {
@@ -734,7 +788,8 @@ fn normal_cdf_f64(x: f64) -> f64 {
     let ex = erfcx_nonneg_f64(z);
     let (x2_hi, x2_lo) = two_prod(ax, ax);
     let e_quarter = Elementary::exp(-0.25 * x2_hi);
-    let e_lo = Elementary::exp(-0.5 * x2_lo);
+    // |0.5 * x2_lo| < 1e-13 for |x| < 38.6, so exp(-0.5 * x2_lo) = 1 - 0.5 * x2_lo to > 80 bits.
+    let e_lo = 1.0 - 0.5 * x2_lo;
     let tail = ((0.5 * e_quarter) * (ex * e_lo)) * e_quarter;
 
     if x < 0.0 { tail } else { 1.0 - tail }
@@ -814,9 +869,10 @@ fn normal_inv_cdf_f64(p: f64) -> f64 {
         let mut x = (DoubleDouble::from(u0) * DD_SQRT_2).rounded();
 
         // One final Newton step in DoubleDouble to eliminate sqrt(2) rounding.
+        let (x2_hi, x2_lo) = two_prod(x, x);
+        let s = DoubleDouble::new(x2_hi, x2_lo) - DoubleDouble::ONE;
         let z = DoubleDouble::from(x) * DD_FRAC_1_SQRT_2;
-        let s = (z * z).shifted(1) - DoubleDouble::ONE;
-        let erf_z = z * cheb_dd(&ERF_OVER_X_CHEB, s);
+        let erf_z = z * cheb_erf_unit_dd(s);
         let err = (erf_z - DoubleDouble::from(ay)).rounded();
         let deriv = SQRT_2_OVER_PI * Elementary::exp(-0.5 * x * x);
 

@@ -6,6 +6,7 @@
 use crate::layout::Layout;
 
 #[kani::proof]
+#[kani::unwind(12)]
 fn verify_layout_bounds_and_injectivity_invariants() {
     let rows: usize = kani::any();
     let cols: usize = kani::any();
@@ -52,6 +53,7 @@ fn verify_layout_bounds_and_injectivity_invariants() {
 }
 
 #[kani::proof]
+#[kani::unwind(12)]
 fn verify_layout_reversals_and_quadrant_split_stay_in_bounds() {
     let rows: usize = kani::any();
     let cols: usize = kani::any();

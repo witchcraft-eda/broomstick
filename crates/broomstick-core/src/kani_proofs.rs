@@ -11,6 +11,7 @@ use crate::smooth::{
 };
 
 #[kani::proof]
+#[kani::unwind(6)]
 fn verify_two_sum_fast_two_sum_and_two_prod_safety() {
     let a: f64 = kani::any();
     let b: f64 = kani::any();
@@ -33,6 +34,7 @@ fn verify_two_sum_fast_two_sum_and_two_prod_safety() {
 }
 
 #[kani::proof]
+#[kani::unwind(6)]
 fn verify_double_double_add_and_mul_panic_freedom() {
     let a: f64 = kani::any();
     let b: f64 = kani::any();
@@ -53,6 +55,7 @@ fn verify_double_double_add_and_mul_panic_freedom() {
 }
 
 #[kani::proof]
+#[kani::unwind(6)]
 fn verify_double_single_roundtrip_and_arithmetic() {
     let x: f32 = kani::any();
     let y: f32 = kani::any();
@@ -76,6 +79,7 @@ fn verify_double_single_roundtrip_and_arithmetic() {
 }
 
 #[kani::proof]
+#[kani::unwind(6)]
 fn verify_scaled_arithmetic_and_shifts_never_panic() {
     let a: f64 = kani::any();
     let b: f64 = kani::any();

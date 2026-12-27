@@ -2,7 +2,7 @@ use broomstick_views::{MatrixView, MatrixViewMut, ShapeError, VectorView};
 
 use super::{
     EnclosureError, EnclosureScalar, Interval,
-    hardware::{Batch, Operation},
+    hardware::{Batch, OP_ADD, OP_DIV, OP_MUL, OP_SUB, Operation},
     kernel as k,
 };
 
@@ -44,11 +44,11 @@ fn binary<F: EnclosureScalar>(
     )
 }
 
-fn elementwise<F: EnclosureScalar>(
+#[inline(always)]
+fn elementwise<const OP: u8, F: EnclosureScalar>(
     left: &[Interval<F>],
     right: &[Interval<F>],
     output: &mut [Interval<F>],
-    op: Operation,
 ) -> Result<(), ShapeError> {
     lengths(left.len(), right.len())?;
     lengths(left.len(), output.len())?;
@@ -58,10 +58,7 @@ fn elementwise<F: EnclosureScalar>(
     }
 
     let batch = Batch::new();
-
-    for ((&a, &b), out) in left.iter().zip(right).zip(output) {
-        *out = binary(&batch, a, b, op);
-    }
+    batch.elementwise_slice::<OP, F>(left, right, output);
 
     Ok(())
 }
@@ -79,24 +76,24 @@ macro_rules! elementwise {
             right: &[Interval<F>],
             output: &mut [Interval<F>],
         ) -> Result<(), ShapeError> {
-            elementwise(left, right, output, Operation::$op)
+            elementwise::<$op, F>(left, right, output)
         }
     };
 }
 
 elementwise!(
     add_into,
-    Add,
+    OP_ADD,
     "Elementwise enclosing addition into existing storage."
 );
 elementwise!(
     sub_into,
-    Sub,
+    OP_SUB,
     "Elementwise enclosing subtraction into existing storage."
 );
 elementwise!(
     mul_into,
-    Mul,
+    OP_MUL,
     "Elementwise enclosing multiplication into existing storage."
 );
 
@@ -124,7 +121,7 @@ pub fn checked_div_into<F: EnclosureScalar>(
         }
     }
 
-    elementwise(left, right, output, Operation::Div)?;
+    elementwise::<OP_DIV, F>(left, right, output)?;
 
     Ok(())
 }
@@ -174,10 +171,7 @@ pub fn dot_view<F: EnclosureScalar>(
     Ok(left
         .iter()
         .zip(right.iter())
-        .fold(Interval::ZERO, |sum, (&a, &b)| {
-            let product = binary(&batch, a, b, Operation::Mul);
-            binary(&batch, sum, product, Operation::Add)
-        }))
+        .fold(Interval::ZERO, |sum, (&a, &b)| batch.mul_add(sum, a, b)))
 }
 
 /// Enclosing matrix product. Validate all dimensions before writing output.
@@ -212,8 +206,7 @@ pub fn gemm<F: EnclosureScalar>(
             let mut sum = Interval::ZERO;
 
             for k in 0..left.ncols() {
-                let product = binary(&batch, left[(r, k)], right[(k, c)], Operation::Mul);
-                sum = binary(&batch, sum, product, Operation::Add);
+                sum = batch.mul_add(sum, left[(r, k)], right[(k, c)]);
             }
 
             output[(r, c)] = sum;

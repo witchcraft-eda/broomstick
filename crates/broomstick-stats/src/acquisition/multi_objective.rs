@@ -75,6 +75,40 @@ struct Cell3d {
     upper_xy: [f64; 2],
 }
 
+/// Compact indexed 3D upper cell referencing deduplicated `x` / `y` tables
+/// (with sentinel index `xs.len()` / `ys.len()` representing `+∞`).
+#[derive(Clone, Copy, Debug)]
+struct IndexedCell3d {
+    lz: f64,
+    ix_lo: u32,
+    ix_hi: u32,
+    iy_lo: u32,
+    iy_hi: u32,
+}
+
+/// 1D closed-form truncated expected length $\Psi_1(l, +\infty; \mu, \sigma) = \mathbb{E}[\max(0, Y - l)]$
+/// and its exact partial derivatives $(\partial_\mu, \partial_\sigma)$ for $Y \sim \mathcal{N}(\mu, \sigma^2)$
+/// with precomputed `inv_std = 1.0 / std` (`std > 0`).
+#[inline]
+fn psi_1d_upper_inf_inv(l: f64, mean: f64, std: f64, inv_std: f64) -> (f64, f64, f64) {
+    let diff = mean - l;
+    let zl = diff * inv_std;
+
+    if zl <= -39.0 {
+        return (0.0, 0.0, 0.0);
+    }
+
+    if zl >= 39.0 {
+        return (diff, 1.0, 0.0);
+    }
+
+    let cdfl = normal_cdf(zl);
+    let pdfl = normal_pdf(zl);
+    let ei_l = (diff * cdfl + std * pdfl).max(0.0);
+
+    (ei_l, cdfl, pdfl)
+}
+
 /// 1D closed-form truncated expected length $\Psi_1(l, +\infty; \mu, \sigma) = \mathbb{E}[\max(0, Y - l)]$
 /// and its exact partial derivatives $(\partial_\mu, \partial_\sigma)$ for $Y \sim \mathcal{N}(\mu, \sigma^2)$.
 #[inline]
@@ -87,12 +121,7 @@ fn psi_1d_upper_inf(l: f64, mean: f64, std: f64) -> (f64, f64, f64) {
         };
     }
 
-    let zl = (mean - l) / std;
-    let cdfl = normal_cdf(zl);
-    let pdfl = normal_pdf(zl);
-    let ei_l = ((mean - l) * cdfl + std * pdfl).max(0.0);
-
-    (ei_l, cdfl, pdfl)
+    psi_1d_upper_inf_inv(l, mean, std, 1.0 / std)
 }
 
 /// 1D closed-form truncated expected length $\Psi_1(l, u; \mu, \sigma) = \mathbb{E}[\max(0, \min(Y, u) - l)]$
@@ -642,6 +671,30 @@ impl Ehvi2dCache {
         let mu = [self.signs[0] * mean[0], self.signs[1] * mean[1]];
         let mut total = 0.0_f64;
 
+        if std[0] > 0.0 && std[1] > 0.0 && !self.cells.is_empty() {
+            let inv_s0 = 1.0 / std[0];
+            let inv_s1 = 1.0 / std[1];
+            let mut prev_ei_x =
+                psi_1d_upper_inf_inv(self.cells[0].lower[0], mu[0], std[0], inv_s0).0;
+
+            for cell in &self.cells {
+                let next_ei_x = if cell.upper_x.is_infinite() {
+                    0.0
+                } else {
+                    psi_1d_upper_inf_inv(cell.upper_x, mu[0], std[0], inv_s0).0
+                };
+                let px = (prev_ei_x - next_ei_x).max(0.0);
+                prev_ei_x = next_ei_x;
+
+                if px > 0.0 {
+                    let py = psi_1d_upper_inf_inv(cell.lower[1], mu[1], std[1], inv_s1).0;
+                    total += px * py;
+                }
+            }
+
+            return Ok(total);
+        }
+
         for cell in &self.cells {
             let (px, _, _) = psi_1d(cell.lower[0], cell.upper_x, mu[0], std[0]);
             let (py, _, _) = psi_1d_upper_inf(cell.lower[1], mu[1], std[1]);
@@ -678,15 +731,42 @@ impl Ehvi2dCache {
         let mut d_mu = [0.0_f64; 2];
         let mut d_sd = [0.0_f64; 2];
 
-        for cell in &self.cells {
-            let (px, dpx_dm, dpx_ds) = psi_1d(cell.lower[0], cell.upper_x, mu[0], std[0]);
-            let (py, dpy_dm, dpy_ds) = psi_1d_upper_inf(cell.lower[1], mu[1], std[1]);
+        if std[0] > 0.0 && std[1] > 0.0 && !self.cells.is_empty() {
+            let inv_s0 = 1.0 / std[0];
+            let inv_s1 = 1.0 / std[1];
+            let mut prev_x = psi_1d_upper_inf_inv(self.cells[0].lower[0], mu[0], std[0], inv_s0);
 
-            total += px * py;
-            d_mu[0] += dpx_dm * py;
-            d_mu[1] += px * dpy_dm;
-            d_sd[0] += dpx_ds * py;
-            d_sd[1] += px * dpy_ds;
+            for cell in &self.cells {
+                let next_x = if cell.upper_x.is_infinite() {
+                    (0.0, 0.0, 0.0)
+                } else {
+                    psi_1d_upper_inf_inv(cell.upper_x, mu[0], std[0], inv_s0)
+                };
+                let px = (prev_x.0 - next_x.0).max(0.0);
+                let dpx_dm = prev_x.1 - next_x.1;
+                let dpx_ds = prev_x.2 - next_x.2;
+                prev_x = next_x;
+
+                let (py, dpy_dm, dpy_ds) =
+                    psi_1d_upper_inf_inv(cell.lower[1], mu[1], std[1], inv_s1);
+
+                total += px * py;
+                d_mu[0] += dpx_dm * py;
+                d_mu[1] += px * dpy_dm;
+                d_sd[0] += dpx_ds * py;
+                d_sd[1] += px * dpy_ds;
+            }
+        } else {
+            for cell in &self.cells {
+                let (px, dpx_dm, dpx_ds) = psi_1d(cell.lower[0], cell.upper_x, mu[0], std[0]);
+                let (py, dpy_dm, dpy_ds) = psi_1d_upper_inf(cell.lower[1], mu[1], std[1]);
+
+                total += px * py;
+                d_mu[0] += dpx_dm * py;
+                d_mu[1] += px * dpy_dm;
+                d_sd[0] += dpx_ds * py;
+                d_sd[1] += px * dpy_ds;
+            }
         }
 
         Ok(EhviValue {
@@ -700,11 +780,24 @@ impl Ehvi2dCache {
     /// maximization coordinates) clipped against the cached non-dominated strips.
     #[inline]
     fn hvi_batch_max(&self, samples_max: &[[f64; 2]], active: &mut [[f64; 2]]) -> f64 {
+        let mut max_y0 = f64::NEG_INFINITY;
+        let mut max_y1 = f64::NEG_INFINITY;
+
+        for &[y0, y1] in samples_max {
+            max_y0 = max_y0.max(y0);
+            max_y1 = max_y1.max(y1);
+        }
+
         let mut hvi = 0.0_f64;
 
         for cell in &self.cells {
             let lx = cell.lower[0];
             let ly = cell.lower[1];
+
+            if max_y0 <= lx || max_y1 <= ly {
+                continue;
+            }
+
             let ux = cell.upper_x;
             let mut count = 0_usize;
 
@@ -864,10 +957,17 @@ pub struct Ehvi3dCache {
     signs: [f64; 3],
     hypervolume: f64,
     cells: Vec<Cell3d>,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    indexed: Vec<IndexedCell3d>,
 }
 
 #[cfg(feature = "alloc")]
 impl Ehvi3dCache {
+    /// Stack-table capacity for zero-allocation deduplicated 1D coordinate lookups
+    /// during [`Self::evaluate`] and [`Self::evaluate_with_gradient`].
+    const STACK_COORD_CAP: usize = 512;
+
     /// Construct a 3D non-dominated box-decomposition cache for `pareto_front`
     /// above `reference` under `senses` in $O(P \log P)$ time.
     ///
@@ -903,18 +1003,75 @@ impl Ehvi3dCache {
             }
         }
 
+        let canon = |v: f64| if v == 0.0 { 0.0 } else { v };
         let mut cells = Vec::with_capacity(2 * above.len() + 1);
+        let mut xs = Vec::with_capacity(above.len() + 2);
+        let mut ys = Vec::with_capacity(above.len() + 2);
         let hypervolume = sweep_3d_descending_z(&mut above, r, |lx, ux, ly, uy, lz| {
+            let lx = canon(lx);
+            let ly = canon(ly);
+            let ux = canon(ux);
+            let uy = canon(uy);
+
+            xs.push(lx);
+
+            if ux.is_finite() {
+                xs.push(ux);
+            }
+
+            ys.push(ly);
+
+            if uy.is_finite() {
+                ys.push(uy);
+            }
+
             cells.push(Cell3d {
                 lower: [lx, ly, lz],
                 upper_xy: [ux, uy],
             });
         });
 
+        xs.sort_unstable_by(f64::total_cmp);
+        xs.dedup_by(|a, b| a.total_cmp(b).is_eq());
+        ys.sort_unstable_by(f64::total_cmp);
+        ys.dedup_by(|a, b| a.total_cmp(b).is_eq());
+
+        let inf_x = xs.len() as u32;
+        let inf_y = ys.len() as u32;
+        let mut indexed = Vec::with_capacity(cells.len());
+
+        for c in &cells {
+            let ix_lo = xs.binary_search_by(|v| v.total_cmp(&c.lower[0])).unwrap() as u32;
+            let ix_hi = if c.upper_xy[0].is_finite() {
+                xs.binary_search_by(|v| v.total_cmp(&c.upper_xy[0]))
+                    .unwrap() as u32
+            } else {
+                inf_x
+            };
+            let iy_lo = ys.binary_search_by(|v| v.total_cmp(&c.lower[1])).unwrap() as u32;
+            let iy_hi = if c.upper_xy[1].is_finite() {
+                ys.binary_search_by(|v| v.total_cmp(&c.upper_xy[1]))
+                    .unwrap() as u32
+            } else {
+                inf_y
+            };
+
+            indexed.push(IndexedCell3d {
+                lz: c.lower[2],
+                ix_lo,
+                ix_hi,
+                iy_lo,
+                iy_hi,
+            });
+        }
+
         Ok(Self {
             signs,
             hypervolume,
             cells,
+            xs,
+            ys,
+            indexed,
         })
     }
 
@@ -947,6 +1104,54 @@ impl Ehvi3dCache {
             self.signs[1] * mean[1],
             self.signs[2] * mean[2],
         ];
+
+        let nx = self.xs.len();
+        let ny = self.ys.len();
+
+        if std[0] > 0.0 && std[1] > 0.0 && nx < Self::STACK_COORD_CAP && ny < Self::STACK_COORD_CAP
+        {
+            let inv_s0 = 1.0 / std[0];
+            let inv_s1 = 1.0 / std[1];
+            let mut ei_x = [0.0_f64; Self::STACK_COORD_CAP];
+            let mut ei_y = [0.0_f64; Self::STACK_COORD_CAP];
+
+            for (dst, &x) in ei_x[..nx].iter_mut().zip(&self.xs) {
+                *dst = psi_1d_upper_inf_inv(x, mu[0], std[0], inv_s0).0;
+            }
+
+            for (dst, &y) in ei_y[..ny].iter_mut().zip(&self.ys) {
+                *dst = psi_1d_upper_inf_inv(y, mu[1], std[1], inv_s1).0;
+            }
+
+            // Sentinel slots `ei_x[nx]` and `ei_y[ny]` remain 0.0 for `+∞` upper bounds.
+            let mut total = 0.0_f64;
+            let mut last_lz = f64::NAN;
+            let mut pz = 0.0_f64;
+            let inv_s2 = if std[2] > 0.0 { 1.0 / std[2] } else { 0.0 };
+
+            for c in &self.indexed {
+                let lz = c.lz;
+
+                if lz != last_lz {
+                    last_lz = lz;
+                    pz = if std[2] > 0.0 {
+                        psi_1d_upper_inf_inv(lz, mu[2], std[2], inv_s2).0
+                    } else {
+                        psi_1d_upper_inf(lz, mu[2], 0.0).0
+                    };
+                }
+
+                if pz == 0.0 {
+                    continue;
+                }
+
+                let px = (ei_x[c.ix_lo as usize] - ei_x[c.ix_hi as usize]).max(0.0);
+                let py = (ei_y[c.iy_lo as usize] - ei_y[c.iy_hi as usize]).max(0.0);
+                total += px * py * pz;
+            }
+
+            return Ok(total);
+        }
 
         let mut total = 0.0_f64;
         let mut last_lz = f64::NAN;
@@ -994,36 +1199,103 @@ impl Ehvi3dCache {
             self.signs[2] * mean[2],
         ];
 
+        let nx = self.xs.len();
+        let ny = self.ys.len();
         let mut total = 0.0_f64;
         let mut d_mu = [0.0_f64; 3];
         let mut d_sd = [0.0_f64; 3];
-        let mut last_lz = f64::NAN;
-        let mut pz = 0.0_f64;
-        let mut dpz_dm = 0.0_f64;
-        let mut dpz_ds = 0.0_f64;
 
-        for cell in &self.cells {
-            let lz = cell.lower[2];
+        if std[0] > 0.0 && std[1] > 0.0 && nx < Self::STACK_COORD_CAP && ny < Self::STACK_COORD_CAP
+        {
+            let inv_s0 = 1.0 / std[0];
+            let inv_s1 = 1.0 / std[1];
+            let mut tbl_x = [(0.0_f64, 0.0_f64, 0.0_f64); Self::STACK_COORD_CAP];
+            let mut tbl_y = [(0.0_f64, 0.0_f64, 0.0_f64); Self::STACK_COORD_CAP];
 
-            if lz != last_lz {
-                last_lz = lz;
-                (pz, dpz_dm, dpz_ds) = psi_1d_upper_inf(lz, mu[2], std[2]);
+            for (dst, &x) in tbl_x[..nx].iter_mut().zip(&self.xs) {
+                *dst = psi_1d_upper_inf_inv(x, mu[0], std[0], inv_s0);
             }
 
-            if pz == 0.0 && dpz_dm == 0.0 && dpz_ds == 0.0 {
-                continue;
+            for (dst, &y) in tbl_y[..ny].iter_mut().zip(&self.ys) {
+                *dst = psi_1d_upper_inf_inv(y, mu[1], std[1], inv_s1);
             }
 
-            let (px, dpx_dm, dpx_ds) = psi_1d(cell.lower[0], cell.upper_xy[0], mu[0], std[0]);
-            let (py, dpy_dm, dpy_ds) = psi_1d(cell.lower[1], cell.upper_xy[1], mu[1], std[1]);
+            let mut last_lz = f64::NAN;
+            let mut pz = 0.0_f64;
+            let mut dpz_dm = 0.0_f64;
+            let mut dpz_ds = 0.0_f64;
+            let inv_s2 = if std[2] > 0.0 { 1.0 / std[2] } else { 0.0 };
 
-            total += px * py * pz;
-            d_mu[0] += dpx_dm * py * pz;
-            d_mu[1] += px * dpy_dm * pz;
-            d_mu[2] += px * py * dpz_dm;
-            d_sd[0] += dpx_ds * py * pz;
-            d_sd[1] += px * dpy_ds * pz;
-            d_sd[2] += px * py * dpz_ds;
+            for c in &self.indexed {
+                let lz = c.lz;
+
+                if lz != last_lz {
+                    last_lz = lz;
+                    (pz, dpz_dm, dpz_ds) = if std[2] > 0.0 {
+                        psi_1d_upper_inf_inv(lz, mu[2], std[2], inv_s2)
+                    } else {
+                        psi_1d_upper_inf(lz, mu[2], 0.0)
+                    };
+                }
+
+                if pz == 0.0 && dpz_dm == 0.0 && dpz_ds == 0.0 {
+                    continue;
+                }
+
+                let xl = tbl_x[c.ix_lo as usize];
+                let xu = tbl_x[c.ix_hi as usize];
+                let yl = tbl_y[c.iy_lo as usize];
+                let yu = tbl_y[c.iy_hi as usize];
+
+                let px = (xl.0 - xu.0).max(0.0);
+                let dpx_dm = xl.1 - xu.1;
+                let dpx_ds = xl.2 - xu.2;
+
+                let py = (yl.0 - yu.0).max(0.0);
+                let dpy_dm = yl.1 - yu.1;
+                let dpy_ds = yl.2 - yu.2;
+
+                let py_pz = py * pz;
+                let px_pz = px * pz;
+                let px_py = px * py;
+
+                total += px_py * pz;
+                d_mu[0] += dpx_dm * py_pz;
+                d_mu[1] += dpy_dm * px_pz;
+                d_mu[2] += px_py * dpz_dm;
+                d_sd[0] += dpx_ds * py_pz;
+                d_sd[1] += dpy_ds * px_pz;
+                d_sd[2] += px_py * dpz_ds;
+            }
+        } else {
+            let mut last_lz = f64::NAN;
+            let mut pz = 0.0_f64;
+            let mut dpz_dm = 0.0_f64;
+            let mut dpz_ds = 0.0_f64;
+
+            for cell in &self.cells {
+                let lz = cell.lower[2];
+
+                if lz != last_lz {
+                    last_lz = lz;
+                    (pz, dpz_dm, dpz_ds) = psi_1d_upper_inf(lz, mu[2], std[2]);
+                }
+
+                if pz == 0.0 && dpz_dm == 0.0 && dpz_ds == 0.0 {
+                    continue;
+                }
+
+                let (px, dpx_dm, dpx_ds) = psi_1d(cell.lower[0], cell.upper_xy[0], mu[0], std[0]);
+                let (py, dpy_dm, dpy_ds) = psi_1d(cell.lower[1], cell.upper_xy[1], mu[1], std[1]);
+
+                total += px * py * pz;
+                d_mu[0] += dpx_dm * py * pz;
+                d_mu[1] += px * dpy_dm * pz;
+                d_mu[2] += px * py * dpz_dm;
+                d_sd[0] += dpx_ds * py * pz;
+                d_sd[1] += px * dpy_ds * pz;
+                d_sd[2] += px * py * dpz_ds;
+            }
         }
 
         Ok(EhviValue {
@@ -1047,12 +1319,27 @@ impl Ehvi3dCache {
         active: &mut [[f64; 3]],
         skyline: &mut [[f64; 2]],
     ) -> f64 {
+        let mut max_y0 = f64::NEG_INFINITY;
+        let mut max_y1 = f64::NEG_INFINITY;
+        let mut max_y2 = f64::NEG_INFINITY;
+
+        for &[y0, y1, y2] in samples_max {
+            max_y0 = max_y0.max(y0);
+            max_y1 = max_y1.max(y1);
+            max_y2 = max_y2.max(y2);
+        }
+
         let mut hvi = 0.0_f64;
 
         for cell in &self.cells {
             let lx = cell.lower[0];
             let ly = cell.lower[1];
             let lz = cell.lower[2];
+
+            if max_y2 <= lz || max_y0 <= lx || max_y1 <= ly {
+                continue;
+            }
+
             let ux = cell.upper_xy[0];
             let uy = cell.upper_xy[1];
             let mut count = 0_usize;

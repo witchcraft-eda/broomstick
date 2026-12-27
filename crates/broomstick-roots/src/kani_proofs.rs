@@ -45,6 +45,7 @@ fn verify_midpoint_strictly_inside_nonadjacent_bracket_f32() {
 
 #[cfg(all(feature = "interval", feature = "alloc"))]
 #[kani::proof]
+#[kani::unwind(56)]
 fn verify_krawczyk_strict_interior_subset_implies_contraction_2d() {
     use broomstick_interval::Interval;
 

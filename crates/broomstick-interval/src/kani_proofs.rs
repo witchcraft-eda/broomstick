@@ -37,6 +37,7 @@ fn verify_interval_construction_rejects_nan_and_reversed() {
 }
 
 #[kani::proof]
+#[kani::unwind(28)]
 fn verify_interval_add_sub_mul_containment_f32() {
     let x: f32 = kani::any();
     let y: f32 = kani::any();
@@ -78,6 +79,7 @@ fn verify_interval_add_sub_mul_containment_f32() {
 }
 
 #[kani::proof]
+#[kani::unwind(28)]
 fn verify_interval_checked_div_and_div_split_containment_f32() {
     let x: f32 = kani::any();
     let y: f32 = kani::any();
@@ -114,6 +116,7 @@ fn verify_interval_checked_div_and_div_split_containment_f32() {
 }
 
 #[kani::proof]
+#[kani::unwind(28)]
 fn verify_taylor_model_dependency_cancellation_and_enclosure_f32() {
     let a: f32 = kani::any();
     let b: f32 = kani::any();
@@ -137,6 +140,7 @@ fn verify_taylor_model_dependency_cancellation_and_enclosure_f32() {
 
 #[cfg(feature = "alloc")]
 #[kani::proof]
+#[kani::unwind(28)]
 fn verify_multi_taylor_dependency_and_remainder_soundness_f32() {
     use crate::multi_taylor::MultiTaylorModel;
 

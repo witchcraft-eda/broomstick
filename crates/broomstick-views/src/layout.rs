@@ -218,6 +218,7 @@ impl Layout {
     }
 
     /// The main diagonal, represented as a single column.
+    #[inline]
     pub fn diagonal(self) -> Self {
         let rows = self.rows().min(self.cols());
 
@@ -235,6 +236,7 @@ impl Layout {
     }
 
     /// Reverse row order. The returned offset locates the new logical origin.
+    #[inline]
     pub fn reverse_rows(self) -> (isize, Self) {
         let row = self.row_stride();
         let shift = if self.is_empty() || self.rows() <= 1 {
@@ -253,6 +255,7 @@ impl Layout {
     }
 
     /// Reverse column order and return the new origin offset.
+    #[inline]
     pub fn reverse_cols(self) -> (isize, Self) {
         let (shift, layout) = self.transpose().reverse_rows();
         (shift, layout.transpose())
@@ -263,6 +266,7 @@ impl Layout {
     /// # Errors
     ///
     /// Rejects an invalid axis or a split beyond the end of that axis.
+    #[inline]
     pub fn split(self, axis: usize, at: usize) -> Result<[(isize, Self); 2], ShapeError> {
         let len = match axis {
             0 => self.rows(),
@@ -304,6 +308,7 @@ impl Layout {
     /// # Errors
     ///
     /// Rejects reversed or out-of-bounds ranges, zero steps and overflowing offsets or strides.
+    #[inline]
     pub fn slice(
         self,
         rows: Range<usize>,

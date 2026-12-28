@@ -26,6 +26,8 @@ mod scalar;
 
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 mod neon;
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+mod neon_f64;
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(miri)))]
 mod wasm;
@@ -625,6 +627,136 @@ mod tests {
                     p32_cos[i].to_bits(),
                     "cos_f32 len={len} i={i}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn simd_elem_f64_bit_exact_across_multi_tile_regime_and_boundary_transitions() {
+        // Arrange: 2059 elements (> 2 × 1024-element L1 tiles + partial tail) mixing
+        // all-small chunks, mixed small/medium chunks, mid-word edge/NaN breaks,
+        // and IEEE-754 hi32 boundary values (`0.6`, `0x3fe3_3333_ffff_ffff`, `19.1`, `20.0`,
+        // `708.0`, `524_288.0`, `MIN_POSITIVE`, largest subnormal, `-0.0`, `±∞`, `NaN`).
+        let len = 2059;
+        let mut signed = vec![0.0_f64; len];
+        let mut pos = vec![0.0_f64; len];
+        let tanh_boundary_vals = [
+            -0.0_f64,
+            0.0,
+            f64::from_bits(1),
+            0.6_f64.next_down(),
+            0.6,
+            0.6_f64.next_up(),
+            f64::from_bits(0x3fe3_3333_ffff_ffff),
+            -f64::from_bits(0x3fe3_3333_ffff_ffff),
+            19.1,
+            20.0_f64.next_down(),
+            20.0,
+            -20.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            708.0_f64.next_down(),
+            708.0,
+            524_288.0_f64.next_down(),
+            524_288.0,
+        ];
+
+        for i in 0..len {
+            let chunk = i / 8;
+            let lane = i % 8;
+
+            signed[i] = match chunk % 16 {
+                // All-small chunk (< 0.6) mid-word.
+                5 => ((lane as f64) - 3.5) * 0.14,
+                // Mid-word edge/saturation/NaN break inside the same 16-chunk mask word.
+                6 => tanh_boundary_vals[(chunk + lane) % tanh_boundary_vals.len()],
+                // Boundary `hi32 == 0x3fe3_3333` with `|x| > 0.6` mixed with `|x| <= 0.6`.
+                11 => {
+                    if lane % 2 == 0 {
+                        0.6_f64.next_up() * if lane == 2 { -1.0 } else { 1.0 }
+                    } else {
+                        0.6 * if lane == 3 { -1.0 } else { 1.0 }
+                    }
+                }
+                // Mixed medium + sparse small values.
+                _ => {
+                    if (i * 17 + 3) % 11 == 0 {
+                        ((lane as f64) - 3.5) * 0.15
+                    } else {
+                        let mag = 0.7 + ((i * 31) % 180) as f64 * 0.1;
+                        if i % 2 == 0 { mag } else { -mag }
+                    }
+                }
+            };
+
+            pos[i] = match i % 29 {
+                0 => f64::MIN_POSITIVE,
+                1 => f64::from_bits(0x000f_ffff_ffff_ffff),
+                2 => f64::MAX,
+                3 => 0.0,
+                4 => -1.0,
+                5 => f64::INFINITY,
+                6 => f64::NAN,
+                _ => 0.01 + ((i * 37) % 1000) as f64 * 0.073,
+            };
+        }
+
+        let mut s_out = vec![0.0_f64; len];
+        let mut p_out = vec![0.0_f64; len];
+        let mut s_cos = vec![0.0_f64; len];
+        let mut p_cos = vec![0.0_f64; len];
+
+        // Act & Assert: every finite and non-NaN bit must match portable bit-for-bit.
+        for (name, inp, f_simd, f_port) in [
+            (
+                "exp_f64",
+                &signed[..],
+                backend::exp_f64 as fn(&[f64], &mut [f64]),
+                portable::exp_f64 as fn(&[f64], &mut [f64]),
+            ),
+            (
+                "ln_f64",
+                &pos[..],
+                backend::ln_f64 as fn(&[f64], &mut [f64]),
+                portable::ln_f64 as fn(&[f64], &mut [f64]),
+            ),
+            (
+                "tanh_f64",
+                &signed[..],
+                backend::tanh_f64 as fn(&[f64], &mut [f64]),
+                portable::tanh_f64 as fn(&[f64], &mut [f64]),
+            ),
+        ] {
+            f_simd(inp, &mut s_out);
+            f_port(inp, &mut p_out);
+
+            for i in 0..len {
+                assert_eq!(s_out[i].is_nan(), p_out[i].is_nan(), "{name} nan at i={i}");
+
+                if !s_out[i].is_nan() {
+                    assert_eq!(
+                        s_out[i].to_bits(),
+                        p_out[i].to_bits(),
+                        "{name} bit mismatch at i={i} x={:?}: simd={:?} port={:?}",
+                        inp[i],
+                        s_out[i],
+                        p_out[i]
+                    );
+                }
+            }
+        }
+
+        backend::sin_cos_f64(&signed, &mut s_out, &mut s_cos);
+        portable::sin_cos_f64(&signed, &mut p_out, &mut p_cos);
+
+        for i in 0..len {
+            assert_eq!(s_out[i].is_nan(), p_out[i].is_nan(), "sin nan at i={i}");
+            assert_eq!(s_cos[i].is_nan(), p_cos[i].is_nan(), "cos nan at i={i}");
+
+            if !s_out[i].is_nan() {
+                assert_eq!(s_out[i].to_bits(), p_out[i].to_bits(), "sin bit at i={i}");
+                assert_eq!(s_cos[i].to_bits(), p_cos[i].to_bits(), "cos bit at i={i}");
             }
         }
     }

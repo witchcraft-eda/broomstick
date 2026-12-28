@@ -100,54 +100,14 @@ impl NeonF64 {
 
     #[inline(always)]
     fn frexp_sqrt2(self) -> (Self, Self) {
-        // SAFETY: NEON bitwise IEEE-754 exponent and mantissa decomposition.
-        unsafe {
-            let bits = vreinterpretq_u64_f64(self.0);
-            let e_bits = vorrq_u64(vshrq_n_u64::<52>(bits), vdupq_n_u64(0x4330_0000_0000_0000));
-            let mut ef = vsubq_f64(
-                vreinterpretq_f64_u64(e_bits),
-                vdupq_n_f64(4_503_599_627_371_519.0),
-            );
-            let m_bits = vorrq_u64(
-                vandq_u64(bits, vdupq_n_u64(0x000f_ffff_ffff_ffff)),
-                vdupq_n_u64(0x3ff0_0000_0000_0000),
-            );
-            let mut m = vreinterpretq_f64_u64(m_bits);
-            let gt = vcgtq_f64(m, vdupq_n_f64(core::f64::consts::SQRT_2));
-
-            m = vbslq_f64(gt, vmulq_f64(m, vdupq_n_f64(0.5)), m);
-            ef = vbslq_f64(gt, vaddq_f64(ef, vdupq_n_f64(1.0)), ef);
-
-            (Self(ef), Self(m))
-        }
+        let (ef, m) = super::neon_f64::frexp_sqrt2_neon(self.0);
+        (Self(ef), Self(m))
     }
 
     #[inline(always)]
     fn sin_cos_quadrant(k: Self, s: Self, c: Self) -> (Self, Self) {
-        // SAFETY: Extract `q = k mod 4` from `k + 1.5 * 2^52` and apply swap/sign flips.
-        unsafe {
-            let q = vandq_u64(
-                vreinterpretq_u64_f64(vaddq_f64(k.0, vdupq_n_f64(6_755_399_441_055_744.0))),
-                vdupq_n_u64(3),
-            );
-            let swap = vtstq_u64(q, vdupq_n_u64(1));
-            let sin_base = vbslq_f64(swap, c.0, s.0);
-            let cos_base = vbslq_f64(swap, s.0, c.0);
-            let sin_sign = vshlq_n_u64::<62>(vandq_u64(q, vdupq_n_u64(2)));
-            let cos_sign =
-                vshlq_n_u64::<62>(vandq_u64(vaddq_u64(q, vdupq_n_u64(1)), vdupq_n_u64(2)));
-
-            (
-                Self(vreinterpretq_f64_u64(veorq_u64(
-                    vreinterpretq_u64_f64(sin_base),
-                    sin_sign,
-                ))),
-                Self(vreinterpretq_f64_u64(veorq_u64(
-                    vreinterpretq_u64_f64(cos_base),
-                    cos_sign,
-                ))),
-            )
-        }
+        let (sv, cv) = super::neon_f64::sin_cos_quadrant_neon(k.0, s.0, c.0);
+        (Self(sv), Self(cv))
     }
 
     #[inline(always)]
@@ -392,5 +352,16 @@ impl NeonF32 {
     }
 }
 
-impl_elem_f64_kernels!(NeonF64, pub(super));
+#[allow(dead_code)]
+mod generic_f64 {
+    use super::NeonF64;
+
+    impl_elem_f64_kernels!(NeonF64, pub(in crate::elem));
+}
+
+pub(super) use super::neon_f64::{exp_f64, ln_f64, sin_cos_f64, tanh_f64};
+pub(super) use generic_f64::{
+    expm1_f64, limexp_f64, ln_1p_f64, recip_sqrt_f64, softplus_f64, sqrt_f64,
+};
+
 impl_elem_f32_kernels!(NeonF32, pub(super));

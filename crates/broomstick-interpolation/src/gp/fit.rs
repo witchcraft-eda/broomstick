@@ -60,15 +60,6 @@ pub(super) fn cholesky_lower_into(n: usize, a: &[f64], l: &mut [f64]) -> Result<
     Ok(())
 }
 
-/// Cholesky decomposition $A = L L^\top$ for an `n × n` SPD matrix stored row-major.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn cholesky_lower(n: usize, a: &[f64]) -> Result<Vec<f64>, Error> {
-    let mut l = vec![0.0_f64; n * n];
-    cholesky_lower_into(n, a, &mut l)?;
-    Ok(l)
-}
-
 #[inline]
 pub(super) fn fill_inv_chol_diag(n: usize, chol_l: &[f64], out: &mut [f64]) {
     for (i, slot) in out[..n].iter_mut().enumerate() {

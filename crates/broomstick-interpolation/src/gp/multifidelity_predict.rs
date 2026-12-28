@@ -7,8 +7,8 @@ use broomstick_core::{Arithmetic as _, Elementary as _, Float as _};
 use crate::Error;
 
 use super::fit::{build_lml_weight_matrix_into, inv_chol_diag, solve_lower, solve_upper_transpose};
-use super::kernel::{GekLmlScratch, KernelFamily};
-use super::multifidelity::{MultiFidelityGek, MultiFidelityLmlGradient};
+use super::kernel::{GekLmlBlockSpec, GekLmlScratch, PrecomputedKernel};
+use super::multifidelity::{MfDataView, MfModelParams, MultiFidelityGek, MultiFidelityLmlGradient};
 use super::{GpKernel, GpLmlGradient, GpPrediction, GpPredictionWithGradient};
 
 pub(super) struct MfLmlScalarGrads {
@@ -21,37 +21,34 @@ pub(super) struct MfLmlScalarGrads {
     pub(super) high_d_gnoise: f64,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_mf_lml_gradient_into(
-    dim: usize,
-    n_low: usize,
-    n_high: usize,
-    low_has_grad: bool,
-    high_has_grad: bool,
-    rho: f64,
+    data: MfDataView<'_>,
+    params: MfModelParams<'_>,
     low_prior_mean: f64,
-    low_family: KernelFamily,
-    low_var: f64,
-    low_is_ard: bool,
-    low_inv_l: &[f64],
-    low_inv_l2: &[f64],
-    disc_family: KernelFamily,
-    disc_var: f64,
-    disc_is_ard: bool,
-    disc_inv_l: &[f64],
-    disc_inv_l2: &[f64],
-    low_value_noise: f64,
-    low_grad_noise: f64,
-    high_value_noise: f64,
-    high_grad_noise: f64,
-    low_points: &[f64],
-    high_points: &[f64],
     alpha: &[f64],
     w: &[f64],
     scratch: &mut GekLmlScratch,
-    low_d_ls: &mut [f64],
-    disc_d_ls: &mut [f64],
+    (low_d_ls, disc_d_ls): (&mut [f64], &mut [f64]),
 ) -> MfLmlScalarGrads {
+    let MfDataView {
+        dim,
+        n_low,
+        n_high,
+        low_has_grad,
+        high_has_grad,
+        low_points,
+        high_points,
+        ..
+    } = data;
+    let MfModelParams {
+        low: low_kern,
+        disc: disc_kern,
+        rho,
+        low_value_noise,
+        low_grad_noise,
+        high_value_noise,
+        high_grad_noise,
+    } = params;
     let full_s = dim + 1;
     let s_low = if low_has_grad { full_s } else { 1 };
     let s_high = if high_has_grad { full_s } else { 1 };
@@ -112,20 +109,18 @@ pub(super) fn compute_mf_lml_gradient_into(
             let sym = if i == j { 1.0 } else { 2.0 };
 
             let dot = GpKernel::accumulate_gek_lml_block(
-                low_family,
-                low_var,
-                low_is_ard,
-                low_inv_l,
-                low_inv_l2,
+                low_kern,
                 pi,
                 pj,
                 w,
-                m,
-                row0,
-                col0,
-                low_has_grad,
-                low_has_grad,
-                sym,
+                GekLmlBlockSpec {
+                    w_stride: m,
+                    row0,
+                    col0,
+                    has_row_grad: low_has_grad,
+                    has_col_grad: low_has_grad,
+                    scale: sym,
+                },
                 low_d_ls,
                 scratch,
             );
@@ -144,20 +139,18 @@ pub(super) fn compute_mf_lml_gradient_into(
             let col0 = m_low + j * s_high;
 
             let dot = GpKernel::accumulate_gek_lml_block(
-                low_family,
-                low_var,
-                low_is_ard,
-                low_inv_l,
-                low_inv_l2,
+                low_kern,
                 pi,
                 pj,
                 w,
-                m,
-                row0,
-                col0,
-                low_has_grad,
-                high_has_grad,
-                2.0 * rho,
+                GekLmlBlockSpec {
+                    w_stride: m,
+                    row0,
+                    col0,
+                    has_row_grad: low_has_grad,
+                    has_col_grad: high_has_grad,
+                    scale: 2.0 * rho,
+                },
                 low_d_ls,
                 scratch,
             );
@@ -179,20 +172,18 @@ pub(super) fn compute_mf_lml_gradient_into(
             let sym = if i == j { 1.0 } else { 2.0 };
 
             let dot_l = GpKernel::accumulate_gek_lml_block(
-                low_family,
-                low_var,
-                low_is_ard,
-                low_inv_l,
-                low_inv_l2,
+                low_kern,
                 pi,
                 pj,
                 w,
-                m,
-                row0,
-                col0,
-                high_has_grad,
-                high_has_grad,
-                sym * rho2,
+                GekLmlBlockSpec {
+                    w_stride: m,
+                    row0,
+                    col0,
+                    has_row_grad: high_has_grad,
+                    has_col_grad: high_has_grad,
+                    scale: sym * rho2,
+                },
                 low_d_ls,
                 scratch,
             );
@@ -201,20 +192,18 @@ pub(super) fn compute_mf_lml_gradient_into(
             low_d_var += sym * rho2 * dot_l;
 
             let dot_d = GpKernel::accumulate_gek_lml_block(
-                disc_family,
-                disc_var,
-                disc_is_ard,
-                disc_inv_l,
-                disc_inv_l2,
+                disc_kern,
                 pi,
                 pj,
                 w,
-                m,
-                row0,
-                col0,
-                high_has_grad,
-                high_has_grad,
-                sym,
+                GekLmlBlockSpec {
+                    w_stride: m,
+                    row0,
+                    col0,
+                    has_row_grad: high_has_grad,
+                    has_col_grad: high_has_grad,
+                    scale: sym,
+                },
                 disc_d_ls,
                 scratch,
             );
@@ -265,35 +254,45 @@ impl MultiFidelityGek {
         let mut disc_d_ls = vec![0.0_f64; self.discrepancy_kernel.length_scale_count()];
         let mut scratch = GekLmlScratch::new(d);
 
+        let data = MfDataView {
+            dim: d,
+            n_low: self.n_low,
+            n_high: self.n_high,
+            low_has_grad: self.low_has_grad,
+            high_has_grad: self.high_has_grad,
+            low_points: &self.low_points,
+            high_points: &self.high_points,
+            raw_observations: &self.raw_observations,
+        };
+        let params = MfModelParams {
+            low: PrecomputedKernel {
+                family: self.low_kernel.family(),
+                var: self.low_kernel.variance(),
+                is_ard: self.low_kernel.is_ard(),
+                inv_l: &low_inv_l,
+                inv_l2: &low_inv_l2,
+            },
+            disc: PrecomputedKernel {
+                family: self.discrepancy_kernel.family(),
+                var: self.discrepancy_kernel.variance(),
+                is_ard: self.discrepancy_kernel.is_ard(),
+                inv_l: &disc_inv_l,
+                inv_l2: &disc_inv_l2,
+            },
+            rho: self.rho,
+            low_value_noise: self.low_value_noise,
+            low_grad_noise: self.low_grad_noise,
+            high_value_noise: self.high_value_noise,
+            high_grad_noise: self.high_grad_noise,
+        };
         let scalars = compute_mf_lml_gradient_into(
-            d,
-            self.n_low,
-            self.n_high,
-            self.low_has_grad,
-            self.high_has_grad,
-            self.rho,
+            data,
+            params,
             self.low_prior_mean,
-            self.low_kernel.family(),
-            self.low_kernel.variance(),
-            self.low_kernel.is_ard(),
-            &low_inv_l,
-            &low_inv_l2,
-            self.discrepancy_kernel.family(),
-            self.discrepancy_kernel.variance(),
-            self.discrepancy_kernel.is_ard(),
-            &disc_inv_l,
-            &disc_inv_l2,
-            self.low_value_noise,
-            self.low_grad_noise,
-            self.high_value_noise,
-            self.high_grad_noise,
-            &self.low_points,
-            &self.high_points,
             &self.alpha,
             &w,
             &mut scratch,
-            &mut low_d_ls,
-            &mut disc_d_ls,
+            (&mut low_d_ls, &mut disc_d_ls),
         );
 
         MultiFidelityLmlGradient {

@@ -613,54 +613,40 @@ fn for_each_composition(
     }
 }
 
+#[derive(Clone, Copy)]
+struct TensorGridCtx<'a> {
+    d: usize,
+    max_order: usize,
+    levels: &'a [usize],
+    level_weights: &'a [Vec<f64>],
+}
+
 /// Recursively accumulate tensor-product node weights of a single Smolyak subgrid
 /// into the deduplicated coordinate map `nodes`.
-#[allow(clippy::too_many_arguments)]
 fn accumulate_tensor_grid(
-    d: usize,
+    ctx: TensorGridCtx<'_>,
     axis: usize,
-    max_order: usize,
-    levels: &[usize],
-    level_weights: &[Vec<f64>],
     cur_key: &mut [u16; SMOLYAK_MAX_DIM],
     cur_weight: f64,
     nodes: &mut BTreeMap<[u16; SMOLYAK_MAX_DIM], f64>,
 ) {
-    if axis == d {
+    if axis == ctx.d {
         *nodes.entry(*cur_key).or_insert(0.0) += cur_weight;
         return;
     }
 
-    let k = levels[axis];
+    let k = ctx.levels[axis];
 
     if k == 0 {
-        cur_key[axis] = (max_order / 2) as u16;
-        accumulate_tensor_grid(
-            d,
-            axis + 1,
-            max_order,
-            levels,
-            level_weights,
-            cur_key,
-            cur_weight,
-            nodes,
-        );
+        cur_key[axis] = (ctx.max_order / 2) as u16;
+        accumulate_tensor_grid(ctx, axis + 1, cur_key, cur_weight, nodes);
     } else {
         let order = 1_usize << k;
-        let stride = max_order / order;
+        let stride = ctx.max_order / order;
 
-        for (j, &w) in level_weights[k].iter().enumerate() {
+        for (j, &w) in ctx.level_weights[k].iter().enumerate() {
             cur_key[axis] = (j * stride) as u16;
-            accumulate_tensor_grid(
-                d,
-                axis + 1,
-                max_order,
-                levels,
-                level_weights,
-                cur_key,
-                cur_weight * w,
-                nodes,
-            );
+            accumulate_tensor_grid(ctx, axis + 1, cur_key, cur_weight * w, nodes);
         }
     }
 }
@@ -755,16 +741,13 @@ pub fn try_smolyak_clenshaw_curtis<E>(
 
         for_each_composition(d, r, 0, &mut comp, &mut |levels| {
             key.fill(0);
-            accumulate_tensor_grid(
+            let ctx = TensorGridCtx {
                 d,
-                0,
                 max_order,
                 levels,
-                &level_weights,
-                &mut key,
-                coeff,
-                &mut nodes,
-            );
+                level_weights: &level_weights,
+            };
+            accumulate_tensor_grid(ctx, 0, &mut key, coeff, &mut nodes);
         });
     }
 

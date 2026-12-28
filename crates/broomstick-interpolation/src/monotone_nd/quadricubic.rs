@@ -10,25 +10,16 @@ use crate::cubic::slopes as pchip_1d;
 use crate::{Axis, Boundary, Cursor, Data, Error, Samples, finite, validate};
 
 use super::{
-    compute_monotone_2d_derivatives, enforce_bernstein_edge_slopes, hermite_basis,
-    hermite_basis_deriv,
+    Monotone2dConfig, compute_monotone_2d_derivatives, enforce_bernstein_edge_slopes,
+    hermite_basis, hermite_basis_deriv,
 };
 
 /// Evaluate one 4D corner's 11 non-zero Hermite terms (value, 4 first partials,
 /// and 6 face mixed partials) against the four axes' `(value_weight, slope_weight)`.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn eval_corner_4d(
-    t: &[f64; 11],
-    w0: f64,
-    s0: f64,
-    w1: f64,
-    s1: f64,
-    w2: f64,
-    s2: f64,
-    w3: f64,
-    s3: f64,
-) -> f64 {
+fn eval_corner_4d(t: &[f64; 11], w: [f64; 4], s: [f64; 4]) -> f64 {
+    let [w0, w1, w2, w3] = w;
+    let [s0, s1, s2, s3] = s;
     let w23 = w2 * w3;
     let w123 = w1 * w23;
     let w023 = w0 * w23;
@@ -275,14 +266,16 @@ impl MonotoneQuadricubicGrid {
         for i2 in 0..n2 {
             for i3 in 0..n3 {
                 let slice = compute_monotone_2d_derivatives(
-                    n0,
-                    n1,
+                    Monotone2dConfig {
+                        nx: n0,
+                        ny: n1,
+                        periodic_x: p0,
+                        periodic_y: p1,
+                        enforce_positivity,
+                    },
                     |i| data.knot(0, i),
                     |j| data.knot(1, j),
                     |i, j| data.value(idx(i, j, i2, i3)),
-                    p0,
-                    p1,
-                    enforce_positivity,
                 )?
                 .fxy;
 
@@ -297,14 +290,16 @@ impl MonotoneQuadricubicGrid {
         for i1 in 0..n1 {
             for i3 in 0..n3 {
                 let slice = compute_monotone_2d_derivatives(
-                    n0,
-                    n2,
+                    Monotone2dConfig {
+                        nx: n0,
+                        ny: n2,
+                        periodic_x: p0,
+                        periodic_y: p2,
+                        enforce_positivity,
+                    },
                     |i| data.knot(0, i),
                     |k| data.knot(2, k),
                     |i, k| data.value(idx(i, i1, k, i3)),
-                    p0,
-                    p2,
-                    enforce_positivity,
                 )?
                 .fxy;
 
@@ -319,14 +314,16 @@ impl MonotoneQuadricubicGrid {
         for i1 in 0..n1 {
             for i2 in 0..n2 {
                 let slice = compute_monotone_2d_derivatives(
-                    n0,
-                    n3,
+                    Monotone2dConfig {
+                        nx: n0,
+                        ny: n3,
+                        periodic_x: p0,
+                        periodic_y: p3,
+                        enforce_positivity,
+                    },
                     |i| data.knot(0, i),
                     |l| data.knot(3, l),
                     |i, l| data.value(idx(i, i1, i2, l)),
-                    p0,
-                    p3,
-                    enforce_positivity,
                 )?
                 .fxy;
 
@@ -341,14 +338,16 @@ impl MonotoneQuadricubicGrid {
         for i0 in 0..n0 {
             for i3 in 0..n3 {
                 let slice = compute_monotone_2d_derivatives(
-                    n1,
-                    n2,
+                    Monotone2dConfig {
+                        nx: n1,
+                        ny: n2,
+                        periodic_x: p1,
+                        periodic_y: p2,
+                        enforce_positivity,
+                    },
                     |j| data.knot(1, j),
                     |k| data.knot(2, k),
                     |j, k| data.value(idx(i0, j, k, i3)),
-                    p1,
-                    p2,
-                    enforce_positivity,
                 )?
                 .fxy;
 
@@ -363,14 +362,16 @@ impl MonotoneQuadricubicGrid {
         for i0 in 0..n0 {
             for i2 in 0..n2 {
                 let slice = compute_monotone_2d_derivatives(
-                    n1,
-                    n3,
+                    Monotone2dConfig {
+                        nx: n1,
+                        ny: n3,
+                        periodic_x: p1,
+                        periodic_y: p3,
+                        enforce_positivity,
+                    },
                     |j| data.knot(1, j),
                     |l| data.knot(3, l),
                     |j, l| data.value(idx(i0, j, i2, l)),
-                    p1,
-                    p3,
-                    enforce_positivity,
                 )?
                 .fxy;
 
@@ -385,14 +386,16 @@ impl MonotoneQuadricubicGrid {
         for i0 in 0..n0 {
             for i1 in 0..n1 {
                 let slice = compute_monotone_2d_derivatives(
-                    n2,
-                    n3,
+                    Monotone2dConfig {
+                        nx: n2,
+                        ny: n3,
+                        periodic_x: p2,
+                        periodic_y: p3,
+                        enforce_positivity,
+                    },
                     |k| data.knot(2, k),
                     |l| data.knot(3, l),
                     |k, l| data.value(idx(i0, i1, k, l)),
-                    p2,
-                    p3,
-                    enforce_positivity,
                 )?
                 .fxy;
 
@@ -602,22 +605,22 @@ impl MonotoneQuadricubicGrid {
                             h2 * h3 * self.f23[flat],
                         ];
 
-                        acc_val += eval_corner_4d(&t, w0, s0, w1, s1, w2, s2, w3, s3);
+                        acc_val += eval_corner_4d(&t, [w0, w1, w2, w3], [s0, s1, s2, s3]);
 
                         if need_g0 {
-                            acc_d0 += eval_corner_4d(&t, dw0, ds0, w1, s1, w2, s2, w3, s3);
+                            acc_d0 += eval_corner_4d(&t, [dw0, w1, w2, w3], [ds0, s1, s2, s3]);
                         }
 
                         if need_g1 {
-                            acc_d1 += eval_corner_4d(&t, w0, s0, dw1, ds1, w2, s2, w3, s3);
+                            acc_d1 += eval_corner_4d(&t, [w0, dw1, w2, w3], [s0, ds1, s2, s3]);
                         }
 
                         if need_g2 {
-                            acc_d2 += eval_corner_4d(&t, w0, s0, w1, s1, dw2, ds2, w3, s3);
+                            acc_d2 += eval_corner_4d(&t, [w0, w1, dw2, w3], [s0, s1, ds2, s3]);
                         }
 
                         if need_g3 {
-                            acc_d3 += eval_corner_4d(&t, w0, s0, w1, s1, w2, s2, dw3, ds3);
+                            acc_d3 += eval_corner_4d(&t, [w0, w1, w2, dw3], [s0, s1, s2, ds3]);
                         }
                     }
                 }

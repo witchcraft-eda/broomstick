@@ -124,12 +124,8 @@ pub(super) fn enforce_bernstein_edge_slopes(
     }
 }
 
-/// Intersect the feasible Bernstein interval `[lo, hi]` for the mixed derivative
-/// $f_{uv}$ at one corner of a 2D cell `[0, hx] × [0, hy]` so that the interior
-/// Bézier control point $b_{\text{int}}$ preserves both cell monotonicity and
-/// convex-hull range bounds (and positivity when requested).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn clamp_2d_corner_twist(
+#[derive(Clone, Copy)]
+struct CornerTwistCell {
     f00: f64,
     f10: f64,
     f01: f64,
@@ -143,9 +139,28 @@ pub(super) fn clamp_2d_corner_twist(
     sign_x: f64,
     sign_y: f64,
     enforce_positivity: bool,
-    lo: &mut f64,
-    hi: &mut f64,
-) {
+}
+
+/// Intersect the feasible Bernstein interval `[lo, hi]` for the mixed derivative
+/// $f_{uv}$ at one corner of a 2D cell `[0, hx] × [0, hy]` so that the interior
+/// Bézier control point $b_{\text{int}}$ preserves both cell monotonicity and
+/// convex-hull range bounds (and positivity when requested).
+fn clamp_2d_corner_twist(cell: CornerTwistCell, lo: &mut f64, hi: &mut f64) {
+    let CornerTwistCell {
+        f00,
+        f10,
+        f01,
+        f11,
+        fx00,
+        fy00,
+        fx10,
+        fy01,
+        hx,
+        hy,
+        sign_x,
+        sign_y,
+        enforce_positivity,
+    } = cell;
     // At corner (0, 0) in local oriented coordinates (sign_x, sign_y in {-1, +1}):
     // Let p00 = f00, p10 = f00 + (hx/3)*sign_x*fx00, p01 = f00 + (hy/3)*sign_y*fy00.
     // The interior Bézier control point is:
@@ -212,6 +227,15 @@ pub(super) fn clamp_2d_corner_twist(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Monotone2dConfig {
+    pub(super) nx: usize,
+    pub(super) ny: usize,
+    pub(super) periodic_x: bool,
+    pub(super) periodic_y: bool,
+    pub(super) enforce_positivity: bool,
+}
+
 pub(super) struct Monotone2dDerivs {
     pub(super) fx: Vec<f64>,
     pub(super) fy: Vec<f64>,
@@ -219,17 +243,19 @@ pub(super) struct Monotone2dDerivs {
 }
 
 /// Compute strictly shape-preserving `(fx, fy, fxy)` on a 2D slice of shape `nx × ny`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_monotone_2d_derivatives(
-    nx: usize,
-    ny: usize,
+    cfg: Monotone2dConfig,
     kx: impl Fn(usize) -> f64,
     ky: impl Fn(usize) -> f64,
     val: impl Fn(usize, usize) -> f64,
-    periodic_x: bool,
-    periodic_y: bool,
-    enforce_positivity: bool,
 ) -> Result<Monotone2dDerivs, Error> {
+    let Monotone2dConfig {
+        nx,
+        ny,
+        periodic_x,
+        periodic_y,
+        enforce_positivity,
+    } = cfg;
     let total = nx * ny;
     let mut fx = vec![0.0_f64; total];
     let mut fy = vec![0.0_f64; total];
@@ -279,19 +305,21 @@ pub(super) fn compute_monotone_2d_derivatives(
             // Cell (i, j) -> (+1, +1)
             if i + 1 < nx && j + 1 < ny {
                 clamp_2d_corner_twist(
-                    val(i, j),
-                    val(i + 1, j),
-                    val(i, j + 1),
-                    val(i + 1, j + 1),
-                    fx[idx],
-                    fy[idx],
-                    fx[(i + 1) * ny + j],
-                    fy[i * ny + (j + 1)],
-                    kx(i + 1) - kx(i),
-                    ky(j + 1) - ky(j),
-                    1.0,
-                    1.0,
-                    enforce_positivity,
+                    CornerTwistCell {
+                        f00: val(i, j),
+                        f10: val(i + 1, j),
+                        f01: val(i, j + 1),
+                        f11: val(i + 1, j + 1),
+                        fx00: fx[idx],
+                        fy00: fy[idx],
+                        fx10: fx[(i + 1) * ny + j],
+                        fy01: fy[i * ny + (j + 1)],
+                        hx: kx(i + 1) - kx(i),
+                        hy: ky(j + 1) - ky(j),
+                        sign_x: 1.0,
+                        sign_y: 1.0,
+                        enforce_positivity,
+                    },
                     &mut lo,
                     &mut hi,
                 );
@@ -300,19 +328,21 @@ pub(super) fn compute_monotone_2d_derivatives(
             // Cell (i - 1, j) -> (-1, +1)
             if i > 0 && j + 1 < ny {
                 clamp_2d_corner_twist(
-                    val(i, j),
-                    val(i - 1, j),
-                    val(i, j + 1),
-                    val(i - 1, j + 1),
-                    fx[idx],
-                    fy[idx],
-                    fx[(i - 1) * ny + j],
-                    fy[i * ny + (j + 1)],
-                    kx(i) - kx(i - 1),
-                    ky(j + 1) - ky(j),
-                    -1.0,
-                    1.0,
-                    enforce_positivity,
+                    CornerTwistCell {
+                        f00: val(i, j),
+                        f10: val(i - 1, j),
+                        f01: val(i, j + 1),
+                        f11: val(i - 1, j + 1),
+                        fx00: fx[idx],
+                        fy00: fy[idx],
+                        fx10: fx[(i - 1) * ny + j],
+                        fy01: fy[i * ny + (j + 1)],
+                        hx: kx(i) - kx(i - 1),
+                        hy: ky(j + 1) - ky(j),
+                        sign_x: -1.0,
+                        sign_y: 1.0,
+                        enforce_positivity,
+                    },
                     &mut lo,
                     &mut hi,
                 );
@@ -321,19 +351,21 @@ pub(super) fn compute_monotone_2d_derivatives(
             // Cell (i, j - 1) -> (+1, -1)
             if i + 1 < nx && j > 0 {
                 clamp_2d_corner_twist(
-                    val(i, j),
-                    val(i + 1, j),
-                    val(i, j - 1),
-                    val(i + 1, j - 1),
-                    fx[idx],
-                    fy[idx],
-                    fx[(i + 1) * ny + j],
-                    fy[i * ny + (j - 1)],
-                    kx(i + 1) - kx(i),
-                    ky(j) - ky(j - 1),
-                    1.0,
-                    -1.0,
-                    enforce_positivity,
+                    CornerTwistCell {
+                        f00: val(i, j),
+                        f10: val(i + 1, j),
+                        f01: val(i, j - 1),
+                        f11: val(i + 1, j - 1),
+                        fx00: fx[idx],
+                        fy00: fy[idx],
+                        fx10: fx[(i + 1) * ny + j],
+                        fy01: fy[i * ny + (j - 1)],
+                        hx: kx(i + 1) - kx(i),
+                        hy: ky(j) - ky(j - 1),
+                        sign_x: 1.0,
+                        sign_y: -1.0,
+                        enforce_positivity,
+                    },
                     &mut lo,
                     &mut hi,
                 );
@@ -342,19 +374,21 @@ pub(super) fn compute_monotone_2d_derivatives(
             // Cell (i - 1, j - 1) -> (-1, -1)
             if i > 0 && j > 0 {
                 clamp_2d_corner_twist(
-                    val(i, j),
-                    val(i - 1, j),
-                    val(i, j - 1),
-                    val(i - 1, j - 1),
-                    fx[idx],
-                    fy[idx],
-                    fx[(i - 1) * ny + j],
-                    fy[i * ny + (j - 1)],
-                    kx(i) - kx(i - 1),
-                    ky(j) - ky(j - 1),
-                    -1.0,
-                    -1.0,
-                    enforce_positivity,
+                    CornerTwistCell {
+                        f00: val(i, j),
+                        f10: val(i - 1, j),
+                        f01: val(i, j - 1),
+                        f11: val(i - 1, j - 1),
+                        fx00: fx[idx],
+                        fy00: fy[idx],
+                        fx10: fx[(i - 1) * ny + j],
+                        fy01: fy[i * ny + (j - 1)],
+                        hx: kx(i) - kx(i - 1),
+                        hy: ky(j) - ky(j - 1),
+                        sign_x: -1.0,
+                        sign_y: -1.0,
+                        enforce_positivity,
+                    },
                     &mut lo,
                     &mut hi,
                 );

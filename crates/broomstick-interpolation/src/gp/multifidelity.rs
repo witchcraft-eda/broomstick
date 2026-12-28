@@ -11,7 +11,7 @@ use super::fit::{
     LmlObjective, build_lml_weight_matrix_into, cholesky_lower_into, fill_inv_chol_diag,
     maximize_lml_lbfgs, solve_lower_inv_diag, solve_upper_transpose_inv_diag,
 };
-use super::kernel::{GekLmlScratch, KernelFamily};
+use super::kernel::{GekLmlScratch, KernelFamily, PrecomputedKernel};
 use super::multifidelity_predict::compute_mf_lml_gradient_into;
 use super::{GpFitOptions, GpKernel, GpLmlGradient};
 
@@ -533,43 +533,54 @@ impl MultiFidelityGek {
         let mut tmp = vec![0.0_f64; m];
         let mut alpha = vec![0.0_f64; m];
 
+        let data = MfDataView {
+            dim: inp.dim,
+            n_low: inp.n_low,
+            n_high: inp.n_high,
+            low_has_grad: inp.low_has_grad,
+            high_has_grad: inp.high_has_grad,
+            low_points: &inp.low_points,
+            high_points: &inp.high_points,
+            raw_observations: &inp.raw_observations,
+        };
+        let params = MfModelParams {
+            low: PrecomputedKernel {
+                family: low_kernel.family(),
+                var: low_kernel.variance(),
+                is_ard: low_kernel.is_ard(),
+                inv_l: &low_inv_l,
+                inv_l2: &low_inv_l2,
+            },
+            disc: PrecomputedKernel {
+                family: discrepancy_kernel.family(),
+                var: discrepancy_kernel.variance(),
+                is_ard: discrepancy_kernel.is_ard(),
+                inv_l: &disc_inv_l,
+                inv_l2: &disc_inv_l2,
+            },
+            rho,
+            low_value_noise: inp.low_value_noise,
+            low_grad_noise: inp.low_grad_noise,
+            high_value_noise: inp.high_value_noise,
+            high_grad_noise: inp.high_grad_noise,
+        };
+        let mut scratch = MfFactorScratch {
+            block_l: &mut block_l,
+            block_d: &mut block_d,
+            g_buf: &mut g_buf,
+            gram: &mut gram,
+            chol_l: &mut chol_l,
+            inv_diag: &mut inv_diag,
+            h0: &mut h0,
+            h1: &mut h1,
+            u0: &mut u0,
+            u1: &mut u1,
+            uy: &mut uy,
+            tmp: &mut tmp,
+            alpha: &mut alpha,
+        };
         let (low_prior_mean, discrepancy_prior_mean, log_marginal_likelihood) =
-            factor_mf_gram_into(
-                inp.dim,
-                inp.n_low,
-                inp.n_high,
-                inp.low_has_grad,
-                inp.high_has_grad,
-                &inp.low_points,
-                &inp.high_points,
-                &inp.raw_observations,
-                low_kernel.family(),
-                low_kernel.variance(),
-                &low_inv_l,
-                &low_inv_l2,
-                discrepancy_kernel.family(),
-                discrepancy_kernel.variance(),
-                &disc_inv_l,
-                &disc_inv_l2,
-                rho,
-                inp.low_value_noise,
-                inp.low_grad_noise,
-                inp.high_value_noise,
-                inp.high_grad_noise,
-                &mut block_l,
-                &mut block_d,
-                &mut g_buf,
-                &mut gram,
-                &mut chol_l,
-                &mut inv_diag,
-                &mut h0,
-                &mut h1,
-                &mut u0,
-                &mut u1,
-                &mut uy,
-                &mut tmp,
-                &mut alpha,
-            )?;
+            factor_mf_gram_into(data, params, &mut scratch)?;
 
         Ok(Self {
             dim: inp.dim,
@@ -864,43 +875,69 @@ impl MultiFidelityGek {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(super) struct MfDataView<'a> {
+    pub(super) dim: usize,
+    pub(super) n_low: usize,
+    pub(super) n_high: usize,
+    pub(super) low_has_grad: bool,
+    pub(super) high_has_grad: bool,
+    pub(super) low_points: &'a [f64],
+    pub(super) high_points: &'a [f64],
+    pub(super) raw_observations: &'a [f64],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct MfModelParams<'a> {
+    pub(super) low: PrecomputedKernel<'a>,
+    pub(super) disc: PrecomputedKernel<'a>,
+    pub(super) rho: f64,
+    pub(super) low_value_noise: f64,
+    pub(super) low_grad_noise: f64,
+    pub(super) high_value_noise: f64,
+    pub(super) high_grad_noise: f64,
+}
+
+struct MfFactorScratch<'a> {
+    block_l: &'a mut [f64],
+    block_d: &'a mut [f64],
+    g_buf: &'a mut [f64],
+    gram: &'a mut [f64],
+    chol_l: &'a mut [f64],
+    inv_diag: &'a mut [f64],
+    h0: &'a mut [f64],
+    h1: &'a mut [f64],
+    u0: &'a mut [f64],
+    u1: &'a mut [f64],
+    uy: &'a mut [f64],
+    tmp: &'a mut [f64],
+    alpha: &'a mut [f64],
+}
+
 fn factor_mf_gram_into(
-    dim: usize,
-    n_low: usize,
-    n_high: usize,
-    low_has_grad: bool,
-    high_has_grad: bool,
-    low_points: &[f64],
-    high_points: &[f64],
-    raw_observations: &[f64],
-    low_family: KernelFamily,
-    low_var: f64,
-    low_inv_l: &[f64],
-    low_inv_l2: &[f64],
-    disc_family: KernelFamily,
-    disc_var: f64,
-    disc_inv_l: &[f64],
-    disc_inv_l2: &[f64],
-    rho: f64,
-    low_value_noise: f64,
-    low_grad_noise: f64,
-    high_value_noise: f64,
-    high_grad_noise: f64,
-    block_l: &mut [f64],
-    block_d: &mut [f64],
-    g_buf: &mut [f64],
-    gram: &mut [f64],
-    chol_l: &mut [f64],
-    inv_diag: &mut [f64],
-    h0: &mut [f64],
-    h1: &mut [f64],
-    u0: &mut [f64],
-    u1: &mut [f64],
-    uy: &mut [f64],
-    tmp: &mut [f64],
-    alpha: &mut [f64],
+    data: MfDataView<'_>,
+    params: MfModelParams<'_>,
+    scratch: &mut MfFactorScratch<'_>,
 ) -> Result<(f64, f64, f64), Error> {
+    let MfDataView {
+        dim,
+        n_low,
+        n_high,
+        low_has_grad,
+        high_has_grad,
+        low_points,
+        high_points,
+        raw_observations,
+    } = data;
+    let MfModelParams {
+        low: low_kern,
+        disc: disc_kern,
+        rho,
+        low_value_noise,
+        low_grad_noise,
+        high_value_noise,
+        high_grad_noise,
+    } = params;
     let full_s = dim + 1;
     let s_low = if low_has_grad { full_s } else { 1 };
     let s_high = if high_has_grad { full_s } else { 1 };
@@ -920,16 +957,26 @@ fn factor_mf_gram_into(
 
             if low_has_grad {
                 GpKernel::eval_gek_block_precomputed(
-                    low_family, low_var, low_inv_l, low_inv_l2, pi, pj, block_l, g_buf,
+                    low_kern,
+                    pi,
+                    pj,
+                    scratch.block_l,
+                    scratch.g_buf,
                 );
             } else {
-                block_l[0] = GpKernel::eval_precomputed(low_family, low_var, low_inv_l, pi, pj);
+                scratch.block_l[0] = GpKernel::eval_precomputed(
+                    low_kern.family,
+                    low_kern.var,
+                    low_kern.inv_l,
+                    pi,
+                    pj,
+                );
             }
 
             if i == j {
                 for r in 0..s_low {
                     for c in 0..s_low {
-                        let mut val = block_l[r * full_s + c];
+                        let mut val = scratch.block_l[r * full_s + c];
 
                         if r == c {
                             val += if r == 0 {
@@ -939,15 +986,15 @@ fn factor_mf_gram_into(
                             };
                         }
 
-                        gram[(row0 + r) * m + (col0 + c)] = val;
+                        scratch.gram[(row0 + r) * m + (col0 + c)] = val;
                     }
                 }
             } else {
                 for r in 0..s_low {
                     for c in 0..s_low {
-                        let val = block_l[r * full_s + c];
-                        gram[(row0 + r) * m + (col0 + c)] = val;
-                        gram[(col0 + c) * m + (row0 + r)] = val;
+                        let val = scratch.block_l[r * full_s + c];
+                        scratch.gram[(row0 + r) * m + (col0 + c)] = val;
+                        scratch.gram[(col0 + c) * m + (row0 + r)] = val;
                     }
                 }
             }
@@ -965,17 +1012,27 @@ fn factor_mf_gram_into(
 
             if low_has_grad || high_has_grad {
                 GpKernel::eval_gek_block_precomputed(
-                    low_family, low_var, low_inv_l, low_inv_l2, pi, pj, block_l, g_buf,
+                    low_kern,
+                    pi,
+                    pj,
+                    scratch.block_l,
+                    scratch.g_buf,
                 );
             } else {
-                block_l[0] = GpKernel::eval_precomputed(low_family, low_var, low_inv_l, pi, pj);
+                scratch.block_l[0] = GpKernel::eval_precomputed(
+                    low_kern.family,
+                    low_kern.var,
+                    low_kern.inv_l,
+                    pi,
+                    pj,
+                );
             }
 
             for r in 0..s_low {
                 for c in 0..s_high {
-                    let val = rho * block_l[r * full_s + c];
-                    gram[(row0 + r) * m + (col0 + c)] = val;
-                    gram[(col0 + c) * m + (row0 + r)] = val;
+                    let val = rho * scratch.block_l[r * full_s + c];
+                    scratch.gram[(row0 + r) * m + (col0 + c)] = val;
+                    scratch.gram[(col0 + c) * m + (row0 + r)] = val;
                 }
             }
         }
@@ -992,28 +1049,41 @@ fn factor_mf_gram_into(
 
             if high_has_grad {
                 GpKernel::eval_gek_block_precomputed(
-                    low_family, low_var, low_inv_l, low_inv_l2, pi, pj, block_l, g_buf,
-                );
-                GpKernel::eval_gek_block_precomputed(
-                    disc_family,
-                    disc_var,
-                    disc_inv_l,
-                    disc_inv_l2,
+                    low_kern,
                     pi,
                     pj,
-                    block_d,
-                    g_buf,
+                    scratch.block_l,
+                    scratch.g_buf,
+                );
+                GpKernel::eval_gek_block_precomputed(
+                    disc_kern,
+                    pi,
+                    pj,
+                    scratch.block_d,
+                    scratch.g_buf,
                 );
             } else {
-                block_l[0] = GpKernel::eval_precomputed(low_family, low_var, low_inv_l, pi, pj);
-                block_d[0] = GpKernel::eval_precomputed(disc_family, disc_var, disc_inv_l, pi, pj);
+                scratch.block_l[0] = GpKernel::eval_precomputed(
+                    low_kern.family,
+                    low_kern.var,
+                    low_kern.inv_l,
+                    pi,
+                    pj,
+                );
+                scratch.block_d[0] = GpKernel::eval_precomputed(
+                    disc_kern.family,
+                    disc_kern.var,
+                    disc_kern.inv_l,
+                    pi,
+                    pj,
+                );
             }
 
             if i == j {
                 for r in 0..s_high {
                     for c in 0..s_high {
                         let idx = r * full_s + c;
-                        let mut val = rho2 * block_l[idx] + block_d[idx];
+                        let mut val = rho2 * scratch.block_l[idx] + scratch.block_d[idx];
 
                         if r == c {
                             val += if r == 0 {
@@ -1023,49 +1093,70 @@ fn factor_mf_gram_into(
                             };
                         }
 
-                        gram[(row0 + r) * m + (col0 + c)] = val;
+                        scratch.gram[(row0 + r) * m + (col0 + c)] = val;
                     }
                 }
             } else {
                 for r in 0..s_high {
                     for c in 0..s_high {
                         let idx = r * full_s + c;
-                        let val = rho2 * block_l[idx] + block_d[idx];
-                        gram[(row0 + r) * m + (col0 + c)] = val;
-                        gram[(col0 + c) * m + (row0 + r)] = val;
+                        let val = rho2 * scratch.block_l[idx] + scratch.block_d[idx];
+                        scratch.gram[(row0 + r) * m + (col0 + c)] = val;
+                        scratch.gram[(col0 + c) * m + (row0 + r)] = val;
                     }
                 }
             }
         }
     }
 
-    cholesky_lower_into(m, gram, chol_l)?;
-    fill_inv_chol_diag(m, chol_l, inv_diag);
+    cholesky_lower_into(m, scratch.gram, scratch.chol_l)?;
+    fill_inv_chol_diag(m, scratch.chol_l, scratch.inv_diag);
 
     // Generalized least squares (GLS) exact profiled prior means (mu_L, mu_delta):
     // H = [h0, h1], where h0 = [1 on low values, rho on high values], h1 = [1 on high values].
-    h0.fill(0.0);
-    h1.fill(0.0);
+    scratch.h0.fill(0.0);
+    scratch.h1.fill(0.0);
 
     for i in 0..n_low {
-        h0[i * s_low] = 1.0;
+        scratch.h0[i * s_low] = 1.0;
     }
 
     for j in 0..n_high {
         let idx = m_low + j * s_high;
-        h0[idx] = rho;
-        h1[idx] = 1.0;
+        scratch.h0[idx] = rho;
+        scratch.h1[idx] = 1.0;
     }
 
-    solve_lower_inv_diag(m, chol_l, inv_diag, h0, u0);
-    solve_lower_inv_diag(m, chol_l, inv_diag, h1, u1);
-    solve_lower_inv_diag(m, chol_l, inv_diag, raw_observations, uy);
+    solve_lower_inv_diag(m, scratch.chol_l, scratch.inv_diag, scratch.h0, scratch.u0);
+    solve_lower_inv_diag(m, scratch.chol_l, scratch.inv_diag, scratch.h1, scratch.u1);
+    solve_lower_inv_diag(
+        m,
+        scratch.chol_l,
+        scratch.inv_diag,
+        raw_observations,
+        scratch.uy,
+    );
 
-    let a00: f64 = u0.iter().map(|&v| v * v).sum();
-    let a01: f64 = u0.iter().zip(u1.iter()).map(|(&x, &y)| x * y).sum();
-    let a11: f64 = u1.iter().map(|&v| v * v).sum();
-    let b0: f64 = u0.iter().zip(uy.iter()).map(|(&x, &y)| x * y).sum();
-    let b1: f64 = u1.iter().zip(uy.iter()).map(|(&x, &y)| x * y).sum();
+    let a00: f64 = scratch.u0.iter().map(|&v| v * v).sum();
+    let a01: f64 = scratch
+        .u0
+        .iter()
+        .zip(scratch.u1.iter())
+        .map(|(&x, &y)| x * y)
+        .sum();
+    let a11: f64 = scratch.u1.iter().map(|&v| v * v).sum();
+    let b0: f64 = scratch
+        .u0
+        .iter()
+        .zip(scratch.uy.iter())
+        .map(|(&x, &y)| x * y)
+        .sum();
+    let b1: f64 = scratch
+        .u1
+        .iter()
+        .zip(scratch.uy.iter())
+        .map(|(&x, &y)| x * y)
+        .sum();
 
     let det = a00 * a11 - a01 * a01;
 
@@ -1078,16 +1169,23 @@ fn factor_mf_gram_into(
 
     // tmp = L^{-1} (y - mu_L h0 - mu_delta h1) = uy - mu_L u0 - mu_delta u1.
     for i in 0..m {
-        tmp[i] = uy[i] - low_prior_mean * u0[i] - discrepancy_prior_mean * u1[i];
+        scratch.tmp[i] =
+            scratch.uy[i] - low_prior_mean * scratch.u0[i] - discrepancy_prior_mean * scratch.u1[i];
     }
 
-    solve_upper_transpose_inv_diag(m, chol_l, inv_diag, tmp, alpha);
+    solve_upper_transpose_inv_diag(
+        m,
+        scratch.chol_l,
+        scratch.inv_diag,
+        scratch.tmp,
+        scratch.alpha,
+    );
 
-    let data_fit: f64 = tmp.iter().map(|&v| v * v).sum();
+    let data_fit: f64 = scratch.tmp.iter().map(|&v| v * v).sum();
     let mut log_det_half = 0.0_f64;
 
     for i in 0..m {
-        log_det_half += chol_l[i * m + i].ln();
+        log_det_half += scratch.chol_l[i * m + i].ln();
     }
 
     let lml = -0.5 * data_fit - log_det_half - 0.5 * (m as f64) * core::f64::consts::TAU.ln();
@@ -1231,42 +1329,53 @@ impl LmlObjective for MfGekLmlWorkspace {
             &mut self.disc_inv_l2,
         );
 
-        let (mu_l, mu_d, lml) = factor_mf_gram_into(
-            self.dim,
-            self.n_low,
-            self.n_high,
-            self.low_has_grad,
-            self.high_has_grad,
-            &self.low_points,
-            &self.high_points,
-            &self.raw_observations,
-            self.low_family,
-            self.low_var,
-            &self.low_inv_l,
-            &self.low_inv_l2,
-            self.disc_family,
-            self.disc_var,
-            &self.disc_inv_l,
-            &self.disc_inv_l2,
-            self.rho,
-            self.low_vn,
-            self.low_gn,
-            self.high_vn,
-            self.high_gn,
-            &mut self.block_l,
-            &mut self.block_d,
-            &mut self.g_buf,
-            &mut self.gram,
-            &mut self.chol_l,
-            &mut self.inv_diag,
-            &mut self.h0,
-            &mut self.h1,
-            &mut self.u0,
-            &mut self.u1,
-            &mut self.uy,
-            &mut self.tmp,
-            &mut self.alpha,
-        )?;
+        let data = MfDataView {
+            dim: self.dim,
+            n_low: self.n_low,
+            n_high: self.n_high,
+            low_has_grad: self.low_has_grad,
+            high_has_grad: self.high_has_grad,
+            low_points: &self.low_points,
+            high_points: &self.high_points,
+            raw_observations: &self.raw_observations,
+        };
+        let params = MfModelParams {
+            low: PrecomputedKernel {
+                family: self.low_family,
+                var: self.low_var,
+                is_ard: self.low_is_ard,
+                inv_l: &self.low_inv_l,
+                inv_l2: &self.low_inv_l2,
+            },
+            disc: PrecomputedKernel {
+                family: self.disc_family,
+                var: self.disc_var,
+                is_ard: self.disc_is_ard,
+                inv_l: &self.disc_inv_l,
+                inv_l2: &self.disc_inv_l2,
+            },
+            rho: self.rho,
+            low_value_noise: self.low_vn,
+            low_grad_noise: self.low_gn,
+            high_value_noise: self.high_vn,
+            high_grad_noise: self.high_gn,
+        };
+        let mut scratch = MfFactorScratch {
+            block_l: &mut self.block_l,
+            block_d: &mut self.block_d,
+            g_buf: &mut self.g_buf,
+            gram: &mut self.gram,
+            chol_l: &mut self.chol_l,
+            inv_diag: &mut self.inv_diag,
+            h0: &mut self.h0,
+            h1: &mut self.h1,
+            u0: &mut self.u0,
+            u1: &mut self.u1,
+            uy: &mut self.uy,
+            tmp: &mut self.tmp,
+            alpha: &mut self.alpha,
+        };
+        let (mu_l, mu_d, lml) = factor_mf_gram_into(data, params, &mut scratch)?;
 
         self.low_prior_mean = mu_l;
         self.discrepancy_prior_mean = mu_d;
@@ -1285,35 +1394,45 @@ impl LmlObjective for MfGekLmlWorkspace {
             &mut self.w,
         );
 
+        let data = MfDataView {
+            dim: self.dim,
+            n_low: self.n_low,
+            n_high: self.n_high,
+            low_has_grad: self.low_has_grad,
+            high_has_grad: self.high_has_grad,
+            low_points: &self.low_points,
+            high_points: &self.high_points,
+            raw_observations: &self.raw_observations,
+        };
+        let params = MfModelParams {
+            low: PrecomputedKernel {
+                family: self.low_family,
+                var: self.low_var,
+                is_ard: self.low_is_ard,
+                inv_l: &self.low_inv_l,
+                inv_l2: &self.low_inv_l2,
+            },
+            disc: PrecomputedKernel {
+                family: self.disc_family,
+                var: self.disc_var,
+                is_ard: self.disc_is_ard,
+                inv_l: &self.disc_inv_l,
+                inv_l2: &self.disc_inv_l2,
+            },
+            rho: self.rho,
+            low_value_noise: self.low_vn,
+            low_grad_noise: self.low_gn,
+            high_value_noise: self.high_vn,
+            high_grad_noise: self.high_gn,
+        };
         let scalars = compute_mf_lml_gradient_into(
-            self.dim,
-            self.n_low,
-            self.n_high,
-            self.low_has_grad,
-            self.high_has_grad,
-            self.rho,
+            data,
+            params,
             self.low_prior_mean,
-            self.low_family,
-            self.low_var,
-            self.low_is_ard,
-            &self.low_inv_l,
-            &self.low_inv_l2,
-            self.disc_family,
-            self.disc_var,
-            self.disc_is_ard,
-            &self.disc_inv_l,
-            &self.disc_inv_l2,
-            self.low_vn,
-            self.low_gn,
-            self.high_vn,
-            self.high_gn,
-            &self.low_points,
-            &self.high_points,
             &self.alpha,
             &self.w,
             &mut self.lml_scratch,
-            &mut self.low_d_ls,
-            &mut self.disc_d_ls,
+            (&mut self.low_d_ls, &mut self.disc_d_ls),
         );
 
         let mut idx = 0_usize;

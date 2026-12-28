@@ -9,10 +9,20 @@ use broomstick_differentiation::{RevVar, ReverseTape};
 use crate::StatsError;
 
 use super::warmup::{
-    DualAveraging, PreparedMetric, Rng, WelfordCovariance, find_reasonable_step_size, is_uturn,
-    leapfrog_step, log_sum_exp_pair, warmup_window_boundaries,
+    DualAveraging, LeapfrogState, PreparedMetric, Rng, WelfordCovariance,
+    find_reasonable_step_size, is_uturn, leapfrog_step, log_sum_exp_pair, warmup_window_boundaries,
 };
 use super::{MassMatrix, MassMatrixAdaptation, McmcSampleReport, NutsConfig};
+
+#[derive(Clone, Copy)]
+struct SubtreeParams {
+    direction: f64,
+    depth: usize,
+    lp_frontier: f64,
+    step_size: f64,
+    h0: f64,
+    max_energy_error: f64,
+}
 
 /// Transition diagnostics returned by a single zero-allocation NUTS step
 /// ([`nuts_step_with_workspace`] / [`NutsWorkspace::step`]).
@@ -242,20 +252,22 @@ impl NutsWorkspace {
     /// Flat iterative depth-`depth` binary subtree builder using the pre-allocated
     /// checkpoint stack (`ckpt_start_*`, `ckpt_end_*`) and online multinomial
     /// proposal sampling — performs strictly 0 heap allocations.
-    #[allow(clippy::too_many_arguments)]
     fn build_subtree_iterative<F>(
         &mut self,
-        direction: f64,
-        depth: usize,
-        lp_frontier: f64,
-        step_size: f64,
-        h0: f64,
-        max_energy_error: f64,
+        params: SubtreeParams,
         log_prob_and_grad: &mut F,
     ) -> SubtreeSummary
     where
         F: FnMut(&[f64], &mut [f64]) -> f64,
     {
+        let SubtreeParams {
+            direction,
+            depth,
+            lp_frontier,
+            step_size,
+            h0,
+            max_energy_error,
+        } = params;
         let dim = self.dim;
 
         if direction < 0.0 {
@@ -279,11 +291,13 @@ impl NutsWorkspace {
 
         for leaf_idx in 0..num_leaves {
             let ok = leapfrog_step(
-                &mut self.q_cur,
-                &mut self.p_cur,
-                &mut self.grad_cur,
-                &mut self.vel_scratch,
-                &mut lp_cur,
+                &mut LeapfrogState {
+                    q: &mut self.q_cur,
+                    p: &mut self.p_cur,
+                    grad: &mut self.grad_cur,
+                    vel: &mut self.vel_scratch,
+                    log_prob: &mut lp_cur,
+                },
                 direction * step_size,
                 &self.metric,
                 log_prob_and_grad,
@@ -442,12 +456,14 @@ impl NutsWorkspace {
             let lp_frontier = if direction < 0.0 { lp_minus } else { lp_plus };
 
             let sub = self.build_subtree_iterative(
-                direction,
-                depth,
-                lp_frontier,
-                step_size,
-                h0,
-                max_energy_error,
+                SubtreeParams {
+                    direction,
+                    depth,
+                    lp_frontier,
+                    step_size,
+                    h0,
+                    max_energy_error,
+                },
                 log_prob_and_grad,
             );
 

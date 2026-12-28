@@ -65,8 +65,12 @@ fn newton_quadratic<F: Float>(a: F, fa: F, b: F, fb: F, d: F, fd: F, steps: usiz
 }
 
 // Inverse cubic interpolation (Neville form at y = 0) through four distinct points.
-#[allow(clippy::too_many_arguments)]
-fn inverse_cubic<F: Float>(a: F, fa: F, b: F, fb: F, d: F, fd: F, e: F, fe: F) -> Option<F> {
+fn inverse_cubic<F: Float>(
+    (a, fa): (F, F),
+    (b, fb): (F, F),
+    (d, fd): (F, F),
+    (e, fe): (F, F),
+) -> Option<F> {
     let q11 = (d - e) * fd / (fe - fd);
     let q21 = (b - d) * fb / (fd - fb);
     let q31 = (a - b) * fa / (fb - fa);
@@ -114,12 +118,9 @@ enum Probe<F> {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
 fn evaluate_probe<F: Float, E>(
-    a: F,
-    fa: F,
-    b: F,
-    fb: F,
+    (a, fa): (F, F),
+    (b, fb): (F, F),
     gb: F,
     candidate: F,
     options: Options<F>,
@@ -193,20 +194,23 @@ pub(super) fn search<F: Float, E>(
 
     // Initial secant step to obtain a third distinct point `d`.
     let c0 = secant_step(a, fa, b, fb);
-    let (mut d, mut fd) = match evaluate_probe(a, fa, b, fb, gb, c0, options, &mut evals, &mut f)? {
-        Probe::Done(report) => return Ok(report),
-        Probe::Exhausted => return Err(Error::exhausted(options.max_iterations, (a, fa), (b, fb))),
-        Probe::Continue {
-            a: na,
-            fa: nfa,
-            b: nb,
-            fb: nfb,
-            displaced,
-        } => {
-            (a, fa, b, fb) = (na, nfa, nb, nfb);
-            displaced
-        }
-    };
+    let (mut d, mut fd) =
+        match evaluate_probe((a, fa), (b, fb), gb, c0, options, &mut evals, &mut f)? {
+            Probe::Done(report) => return Ok(report),
+            Probe::Exhausted => {
+                return Err(Error::exhausted(options.max_iterations, (a, fa), (b, fb)));
+            }
+            Probe::Continue {
+                a: na,
+                fa: nfa,
+                b: nb,
+                fb: nfb,
+                displaced,
+            } => {
+                (a, fa, b, fb) = (na, nfa, nb, nfb);
+                displaced
+            }
+        };
 
     let mut e_point: Option<(F, F)> = None;
     let half = F::from_f64(0.5);
@@ -218,13 +222,13 @@ pub(super) fn search<F: Float, E>(
         // Step 1: Cubic interpolation (if 4 distinct residuals), else quadratic.
         let c1 = e_point
             .filter(|&(_, fe)| fa != fb && fa != fd && fa != fe && fb != fd && fb != fe && fd != fe)
-            .and_then(|(e, fe)| inverse_cubic(a, fa, b, fb, d, fd, e, fe))
+            .and_then(|(e, fe)| inverse_cubic((a, fa), (b, fb), (d, fd), (e, fe)))
             .unwrap_or_else(|| {
                 let steps = if e_point.is_some() { 3 } else { 2 };
                 newton_quadratic(a, fa, b, fb, d, fd, steps)
             });
 
-        match evaluate_probe(a, fa, b, fb, gb, c1, options, &mut evals, &mut f)? {
+        match evaluate_probe((a, fa), (b, fb), gb, c1, options, &mut evals, &mut f)? {
             Probe::Done(report) => return Ok(report),
             Probe::Exhausted => break,
             Probe::Continue {
@@ -243,10 +247,10 @@ pub(super) fn search<F: Float, E>(
         // Step 2: Second cubic (or 3-step quadratic) interpolation.
         let c2 = e_point
             .filter(|&(_, fe)| fa != fb && fa != fd && fa != fe && fb != fd && fb != fe && fd != fe)
-            .and_then(|(e, fe)| inverse_cubic(a, fa, b, fb, d, fd, e, fe))
+            .and_then(|(e, fe)| inverse_cubic((a, fa), (b, fb), (d, fd), (e, fe)))
             .unwrap_or_else(|| newton_quadratic(a, fa, b, fb, d, fd, 3));
 
-        match evaluate_probe(a, fa, b, fb, gb, c2, options, &mut evals, &mut f)? {
+        match evaluate_probe((a, fa), (b, fb), gb, c2, options, &mut evals, &mut f)? {
             Probe::Done(report) => return Ok(report),
             Probe::Exhausted => break,
             Probe::Continue {
@@ -276,7 +280,7 @@ pub(super) fn search<F: Float, E>(
             a.midpoint(b)
         };
 
-        match evaluate_probe(a, fa, b, fb, gb, c3, options, &mut evals, &mut f)? {
+        match evaluate_probe((a, fa), (b, fb), gb, c3, options, &mut evals, &mut f)? {
             Probe::Done(report) => return Ok(report),
             Probe::Exhausted => break,
             Probe::Continue {
@@ -302,7 +306,7 @@ pub(super) fn search<F: Float, E>(
         if !shrunk {
             let mid = a.midpoint(b);
 
-            match evaluate_probe(a, fa, b, fb, gb, mid, options, &mut evals, &mut f)? {
+            match evaluate_probe((a, fa), (b, fb), gb, mid, options, &mut evals, &mut f)? {
                 Probe::Done(report) => return Ok(report),
                 Probe::Exhausted => break,
                 Probe::Continue {

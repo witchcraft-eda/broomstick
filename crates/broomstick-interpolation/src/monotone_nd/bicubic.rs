@@ -8,8 +8,8 @@ use crate::cell::locate;
 use crate::{Axis, Boundary, Cursor, Data, Error, Samples, finite, validate};
 
 use super::{
-    Monotone2dDerivs, compute_monotone_2d_derivatives, dot4, hermite_basis, hermite_basis_deriv,
-    mat_vec4,
+    Monotone2dConfig, Monotone2dDerivs, compute_monotone_2d_derivatives, dot4, hermite_basis,
+    hermite_basis_deriv, mat_vec4,
 };
 
 /// Strictly shape-preserving $C^1$ 2D monotone bicubic Hermite lookup table
@@ -92,14 +92,16 @@ impl MonotoneBicubicGrid {
         let nx = data.count(0);
         let ny = data.count(1);
         let Monotone2dDerivs { fx, fy, fxy } = compute_monotone_2d_derivatives(
-            nx,
-            ny,
+            Monotone2dConfig {
+                nx,
+                ny,
+                periodic_x: data.boundary(0) == Boundary::Periodic,
+                periodic_y: data.boundary(1) == Boundary::Periodic,
+                enforce_positivity,
+            },
             |i| data.knot(0, i),
             |j| data.knot(1, j),
             |i, j| data.value(i * ny + j),
-            data.boundary(0) == Boundary::Periodic,
-            data.boundary(1) == Boundary::Periodic,
-            enforce_positivity,
         )?;
 
         Ok(Self {

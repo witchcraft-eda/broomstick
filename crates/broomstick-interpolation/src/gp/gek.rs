@@ -12,7 +12,7 @@ use super::fit::{
     fill_inv_chol_diag, inv_chol_diag, maximize_lml_lbfgs, solve_lower, solve_lower_inv_diag,
     solve_upper_transpose, solve_upper_transpose_inv_diag,
 };
-use super::kernel::{GekLmlScratch, KernelFamily};
+use super::kernel::{GekLmlBlockSpec, GekLmlScratch, KernelFamily, PrecomputedKernel};
 use super::{
     GpFitOptions, GpKernel, GpLmlGradient, GpPrediction, GpPredictionWithGradient, GpWorkspace,
 };
@@ -280,16 +280,7 @@ impl GradientEnhancedGp {
         let inp =
             Self::validate_fit_inputs(points, values, gradients, &kernel, value_noise, grad_noise)?;
 
-        Self::from_validated(
-            inp.dim,
-            inp.n,
-            inp.points,
-            inp.prior_mean,
-            inp.observations,
-            kernel,
-            value_noise,
-            grad_noise,
-        )
+        Self::from_validated(inp, kernel, value_noise, grad_noise)
     }
 
     /// Construct a [`GradientEnhancedGp`] directly from a pre-factored lower
@@ -396,17 +387,19 @@ impl GradientEnhancedGp {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn from_validated(
-        dim: usize,
-        n: usize,
-        points: Vec<f64>,
-        prior_mean: f64,
-        observations: Vec<f64>,
+        inp: ValidatedGekInputs,
         kernel: GpKernel,
         value_noise: f64,
         grad_noise: f64,
     ) -> Result<Self, Error> {
+        let ValidatedGekInputs {
+            dim,
+            n,
+            points,
+            prior_mean,
+            observations,
+        } = inp;
         let stride = dim + 1;
         let m = n * stride;
         let mm = m.checked_mul(m).ok_or(Error::Shape)?;
@@ -420,24 +413,30 @@ impl GradientEnhancedGp {
         let mut block = vec![0.0_f64; stride * stride];
         let mut g_buf = vec![0.0_f64; dim];
 
+        let kern = PrecomputedKernel {
+            family: kernel.family(),
+            var: kernel.variance(),
+            is_ard: kernel.is_ard(),
+            inv_l: &inv_length_scales,
+            inv_l2: &inv_length_scales_sq,
+        };
+        let mut scratch = GekFactorScratch {
+            block: &mut block,
+            g_buf: &mut g_buf,
+            gram: &mut gram,
+            chol_l: &mut chol_l,
+            inv_diag: &mut inv_chol_diag,
+            tmp: &mut tmp,
+            alpha: &mut alpha,
+        };
         let log_marginal_likelihood = factor_gek_gram_into(
             dim,
             n,
-            kernel.family(),
-            kernel.variance(),
-            &inv_length_scales,
-            &inv_length_scales_sq,
-            value_noise,
-            grad_noise,
+            kern,
+            (value_noise, grad_noise),
             &points,
             &observations,
-            &mut block,
-            &mut g_buf,
-            &mut gram,
-            &mut chol_l,
-            &mut inv_chol_diag,
-            &mut tmp,
-            &mut alpha,
+            &mut scratch,
         )?;
 
         Ok(Self {
@@ -678,17 +677,18 @@ impl GradientEnhancedGp {
 
         let mut d_log_ls = vec![0.0_f64; self.kernel.length_scale_count()];
         let mut scratch = GekLmlScratch::new(d);
+        let kern = PrecomputedKernel {
+            family: self.kernel.family(),
+            var: self.kernel.variance(),
+            is_ard: self.kernel.is_ard(),
+            inv_l: &self.inv_length_scales,
+            inv_l2: &self.inv_length_scales_sq,
+        };
         let (d_log_variance, d_log_noise_variance, d_log_grad_noise_variance) =
             compute_gek_lml_gradient_into(
-                d,
-                n,
-                self.kernel.family(),
-                self.kernel.variance(),
-                self.kernel.is_ard(),
-                &self.inv_length_scales,
-                &self.inv_length_scales_sq,
-                self.value_noise,
-                self.grad_noise,
+                (d, n),
+                kern,
+                (self.value_noise, self.grad_noise),
                 &self.points,
                 &w,
                 &mut scratch,
@@ -756,10 +756,13 @@ impl GradientEnhancedGp {
         let d = self.dim;
         let stride = d + 1;
         let m = self.n_points * stride;
-        let family = self.kernel.family();
-        let var = self.kernel.variance();
-        let inv_l = &self.inv_length_scales;
-        let inv_l2 = &self.inv_length_scales_sq;
+        let kern = PrecomputedKernel {
+            family: self.kernel.family(),
+            var: self.kernel.variance(),
+            is_ard: self.kernel.is_ard(),
+            inv_l: &self.inv_length_scales,
+            inv_l2: &self.inv_length_scales_sq,
+        };
         let mut mean = self.prior_mean;
 
         for i in 0..self.n_points {
@@ -767,10 +770,7 @@ impl GradientEnhancedGp {
             let base = i * stride;
 
             mean += GpKernel::fill_gek_kstar_block(
-                family,
-                var,
-                inv_l,
-                inv_l2,
+                kern,
                 x,
                 pi,
                 &mut k_star[base..base + stride],
@@ -787,7 +787,7 @@ impl GradientEnhancedGp {
         );
 
         let v_norm_sq = dot_unrolled8(&v[..m], &v[..m]);
-        let variance = (var - v_norm_sq).max(0.0);
+        let variance = (kern.var - v_norm_sq).max(0.0);
 
         if !mean.is_finite() || !variance.is_finite() {
             return Err(Error::NonFinite);
@@ -980,25 +980,24 @@ impl GradientEnhancedGp {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct GekFactorScratch<'a> {
+    block: &'a mut [f64],
+    g_buf: &'a mut [f64],
+    gram: &'a mut [f64],
+    chol_l: &'a mut [f64],
+    inv_diag: &'a mut [f64],
+    tmp: &'a mut [f64],
+    alpha: &'a mut [f64],
+}
+
 fn factor_gek_gram_into(
     dim: usize,
     n: usize,
-    family: KernelFamily,
-    var: f64,
-    inv_l: &[f64],
-    inv_l2: &[f64],
-    value_noise: f64,
-    grad_noise: f64,
+    kern: PrecomputedKernel<'_>,
+    (value_noise, grad_noise): (f64, f64),
     points: &[f64],
     observations: &[f64],
-    block: &mut [f64],
-    g_buf: &mut [f64],
-    gram: &mut [f64],
-    chol_l: &mut [f64],
-    inv_diag: &mut [f64],
-    tmp: &mut [f64],
-    alpha: &mut [f64],
+    scratch: &mut GekFactorScratch<'_>,
 ) -> Result<f64, Error> {
     let stride = dim + 1;
     let m = n * stride;
@@ -1011,58 +1010,63 @@ fn factor_gek_gram_into(
             let pj = &points[j * dim..(j + 1) * dim];
             let col0 = j * stride;
 
-            GpKernel::eval_gek_block_precomputed(family, var, inv_l, inv_l2, pi, pj, block, g_buf);
+            GpKernel::eval_gek_block_precomputed(kern, pi, pj, scratch.block, scratch.g_buf);
 
             if i == j {
                 for r in 0..stride {
                     for c in 0..stride {
-                        let mut val = block[r * stride + c];
+                        let mut val = scratch.block[r * stride + c];
 
                         if r == c {
                             val += if r == 0 { value_noise } else { grad_noise };
                         }
 
-                        gram[(row0 + r) * m + (col0 + c)] = val;
+                        scratch.gram[(row0 + r) * m + (col0 + c)] = val;
                     }
                 }
             } else {
                 for r in 0..stride {
                     for c in 0..stride {
-                        let val = block[r * stride + c];
-                        gram[(row0 + r) * m + (col0 + c)] = val;
-                        gram[(col0 + c) * m + (row0 + r)] = val;
+                        let val = scratch.block[r * stride + c];
+                        scratch.gram[(row0 + r) * m + (col0 + c)] = val;
+                        scratch.gram[(col0 + c) * m + (row0 + r)] = val;
                     }
                 }
             }
         }
     }
 
-    cholesky_lower_into(m, gram, chol_l)?;
-    fill_inv_chol_diag(m, chol_l, inv_diag);
-    solve_lower_inv_diag(m, chol_l, inv_diag, observations, tmp);
-    solve_upper_transpose_inv_diag(m, chol_l, inv_diag, tmp, alpha);
+    cholesky_lower_into(m, scratch.gram, scratch.chol_l)?;
+    fill_inv_chol_diag(m, scratch.chol_l, scratch.inv_diag);
+    solve_lower_inv_diag(
+        m,
+        scratch.chol_l,
+        scratch.inv_diag,
+        observations,
+        scratch.tmp,
+    );
+    solve_upper_transpose_inv_diag(
+        m,
+        scratch.chol_l,
+        scratch.inv_diag,
+        scratch.tmp,
+        scratch.alpha,
+    );
 
-    let data_fit = dot_unrolled8(tmp, tmp);
+    let data_fit = dot_unrolled8(scratch.tmp, scratch.tmp);
     let mut log_det_half = 0.0_f64;
 
     for i in 0..m {
-        log_det_half += chol_l[i * m + i].ln();
+        log_det_half += scratch.chol_l[i * m + i].ln();
     }
 
     Ok(-0.5 * data_fit - log_det_half - 0.5 * (m as f64) * core::f64::consts::TAU.ln())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_gek_lml_gradient_into(
-    dim: usize,
-    n: usize,
-    family: KernelFamily,
-    var: f64,
-    is_ard: bool,
-    inv_l: &[f64],
-    inv_l2: &[f64],
-    value_noise: f64,
-    grad_noise: f64,
+    (dim, n): (usize, usize),
+    kern: PrecomputedKernel<'_>,
+    (value_noise, grad_noise): (f64, f64),
     points: &[f64],
     w: &[f64],
     scratch: &mut GekLmlScratch,
@@ -1093,8 +1097,20 @@ fn compute_gek_lml_gradient_into(
             let sym = if i == j { 1.0 } else { 2.0 };
 
             let var_dot = GpKernel::accumulate_gek_lml_block(
-                family, var, is_ard, inv_l, inv_l2, pi, pj, w, m, row0, col0, true, true, sym,
-                d_log_ls, scratch,
+                kern,
+                pi,
+                pj,
+                w,
+                GekLmlBlockSpec {
+                    w_stride: m,
+                    row0,
+                    col0,
+                    has_row_grad: true,
+                    has_col_grad: true,
+                    scale: sym,
+                },
+                d_log_ls,
+                scratch,
             );
 
             d_log_var += sym * var_dot;
@@ -1162,24 +1178,30 @@ impl LmlObjective for GekLmlWorkspace {
             &mut self.inv_l2,
         );
 
+        let kern = PrecomputedKernel {
+            family: self.family,
+            var: self.variance,
+            is_ard: self.is_ard,
+            inv_l: &self.inv_l,
+            inv_l2: &self.inv_l2,
+        };
+        let mut scratch = GekFactorScratch {
+            block: &mut self.block,
+            g_buf: &mut self.g_buf,
+            gram: &mut self.gram,
+            chol_l: &mut self.chol_l,
+            inv_diag: &mut self.inv_diag,
+            tmp: &mut self.tmp,
+            alpha: &mut self.alpha,
+        };
         let lml = factor_gek_gram_into(
             self.dim,
             self.n,
-            self.family,
-            self.variance,
-            &self.inv_l,
-            &self.inv_l2,
-            self.value_noise,
-            self.grad_noise,
+            kern,
+            (self.value_noise, self.grad_noise),
             &self.points,
             &self.observations,
-            &mut self.block,
-            &mut self.g_buf,
-            &mut self.gram,
-            &mut self.chol_l,
-            &mut self.inv_diag,
-            &mut self.tmp,
-            &mut self.alpha,
+            &mut scratch,
         )?;
 
         self.lml = lml;
@@ -1197,16 +1219,17 @@ impl LmlObjective for GekLmlWorkspace {
             &mut self.w,
         );
 
+        let kern = PrecomputedKernel {
+            family: self.family,
+            var: self.variance,
+            is_ard: self.is_ard,
+            inv_l: &self.inv_l,
+            inv_l2: &self.inv_l2,
+        };
         let (d_log_var, d_log_vnoise, d_log_gnoise) = compute_gek_lml_gradient_into(
-            self.dim,
-            self.n,
-            self.family,
-            self.variance,
-            self.is_ard,
-            &self.inv_l,
-            &self.inv_l2,
-            self.value_noise,
-            self.grad_noise,
+            (self.dim, self.n),
+            kern,
+            (self.value_noise, self.grad_noise),
             &self.points,
             &self.w,
             &mut self.lml_scratch,

@@ -301,7 +301,6 @@ fn candidate_from_parts<const D: usize, const ORD: usize>(
 /// Core certified branch-and-bound global minimizer using `MultiTaylorModel`
 /// range enclosures, smear-guided bisection, Baumann/Hansen 1D quadratic domain
 /// reduction, and optional interval gradient / Hessian Hansen–Sengupta Krawczyk pruning.
-#[allow(clippy::too_many_arguments)]
 fn branch_and_bound_min<const D: usize, const ORD: usize, F, P>(
     domain: [Interval<f64>; D],
     options: GlobalOptOptions,

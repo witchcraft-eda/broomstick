@@ -451,17 +451,21 @@ pub(super) fn warmup_window_boundaries(
     (init_fast, ends)
 }
 
+/// Mutable phase-space state updated in place by [`leapfrog_step`].
+pub(super) struct LeapfrogState<'a> {
+    pub(super) q: &'a mut [f64],
+    pub(super) p: &'a mut [f64],
+    pub(super) grad: &'a mut [f64],
+    pub(super) vel: &'a mut [f64],
+    pub(super) log_prob: &'a mut f64,
+}
+
 /// Single symplectic Störmer–Verlet leapfrog step in phase space $(q, p)$.
 ///
 /// Updates `(q, p, grad, log_prob)` in place. Returns `false` if the target
 /// log-density or gradient becomes non-finite.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn leapfrog_step<F>(
-    q: &mut [f64],
-    p: &mut [f64],
-    grad: &mut [f64],
-    vel: &mut [f64],
-    log_prob: &mut f64,
+    state: &mut LeapfrogState<'_>,
     step_size: f64,
     metric: &PreparedMetric,
     log_prob_and_grad: &mut F,
@@ -470,41 +474,41 @@ where
     F: FnMut(&[f64], &mut [f64]) -> f64,
 {
     let half_eps = 0.5 * step_size;
-    let d = q.len();
+    let d = state.q.len();
 
     // Half momentum step: p_{1/2} = p + (eps/2) grad log pi(q).
     for i in 0..d {
-        p[i] += half_eps * grad[i];
+        state.p[i] += half_eps * state.grad[i];
     }
 
     // Full position step: q' = q + eps M^{-1} p_{1/2}.
-    metric.velocity(p, vel);
+    metric.velocity(state.p, state.vel);
 
     for i in 0..d {
-        q[i] += step_size * vel[i];
+        state.q[i] += step_size * state.vel[i];
 
-        if !q[i].is_finite() {
+        if !state.q[i].is_finite() {
             return false;
         }
     }
 
-    let lp_new = log_prob_and_grad(q, grad);
+    let lp_new = log_prob_and_grad(state.q, state.grad);
 
-    if !lp_new.is_finite() || !grad.iter().all(|g| g.is_finite()) {
-        *log_prob = f64::NEG_INFINITY;
+    if !lp_new.is_finite() || !state.grad.iter().all(|g| g.is_finite()) {
+        *state.log_prob = f64::NEG_INFINITY;
         return false;
     }
 
     // Second half momentum step: p' = p_{1/2} + (eps/2) grad log pi(q').
     for i in 0..d {
-        p[i] += half_eps * grad[i];
+        state.p[i] += half_eps * state.grad[i];
 
-        if !p[i].is_finite() {
+        if !state.p[i].is_finite() {
             return false;
         }
     }
 
-    *log_prob = lp_new;
+    *state.log_prob = lp_new;
 
     true
 }
@@ -536,11 +540,13 @@ where
     let mut lp = lp0;
 
     let ok = leapfrog_step(
-        &mut q,
-        &mut p,
-        &mut grad,
-        &mut vel,
-        &mut lp,
+        &mut LeapfrogState {
+            q: &mut q,
+            p: &mut p,
+            grad: &mut grad,
+            vel: &mut vel,
+            log_prob: &mut lp,
+        },
         eps,
         metric,
         log_prob_and_grad,
@@ -574,11 +580,13 @@ where
         lp = lp0;
 
         let ok = leapfrog_step(
-            &mut q,
-            &mut p,
-            &mut grad,
-            &mut vel,
-            &mut lp,
+            &mut LeapfrogState {
+                q: &mut q,
+                p: &mut p,
+                grad: &mut grad,
+                vel: &mut vel,
+                log_prob: &mut lp,
+            },
             next_eps,
             metric,
             log_prob_and_grad,

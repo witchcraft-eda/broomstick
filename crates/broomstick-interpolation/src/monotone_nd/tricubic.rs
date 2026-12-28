@@ -10,8 +10,8 @@ use crate::cubic::slopes as pchip_1d;
 use crate::{Axis, Boundary, Cursor, Data, Error, Samples, finite, validate};
 
 use super::{
-    compute_monotone_2d_derivatives, enforce_bernstein_edge_slopes, hermite_basis,
-    hermite_basis_deriv,
+    Monotone2dConfig, compute_monotone_2d_derivatives, enforce_bernstein_edge_slopes,
+    hermite_basis, hermite_basis_deriv,
 };
 
 /// Strictly shape-preserving $C^1$ 3D monotone tricubic Hermite lookup table
@@ -173,14 +173,16 @@ impl MonotoneTricubicGrid {
         // Compute face-clamped 2nd mixed partials on every (x, y), (x, z), and (y, z) slice.
         for k in 0..nz {
             let slice_xy = compute_monotone_2d_derivatives(
-                nx,
-                ny,
+                Monotone2dConfig {
+                    nx,
+                    ny,
+                    periodic_x: px,
+                    periodic_y: py,
+                    enforce_positivity,
+                },
                 |i| data.knot(0, i),
                 |j| data.knot(1, j),
                 |i, j| data.value(idx(i, j, k)),
-                px,
-                py,
-                enforce_positivity,
             )?
             .fxy;
 
@@ -193,14 +195,16 @@ impl MonotoneTricubicGrid {
 
         for j in 0..ny {
             let slice_xz = compute_monotone_2d_derivatives(
-                nx,
-                nz,
+                Monotone2dConfig {
+                    nx,
+                    ny: nz,
+                    periodic_x: px,
+                    periodic_y: pz,
+                    enforce_positivity,
+                },
                 |i| data.knot(0, i),
                 |k| data.knot(2, k),
                 |i, k| data.value(idx(i, j, k)),
-                px,
-                pz,
-                enforce_positivity,
             )?
             .fxy;
 
@@ -213,14 +217,16 @@ impl MonotoneTricubicGrid {
 
         for i in 0..nx {
             let slice_yz = compute_monotone_2d_derivatives(
-                ny,
-                nz,
+                Monotone2dConfig {
+                    nx: ny,
+                    ny: nz,
+                    periodic_x: py,
+                    periodic_y: pz,
+                    enforce_positivity,
+                },
                 |j| data.knot(1, j),
                 |k| data.knot(2, k),
                 |j, k| data.value(idx(i, j, k)),
-                py,
-                pz,
-                enforce_positivity,
             )?
             .fxy;
 

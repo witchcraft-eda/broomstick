@@ -12,7 +12,7 @@ use super::fit::{
     fill_inv_chol_diag, inv_chol_diag, maximize_lml_lbfgs, solve_lower, solve_lower_inv_diag,
     solve_upper_transpose, solve_upper_transpose_inv_diag,
 };
-use super::kernel::KernelFamily;
+use super::kernel::{KernelFamily, PrecomputedKernel};
 use super::{
     GpFitOptions, GpKernel, GpLmlGradient, GpPrediction, GpPredictionWithGradient, GpWorkspace,
 };
@@ -353,20 +353,28 @@ impl GaussianProcess {
         let mut tmp = vec![0.0_f64; n];
         let mut alpha = vec![0.0_f64; n];
 
+        let kern = PrecomputedKernel {
+            family: kernel.family(),
+            var: kernel.variance(),
+            is_ard: kernel.is_ard(),
+            inv_l: &inv_length_scales,
+            inv_l2: &[],
+        };
+        let mut scratch = GpFactorScratch {
+            gram: &mut gram,
+            chol_l: &mut chol_l,
+            inv_diag: &mut inv_chol_diag,
+            tmp: &mut tmp,
+            alpha: &mut alpha,
+        };
         let log_marginal_likelihood = factor_gp_gram_into(
             dim,
             n,
-            kernel.family(),
-            kernel.variance(),
-            &inv_length_scales,
+            kern,
             noise_variance,
             &points,
             &centered_y,
-            &mut gram,
-            &mut chol_l,
-            &mut inv_chol_diag,
-            &mut tmp,
-            &mut alpha,
+            &mut scratch,
         )?;
 
         Ok(Self {
@@ -577,13 +585,16 @@ impl GaussianProcess {
 
         let mut d_log_ls = vec![0.0_f64; self.kernel.length_scale_count()];
         let mut pair_d_ls = vec![0.0_f64; dim];
+        let kern = PrecomputedKernel {
+            family: self.kernel.family(),
+            var: self.kernel.variance(),
+            is_ard: self.kernel.is_ard(),
+            inv_l: &self.inv_length_scales,
+            inv_l2: &[],
+        };
         let (d_log_variance, d_log_noise_variance) = compute_gp_lml_gradient_into(
-            dim,
-            n,
-            self.kernel.family(),
-            self.kernel.variance(),
-            self.kernel.is_ard(),
-            &self.inv_length_scales,
+            (dim, n),
+            kern,
             self.noise_variance,
             &self.points,
             &w,
@@ -843,57 +854,59 @@ impl GaussianProcess {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct GpFactorScratch<'a> {
+    gram: &'a mut [f64],
+    chol_l: &'a mut [f64],
+    inv_diag: &'a mut [f64],
+    tmp: &'a mut [f64],
+    alpha: &'a mut [f64],
+}
+
 fn factor_gp_gram_into(
     dim: usize,
     n: usize,
-    family: KernelFamily,
-    var: f64,
-    inv_l: &[f64],
+    kern: PrecomputedKernel<'_>,
     noise_variance: f64,
     points: &[f64],
     centered_y: &[f64],
-    gram: &mut [f64],
-    chol_l: &mut [f64],
-    inv_diag: &mut [f64],
-    tmp: &mut [f64],
-    alpha: &mut [f64],
+    scratch: &mut GpFactorScratch<'_>,
 ) -> Result<f64, Error> {
     for i in 0..n {
         let pi = &points[i * dim..(i + 1) * dim];
-        gram[i * n + i] = var + noise_variance;
+        scratch.gram[i * n + i] = kern.var + noise_variance;
 
         for j in (i + 1)..n {
             let pj = &points[j * dim..(j + 1) * dim];
-            let kij = GpKernel::eval_precomputed(family, var, inv_l, pi, pj);
-            gram[i * n + j] = kij;
-            gram[j * n + i] = kij;
+            let kij = GpKernel::eval_precomputed(kern.family, kern.var, kern.inv_l, pi, pj);
+            scratch.gram[i * n + j] = kij;
+            scratch.gram[j * n + i] = kij;
         }
     }
 
-    cholesky_lower_into(n, gram, chol_l)?;
-    fill_inv_chol_diag(n, chol_l, inv_diag);
-    solve_lower_inv_diag(n, chol_l, inv_diag, centered_y, tmp);
-    solve_upper_transpose_inv_diag(n, chol_l, inv_diag, tmp, alpha);
+    cholesky_lower_into(n, scratch.gram, scratch.chol_l)?;
+    fill_inv_chol_diag(n, scratch.chol_l, scratch.inv_diag);
+    solve_lower_inv_diag(n, scratch.chol_l, scratch.inv_diag, centered_y, scratch.tmp);
+    solve_upper_transpose_inv_diag(
+        n,
+        scratch.chol_l,
+        scratch.inv_diag,
+        scratch.tmp,
+        scratch.alpha,
+    );
 
-    let data_fit = dot_unrolled8(tmp, tmp);
+    let data_fit = dot_unrolled8(scratch.tmp, scratch.tmp);
     let mut log_det_half = 0.0_f64;
 
     for i in 0..n {
-        log_det_half += chol_l[i * n + i].ln();
+        log_det_half += scratch.chol_l[i * n + i].ln();
     }
 
     Ok(-0.5 * data_fit - log_det_half - 0.5 * (n as f64) * core::f64::consts::TAU.ln())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_gp_lml_gradient_into(
-    dim: usize,
-    n: usize,
-    family: KernelFamily,
-    var: f64,
-    is_ard: bool,
-    inv_l: &[f64],
+    (dim, n): (usize, usize),
+    kern: PrecomputedKernel<'_>,
     noise_variance: f64,
     points: &[f64],
     w: &[f64],
@@ -908,19 +921,24 @@ fn compute_gp_lml_gradient_into(
         let pi = &points[i * dim..(i + 1) * dim];
         let w_ii = w[i * n + i];
 
-        d_log_var += w_ii * var;
+        d_log_var += w_ii * kern.var;
         d_log_noise += w_ii * noise_variance;
 
         for j in (i + 1)..n {
             let pj = &points[j * dim..(j + 1) * dim];
             let w_ij = w[i * n + j];
             let k_ij = GpKernel::eval_val_and_d_log_length_scales_precomputed(
-                family, var, inv_l, pi, pj, pair_d_ls,
+                kern.family,
+                kern.var,
+                kern.inv_l,
+                pi,
+                pj,
+                pair_d_ls,
             );
 
             d_log_var += 2.0 * w_ij * k_ij;
 
-            if is_ard {
+            if kern.is_ard {
                 for m in 0..dim {
                     d_log_ls[m] += 2.0 * w_ij * pair_d_ls[m];
                 }
@@ -985,20 +1003,28 @@ impl LmlObjective for GpLmlWorkspace {
             &mut self.inv_l2,
         );
 
+        let kern = PrecomputedKernel {
+            family: self.family,
+            var: self.variance,
+            is_ard: self.is_ard,
+            inv_l: &self.inv_l,
+            inv_l2: &self.inv_l2,
+        };
+        let mut scratch = GpFactorScratch {
+            gram: &mut self.gram,
+            chol_l: &mut self.chol_l,
+            inv_diag: &mut self.inv_diag,
+            tmp: &mut self.tmp,
+            alpha: &mut self.alpha,
+        };
         let lml = factor_gp_gram_into(
             self.dim,
             self.n,
-            self.family,
-            self.variance,
-            &self.inv_l,
+            kern,
             self.noise_variance,
             &self.points,
             &self.centered_y,
-            &mut self.gram,
-            &mut self.chol_l,
-            &mut self.inv_diag,
-            &mut self.tmp,
-            &mut self.alpha,
+            &mut scratch,
         )?;
 
         self.lml = lml;
@@ -1016,13 +1042,16 @@ impl LmlObjective for GpLmlWorkspace {
             &mut self.w,
         );
 
+        let kern = PrecomputedKernel {
+            family: self.family,
+            var: self.variance,
+            is_ard: self.is_ard,
+            inv_l: &self.inv_l,
+            inv_l2: &self.inv_l2,
+        };
         let (d_log_var, d_log_noise) = compute_gp_lml_gradient_into(
-            self.dim,
-            self.n,
-            self.family,
-            self.variance,
-            self.is_ard,
-            &self.inv_l,
+            (self.dim, self.n),
+            kern,
             self.noise_variance,
             &self.points,
             &self.w,

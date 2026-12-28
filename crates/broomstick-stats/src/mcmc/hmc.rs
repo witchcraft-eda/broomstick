@@ -9,8 +9,8 @@ use broomstick_differentiation::{RevVar, ReverseTape};
 use crate::StatsError;
 
 use super::warmup::{
-    DualAveraging, PreparedMetric, Rng, WelfordCovariance, find_reasonable_step_size,
-    leapfrog_step, warmup_window_boundaries,
+    DualAveraging, LeapfrogState, PreparedMetric, Rng, WelfordCovariance,
+    find_reasonable_step_size, leapfrog_step, warmup_window_boundaries,
 };
 use super::{HmcConfig, MassMatrixAdaptation, McmcSampleReport};
 
@@ -126,11 +126,13 @@ where
             }
 
             if !leapfrog_step(
-                &mut q_prop,
-                &mut p_prop,
-                &mut grad_prop,
-                &mut vel,
-                &mut lp_prop,
+                &mut LeapfrogState {
+                    q: &mut q_prop,
+                    p: &mut p_prop,
+                    grad: &mut grad_prop,
+                    vel: &mut vel,
+                    log_prob: &mut lp_prop,
+                },
                 eps,
                 &metric,
                 &mut log_prob_and_grad,

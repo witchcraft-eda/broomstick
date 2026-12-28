@@ -420,16 +420,35 @@ impl GpKernel {
 
         k * alpha_block[0] - scale * grad_dot
     }
+}
 
+/// Precomputed stationary kernel parameters passed across hot GP/GEK assembly loops.
+#[derive(Clone, Copy)]
+pub(super) struct PrecomputedKernel<'a> {
+    pub(super) family: KernelFamily,
+    pub(super) var: f64,
+    pub(super) is_ard: bool,
+    pub(super) inv_l: &'a [f64],
+    pub(super) inv_l2: &'a [f64],
+}
+
+/// Block location, gradient presence, and symmetry weight for [`GpKernel::accumulate_gek_lml_block`].
+#[derive(Clone, Copy)]
+pub(super) struct GekLmlBlockSpec {
+    pub(super) w_stride: usize,
+    pub(super) row0: usize,
+    pub(super) col0: usize,
+    pub(super) has_row_grad: bool,
+    pub(super) has_col_grad: bool,
+    pub(super) scale: f64,
+}
+
+impl GpKernel {
     /// Fill one site's `(1 + d)` slice `k_block` (`[k(x, pi), -dk/dx_0, ..., -dk/dx_{d-1}]`)
     /// using precomputed inverse length scales, returning `k_block · alpha_block`.
     #[inline]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn fill_gek_kstar_block(
-        family: KernelFamily,
-        var: f64,
-        inv_l: &[f64],
-        inv_l2: &[f64],
+        kern: PrecomputedKernel<'_>,
         x: &[f64],
         pi: &[f64],
         k_block: &mut [f64],
@@ -440,8 +459,8 @@ impl GpKernel {
         for (((&xi, &pii), &il), (&il2, slot)) in x
             .iter()
             .zip(pi)
-            .zip(inv_l)
-            .zip(inv_l2.iter().zip(&mut k_block[1..]))
+            .zip(kern.inv_l)
+            .zip(kern.inv_l2.iter().zip(&mut k_block[1..]))
         {
             let diff = xi - pii;
             let u = diff * il;
@@ -449,7 +468,7 @@ impl GpKernel {
             *slot = diff * il2;
         }
 
-        let (k, scale) = Self::eval_val_and_grad_scale(family, var, r2);
+        let (k, scale) = Self::eval_val_and_grad_scale(kern.family, kern.var, r2);
         let neg_scale = -scale;
 
         k_block[0] = k;
@@ -579,17 +598,20 @@ impl GpKernel {
     /// Evaluate the $(d+1) \times (d+1)$ Gradient-Enhanced Kriging covariance block
     /// between sites $\mathbf{a}$ and $\mathbf{b}$ using precomputed inverse length
     /// scales `inv_l[q] = 1 / l_q` and `inv_l2[q] = 1 / l_q^2`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn eval_gek_block_precomputed(
-        family: KernelFamily,
-        var: f64,
-        inv_l: &[f64],
-        inv_l2: &[f64],
+        kern: PrecomputedKernel<'_>,
         a: &[f64],
         b: &[f64],
         out: &mut [f64],
         g_buf: &mut [f64],
     ) {
+        let PrecomputedKernel {
+            family,
+            var,
+            inv_l,
+            inv_l2,
+            ..
+        } = kern;
         let d = a.len();
         let stride = d + 1;
         let mut r2 = 0.0_f64;
@@ -700,10 +722,13 @@ impl GpKernel {
         }
 
         Self::eval_gek_block_precomputed(
-            self.family(),
-            self.variance(),
-            inv_l_buf,
-            &inv_l2,
+            PrecomputedKernel {
+                family: self.family(),
+                var: self.variance(),
+                is_ard: self.is_ard(),
+                inv_l: inv_l_buf,
+                inv_l2: &inv_l2,
+            },
             a,
             b,
             out,
@@ -718,25 +743,30 @@ impl GpKernel {
     /// Accumulates `scale * tr(W_ij^T * dK_ij / d log l_m)` into `d_log_ls`
     /// (`len == dim` for ARD, `len == 1` for isotropic) and returns the raw
     /// unscaled variance contraction `tr(W_ij^T * K_ij)`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn accumulate_gek_lml_block(
-        family: KernelFamily,
-        var: f64,
-        is_ard: bool,
-        inv_l: &[f64],
-        inv_l2: &[f64],
+        kern: PrecomputedKernel<'_>,
         a: &[f64],
         b: &[f64],
         w: &[f64],
-        w_stride: usize,
-        row0: usize,
-        col0: usize,
-        has_row_grad: bool,
-        has_col_grad: bool,
-        scale: f64,
+        spec: GekLmlBlockSpec,
         d_log_ls: &mut [f64],
         scratch: &mut GekLmlScratch,
     ) -> f64 {
+        let PrecomputedKernel {
+            family,
+            var,
+            is_ard,
+            inv_l,
+            inv_l2,
+        } = kern;
+        let GekLmlBlockSpec {
+            w_stride,
+            row0,
+            col0,
+            has_row_grad,
+            has_col_grad,
+            scale,
+        } = spec;
         let d = a.len();
         let w00 = w[row0 * w_stride + col0];
 

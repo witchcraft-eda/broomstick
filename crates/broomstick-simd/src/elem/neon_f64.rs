@@ -7,26 +7,30 @@
 //!   registers accessed exclusively via indexed `fmla.2d Vd, Vn, Vm.d[lane]` /
 //!   `fmls.2d` (`vfmaq_laneq_f64` / `vfmsq_laneq_f64`) without `vdupq_laneq_f64`,
 //!   so LLVM LICM never re-expands packed pairs into duplicate splat registers.
-//! - Load **all** vector constants through an opaque `black_box(&TABLE)`
-//!   reference **inside** each outer loop immediately before the call-free inner
-//!   loop, preventing LICM from hoisting constants across cold `bl` edge handlers
-//!   under AAPCS64.
-//! - Process `4` `f64`s (`2 × f64x2`) per inner-loop iteration in `ln_f64`,
-//!   `sin_cos_f64`, and `tanh_f64` so zero inputs need reloading and live
-//!   registers stay cleanly below 32 with zero stack spills.
+//! - Load **all** vector constants (including `1.0` and `0.5` accumulator seeds)
+//!   through an opaque `black_box(&TABLE)` reference **inside** each outer loop
+//!   immediately before the call-free inner loop, preventing both LICM hoisting
+//!   across cold `bl` edge handlers and `fmov.2d #imm` rematerialization inside
+//!   the hot loop (turning rematerialized immediates into zero-cycle `mov.16b`).
+//! - Process `8` `f64`s (`2 × 2 f64x2`) per inner-loop iteration in `exp_f64`,
+//!   `ln_f64`, `sin_cos_f64`, and `tanh_f64`, using zero-instruction `asm!`
+//!   scheduling fences between halves so live registers stay cleanly below 32
+//!   with zero stack spills.
 //! - 5-instruction bit-exact integer-carry `frexp_sqrt2` (zero comparisons,
-//!   zero selects, only 2 constants).
-//! - 4-instruction 4-element `hi32` range checks via `uzp2.4s` + `umaxv.4s`.
-//! - 10-instruction `fcvtzs.2d` trig quadrant reconstruction with zero magic
-//!   rounding constants.
-//! - 1024-element L1-tiled call-free `exp(2|x|)` + batched vectorized 2-pair
-//!   `|x| <= 0.6` Padé patch for `tanh_f64` using register-resident `u64`
-//!   per-`f64x2` lane bitmasks (`uminp.4s`), eliminating both mixed-regime
-//!   branch mispredictions and redundant Padé work.
+//!   zero selects, only 2 constants) and exact power-of-2 polynomial scaling in
+//!   `ln_f64` and `tanh_f64`.
+//! - 8-element `hi32` range checks via `uzp2.4s` + `umaxv.4s` (excluding `±0.0`
+//!   in `sin_cos_f64` so quadrant reconstruction uses 3-instruction `bit`/`bif`).
+//! - 1024-element L1-tiled call-free power-of-2 fused `exp(2|x|)` + element-level
+//!   `u16x8` flag stream compressed via NEON `uzp1.16b` + `addp.16b` and unpacked
+//!   branchlessly in parallel `(lo32, hi32)` GPR bursts for the `|x| <= 0.6` Padé
+//!   patch in `tanh_f64`.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::arch::aarch64::*;
+use core::arch::asm;
 use core::hint::black_box;
+use core::mem::MaybeUninit;
 
 use super::scalar;
 
@@ -52,7 +56,7 @@ const TANH_SMALL_HI32: u32 = 0x3fe3_3333; // 0.6.to_bits() >> 32 == 0x3fe3_3333
 const LN_MIN_POS_HI32: u32 = 0x0010_0000; // f64::MIN_POSITIVE hi32
 const LN_SPAN_HI32: u32 = 0x7fe0_0000; // +inf hi32 - MIN_POSITIVE hi32
 
-/// Constant table for `exp_f64` and `tanh_f64` (`12` 128-bit registers total).
+/// Constant table for `exp_f64` (`13` 128-bit registers total).
 #[repr(align(64))]
 struct ExpConsts {
     k_hl: [f64; 2],    // [LOG2_E, LN2_HI]
@@ -67,6 +71,7 @@ struct ExpConsts {
     ca: [f64; 2],
     cc: [f64; 2],
     bias: [f64; 2],
+    half: [f64; 2],
 }
 
 static EXP_CONSTS: ExpConsts = ExpConsts {
@@ -82,14 +87,66 @@ static EXP_CONSTS: ExpConsts = ExpConsts {
     ca: [1.0 / 479_001_600.0; 2],
     cc: [1.0 / 87_178_291_200.0; 2],
     bias: [EXP2_BIAS_F64; 2],
+    half: [0.5; 2],
+};
+
+/// Constant table for `tanh_f64` medium path (`16` 128-bit registers total).
+///
+/// Absorbs the `2 * |x|` scaling into exact power-of-2 scaled constants (`c_i * 2^(i+1)`)
+/// so `exp(2|x|)` evaluates directly on `|x|` without `2*|x|`, `p01'` starts from opaque
+/// `one`, and `0.5 * (e + 1)` fuses into a single bit-exact `fma(half, poly', 2^k)` using
+/// zero-cycle `mov.16b` renames instead of rematerialized `fmov.2d #imm` instructions.
+#[repr(align(64))]
+struct TanhExpConsts {
+    k_hl: [f64; 2],    // [2 * LOG2_E, 0.5 * LN2_HI]
+    k_lo_c1: [f64; 2], // [0.5 * LN2_LO, 4 * (1/6)]
+    c35: [f64; 2],     // [16 * (1/120), 64 * (1/5040)]
+    c79: [f64; 2],     // [256 * (1/362880), 1024 * (1/39916800)]
+    cbd: [f64; 2],     // [4096 * (1/6227020800), 16384 * (1/1307674368000)]
+    c2: [f64; 2],
+    c4: [f64; 2],
+    c6: [f64; 2],
+    c8: [f64; 2],
+    ca: [f64; 2],
+    cc: [f64; 2],
+    bias: [f64; 2],
+    one: [f64; 2],
+    half: [f64; 2],
+    sign_mask: [u64; 2],
+    small_hi32: [u32; 4],
+}
+
+static TANH_EXP_CONSTS: TanhExpConsts = TanhExpConsts {
+    k_hl: [2.0 * LOG2_E_F64, 0.5 * LN2_HI_F64],
+    k_lo_c1: [0.5 * LN2_LO_F64, 4.0 * (1.0 / 6.0)],
+    c35: [16.0 * (1.0 / 120.0), 64.0 * (1.0 / 5_040.0)],
+    c79: [256.0 * (1.0 / 362_880.0), 1_024.0 * (1.0 / 39_916_800.0)],
+    cbd: [
+        4_096.0 * (1.0 / 6_227_020_800.0),
+        16_384.0 * (1.0 / 1_307_674_368_000.0),
+    ],
+    c2: [8.0 * (1.0 / 24.0); 2],
+    c4: [32.0 * (1.0 / 720.0); 2],
+    c6: [128.0 * (1.0 / 40_320.0); 2],
+    c8: [512.0 * (1.0 / 3_628_800.0); 2],
+    ca: [2_048.0 * (1.0 / 479_001_600.0); 2],
+    cc: [8_192.0 * (1.0 / 87_178_291_200.0); 2],
+    bias: [EXP2_BIAS_F64; 2],
+    one: [1.0; 2],
+    half: [0.5; 2],
+    sign_mask: [1_u64 << 63; 2],
+    small_hi32: [TANH_SMALL_HI32; 4],
 };
 
 /// Constant table for `ln_f64` (`11` 128-bit registers total).
+///
+/// Polynomial coefficients are scaled by exact power-of-2 factor `2.0` (`2/(2k+1)`),
+/// eliminating `vaddq_f64(z, z)` while producing bit-identical `2*z*acc == z*(2*acc)`.
 #[repr(align(64))]
 struct LnConsts {
-    c13: [f64; 2],   // [1/5, 1/9]
-    c57: [f64; 2],   // [1/13, 1/17]
-    c9_lo: [f64; 2], // [1/21, LN2_LO]
+    c13: [f64; 2],   // [2/5, 2/9]
+    c57: [f64; 2],   // [2/13, 2/17]
+    c9_lo: [f64; 2], // [2/21, LN2_LO]
     c0: [f64; 2],
     c2: [f64; 2],
     c4: [f64; 2],
@@ -101,20 +158,20 @@ struct LnConsts {
 }
 
 static LN_CONSTS: LnConsts = LnConsts {
-    c13: [1.0 / 5.0, 1.0 / 9.0],
-    c57: [1.0 / 13.0, 1.0 / 17.0],
-    c9_lo: [1.0 / 21.0, LN2_LO_F64],
-    c0: [1.0 / 3.0; 2],
-    c2: [1.0 / 7.0; 2],
-    c4: [1.0 / 11.0; 2],
-    c6: [1.0 / 15.0; 2],
-    c8: [1.0 / 19.0; 2],
+    c13: [2.0 * (1.0 / 5.0), 2.0 * (1.0 / 9.0)],
+    c57: [2.0 * (1.0 / 13.0), 2.0 * (1.0 / 17.0)],
+    c9_lo: [2.0 * (1.0 / 21.0), LN2_LO_F64],
+    c0: [2.0 * (1.0 / 3.0); 2],
+    c2: [2.0 * (1.0 / 7.0); 2],
+    c4: [2.0 * (1.0 / 11.0); 2],
+    c6: [2.0 * (1.0 / 15.0); 2],
+    c8: [2.0 * (1.0 / 19.0); 2],
     ln2_hi: [LN2_HI_F64; 2],
     m_base: [FREXP_M_BASE_S64; 2],
     mant_mask: [FREXP_MANT_MASK_S64; 2],
 };
 
-/// Constant table for `sin_cos_f64` (`14` 128-bit registers total).
+/// Constant table for `sin_cos_f64` (`15` 128-bit registers total).
 #[repr(align(64))]
 struct SinCosConsts {
     tk1: [f64; 2], // [FRAC_2_PI, PIO2_1]
@@ -130,6 +187,7 @@ struct SinCosConsts {
     c0: [f64; 2],
     c2: [f64; 2],
     c4: [f64; 2],
+    one: [f64; 2],
     sign_mask: [u64; 2],
 }
 
@@ -147,7 +205,36 @@ static SINCOS_CONSTS: SinCosConsts = SinCosConsts {
     c0: [1.0 / 24.0; 2],
     c2: [1.0 / 40_320.0; 2],
     c4: [1.0 / 479_001_600.0; 2],
+    one: [1.0; 2],
     sign_mask: [1_u64 << 63; 2],
+};
+
+/// Constant table for `tanh_f64` small-magnitude Padé patch (`10` 128-bit registers).
+#[repr(align(64))]
+struct TanhPadeConsts {
+    small_b: [f64; 2],
+    p3: [f64; 2],
+    p2: [f64; 2],
+    p1: [f64; 2],
+    p0: [f64; 2],
+    q4: [f64; 2],
+    q3: [f64; 2],
+    q2: [f64; 2],
+    q1: [f64; 2],
+    one: [f64; 2],
+}
+
+static TANH_PADE_CONSTS: TanhPadeConsts = TanhPadeConsts {
+    small_b: [0.6; 2],
+    p3: [-4.933_338_266_671_6e-7; 2],
+    p2: [-0.000_293_040_293_040_293_04; 2],
+    p1: [-0.022_222_222_222_222_223; 2],
+    p0: [-1.0 / 3.0; 2],
+    q4: [4.933_338_266_671_6e-7; 2],
+    q3: [0.000_310_800_310_800_310_8; 2],
+    q2: [0.025_641_025_641_025_64; 2],
+    q1: [0.466_666_666_666_666_7; 2],
+    one: [1.0; 2],
 };
 
 #[inline(always)]
@@ -166,6 +253,12 @@ fn load_s64x2(p: &[i64; 2]) -> int64x2_t {
 fn load_u64x2(p: &[u64; 2]) -> uint64x2_t {
     // SAFETY: `p` holds 2 `u64`s.
     unsafe { vld1q_u64(p.as_ptr()) }
+}
+
+#[inline(always)]
+fn load_u32x4(p: &[u32; 4]) -> uint32x4_t {
+    // SAFETY: `p` holds 4 `u32`s.
+    unsafe { vld1q_u32(p.as_ptr()) }
 }
 
 /// Extract the 4 high 32-bit IEEE-754 words of `(a, b)` on little-endian AArch64.
@@ -204,27 +297,35 @@ fn all8_abs_lt_hi32(
     }
 }
 
-/// Returns `true` iff all 4 `f64`s in `[x0, x1]` are finite with `|x| < limit_hi32`.
+/// Returns `true` iff all 8 `f64`s in `[x0, x1, x2, x3]` satisfy `0 < hi32(|x|) < TRIG_LIMIT_HI32`.
+///
+/// Excludes `±0.0` (and extreme subnormals with `hi32 == 0`), `|x| >= 524_288`, `±∞`, and `NaN`,
+/// so the fast path does not need to keep `x` live across polynomials to preserve `sin(-0.0) = -0.0`.
 #[inline(always)]
-fn all4_abs_lt_hi32(x0: float64x2_t, x1: float64x2_t, limit_hi32: u32) -> bool {
+fn all8_trig_nonzero(x0: float64x2_t, x1: float64x2_t, x2: float64x2_t, x3: float64x2_t) -> bool {
     // SAFETY: NEON is mandatory on AArch64.
     unsafe {
         let sign32 = vdupq_n_u32(0x8000_0000);
-        let h01 = vbicq_u32(hi32_pair(x0, x1), sign32);
+        let one32 = vdupq_n_u32(1);
+        let h01 = vsubq_u32(vbicq_u32(hi32_pair(x0, x1), sign32), one32);
+        let h23 = vsubq_u32(vbicq_u32(hi32_pair(x2, x3), sign32), one32);
+        let mx = vmaxq_u32(h01, h23);
 
-        vmaxvq_u32(h01) < limit_hi32
+        vmaxvq_u32(mx) < (TRIG_LIMIT_HI32 - 1)
     }
 }
 
-/// Returns `true` iff all 4 `f64`s in `[x0, x1]` lie in `[MIN_POSITIVE, MAX]`.
+/// Returns `true` iff all 8 `f64`s in `[x0, x1, x2, x3]` lie in `[MIN_POSITIVE, MAX]`.
 #[inline(always)]
-fn all4_pos_normal(x0: float64x2_t, x1: float64x2_t) -> bool {
+fn all8_pos_normal(x0: float64x2_t, x1: float64x2_t, x2: float64x2_t, x3: float64x2_t) -> bool {
     // SAFETY: NEON is mandatory on AArch64.
     unsafe {
         let min_pos = vdupq_n_u32(LN_MIN_POS_HI32);
         let h01 = vsubq_u32(hi32_pair(x0, x1), min_pos);
+        let h23 = vsubq_u32(hi32_pair(x2, x3), min_pos);
+        let mx = vmaxq_u32(h01, h23);
 
-        vmaxvq_u32(h01) < LN_SPAN_HI32
+        vmaxvq_u32(mx) < LN_SPAN_HI32
     }
 }
 
@@ -249,6 +350,7 @@ fn exp_core_x2(
     ca: float64x2_t,
     cc: float64x2_t,
     bias: float64x2_t,
+    half: float64x2_t,
 ) -> (float64x2_t, float64x2_t) {
     // SAFETY: NEON is mandatory on AArch64.
     unsafe {
@@ -263,7 +365,6 @@ fn exp_core_x2(
         let r4_0 = vmulq_f64(r2_0, r2_0);
         let r4_1 = vmulq_f64(r2_1, r2_1);
 
-        let half = vdupq_n_f64(0.5);
         let p01_0 = vfmaq_laneq_f64::<1>(half, r0, k_lo_c1);
         let p01_1 = vfmaq_laneq_f64::<1>(half, r1, k_lo_c1);
         let p23_0 = vfmaq_laneq_f64::<0>(c2, r0, c35);
@@ -345,6 +446,7 @@ pub(super) fn exp_f64(src: &[f64], dst: &mut [f64]) {
         let ca = load_f64x2(&t.ca);
         let cc = load_f64x2(&t.cc);
         let bias = load_f64x2(&t.bias);
+        let half = load_f64x2(&t.half);
 
         while idx < n8 {
             let sc = &src8[idx];
@@ -366,7 +468,7 @@ pub(super) fn exp_f64(src: &[f64], dst: &mut [f64]) {
             }
 
             let (y0, y1) = exp_core_x2(
-                x0, x1, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias,
+                x0, x1, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias, half,
             );
             // SAFETY: `dc` holds 8 `f64`s.
             unsafe {
@@ -376,7 +478,7 @@ pub(super) fn exp_f64(src: &[f64], dst: &mut [f64]) {
             }
 
             let (y2, y3) = exp_core_x2(
-                x2, x3, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias,
+                x2, x3, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias, half,
             );
             // SAFETY: `dc` holds 8 `f64`s.
             unsafe {
@@ -400,7 +502,7 @@ pub(super) fn exp_f64(src: &[f64], dst: &mut [f64]) {
 }
 
 // ============================================================================
-// ln_f64: 4-element (2 x f64x2) zero-spill loop + 5-insn frexp_sqrt2
+// ln_f64: 8-element (2 x 2 f64x2) zero-spill loop + 5-insn frexp_sqrt2
 // ============================================================================
 
 #[inline(always)]
@@ -439,16 +541,24 @@ fn ln_core_x2(
     // SAFETY: NEON is mandatory on AArch64.
     unsafe {
         let one = vdupq_n_f64(1.0);
-        let two = vdupq_n_f64(2.0);
         let half = vdupq_n_f64(0.5);
 
         let (ef0, m0) = frexp_sqrt2_5insn(x0, m_base, mant_mask);
         let (ef1, m1) = frexp_sqrt2_5insn(x1, m_base, mant_mask);
 
+        // By Sterbenz's lemma, `f = m - 1` is exact for `m ∈ [√2/2, √2] ⊂ [0.5, 2.0]`,
+        // so `m + 1 == 2 + (m - 1)` bit-for-bit while running in parallel with `m - 1`.
         let f0 = vsubq_f64(m0, one);
+        let d0 = vaddq_f64(m0, one);
         let f1 = vsubq_f64(m1, one);
-        let s0 = vdivq_f64(f0, vaddq_f64(two, f0));
-        let s1 = vdivq_f64(f1, vaddq_f64(two, f1));
+        let d1 = vaddq_f64(m1, one);
+
+        let s0 = vdivq_f64(f0, d0);
+        let s1 = vdivq_f64(f1, d1);
+
+        // Compute `hfsq = (0.5 * f) * f` under the `fdiv.2d` latency shadow.
+        let hfsq0 = vmulq_f64(vmulq_f64(half, f0), f0);
+        let hfsq1 = vmulq_f64(vmulq_f64(half, f1), f1);
 
         let z0 = vmulq_f64(s0, s0);
         let z1 = vmulq_f64(s1, s1);
@@ -476,11 +586,10 @@ fn ln_core_x2(
         let acc0 = vfmaq_f64(q0_0, z4_0, vfmaq_f64(q1_0, z4_0, p89_0));
         let acc1 = vfmaq_f64(q0_1, z4_1, vfmaq_f64(q1_1, z4_1, p89_1));
 
-        let poly0 = vmulq_f64(vaddq_f64(z0, z0), acc0);
-        let poly1 = vmulq_f64(vaddq_f64(z1, z1), acc1);
-
-        let hfsq0 = vmulq_f64(vmulq_f64(half, f0), f0);
-        let hfsq1 = vmulq_f64(vmulq_f64(half, f1), f1);
+        // Coefficients `c0..c9` are pre-scaled by exact power-of-2 factor `2.0`,
+        // so `z * acc_2x == (2 * z) * acc` bit-for-bit without `vaddq_f64(z, z)`.
+        let poly0 = vmulq_f64(z0, acc0);
+        let poly1 = vmulq_f64(z1, acc1);
 
         let corr0 = vfmaq_laneq_f64::<1>(vmulq_f64(s0, vaddq_f64(hfsq0, poly0)), ef0, c9_lo);
         let corr1 = vfmaq_laneq_f64::<1>(vmulq_f64(s1, vaddq_f64(hfsq1, poly1)), ef1, c9_lo);
@@ -504,14 +613,14 @@ fn ln_edge_slice_f64(src: &[f64], dst: &mut [f64]) {
 pub(super) fn ln_f64(src: &[f64], dst: &mut [f64]) {
     assert_eq!(src.len(), dst.len());
 
-    let (src4, src_rem) = src.as_chunks::<4>();
-    let (dst4, dst_rem) = dst.as_chunks_mut::<4>();
-    let n4 = src4.len();
-    assert_eq!(n4, dst4.len());
+    let (src8, src_rem) = src.as_chunks::<8>();
+    let (dst8, dst_rem) = dst.as_chunks_mut::<8>();
+    let n8 = src8.len();
+    assert_eq!(n8, dst8.len());
 
     let mut idx = 0;
 
-    while idx < n4 {
+    while idx < n8 {
         let t = black_box(&LN_CONSTS);
         let c13 = load_f64x2(&t.c13);
         let c57 = load_f64x2(&t.c57);
@@ -525,36 +634,62 @@ pub(super) fn ln_f64(src: &[f64], dst: &mut [f64]) {
         let m_base = load_s64x2(&t.m_base);
         let mant_mask = load_s64x2(&t.mant_mask);
 
-        while idx < n4 {
-            let sc = &src4[idx];
-            let dc = &mut dst4[idx];
+        while idx < n8 {
+            let sc = &src8[idx];
+            let dc = &mut dst8[idx];
 
-            // SAFETY: `sc` holds 4 `f64`s.
-            let (x0, x1) = unsafe {
+            // SAFETY: `sc` holds 8 `f64`s.
+            let (x0, x1, x2, x3) = unsafe {
                 let p = sc.as_ptr();
-                (vld1q_f64(p), vld1q_f64(p.add(2)))
+                (
+                    vld1q_f64(p),
+                    vld1q_f64(p.add(2)),
+                    vld1q_f64(p.add(4)),
+                    vld1q_f64(p.add(6)),
+                )
             };
 
-            if !all4_pos_normal(x0, x1) {
+            if !all8_pos_normal(x0, x1, x2, x3) {
                 break;
             }
 
             let (y0, y1) = ln_core_x2(
                 x0, x1, m_base, mant_mask, c13, c57, c9_lo, c0, c2, c4, c6, c8, ln2_hi,
             );
-
-            // SAFETY: `dc` holds 4 `f64`s.
-            unsafe {
+            // SAFETY: `dc` holds 8 `f64`s; the zero-instruction asm fence keeps the two
+            // `ln_core_x2` blocks disjoint so all 11 `LN_CONSTS` stay pinned in registers.
+            let (x2, x3) = unsafe {
                 let q = dc.as_mut_ptr();
                 vst1q_f64(q, y0);
                 vst1q_f64(q.add(2), y1);
+
+                let (mut a2, mut a3) = (x2, x3);
+                asm!(
+                    "/* {0:v} {1:v} {2:v} {3:v} */",
+                    in(vreg) y0,
+                    in(vreg) y1,
+                    inout(vreg) a2,
+                    inout(vreg) a3,
+                    options(nomem, nostack, preserves_flags),
+                );
+                (a2, a3)
+            };
+
+            let (y2, y3) = ln_core_x2(
+                x2, x3, m_base, mant_mask, c13, c57, c9_lo, c0, c2, c4, c6, c8, ln2_hi,
+            );
+            // SAFETY: `dc` holds 8 `f64`s.
+            unsafe {
+                let q = dc.as_mut_ptr();
+                vst1q_f64(q.add(4), y2);
+                vst1q_f64(q.add(6), y3);
             }
 
             idx += 1;
         }
 
-        if idx < n4 {
-            ln_edge_slice_f64(&src4[idx], &mut dst4[idx]);
+        if idx < n8 {
+            ln_edge_slice_f64(&src8[idx], &mut dst8[idx]);
             idx += 1;
         }
     }
@@ -565,18 +700,19 @@ pub(super) fn ln_f64(src: &[f64], dst: &mut [f64]) {
 }
 
 // ============================================================================
-// sin_cos_f64: 4-element (2 x f64x2) zero-spill loop + 10-insn fcvtzs quadrant
+// sin_cos_f64: 8-element (2 x 2 f64x2) zero-spill loop + nonzero quadrant fast path
 // ============================================================================
 
 #[inline(always)]
-fn sin_cos_quadrant_fast(
-    x: float64x2_t,
+fn sin_cos_quadrant_nonzero(
     k: float64x2_t,
     s: float64x2_t,
     c: float64x2_t,
     sign_mask: uint64x2_t,
 ) -> (float64x2_t, float64x2_t) {
-    // SAFETY: NEON is mandatory on AArch64; `|k| <= 333_773` fits exactly in `i64`.
+    // SAFETY: NEON is mandatory on AArch64; `|k| <= 333_773` fits exactly in `i64`
+    // and caller guarantees `x != 0.0`, so `sin(-0.0) = -0.0` masking is unnecessary.
+    // Using `bit` + `bif` reuses `swap` read-only without emitting a redundant `cmeq`.
     unsafe {
         let ku = vreinterpretq_u64_s64(vcvtq_s64_f64(k));
         let b0 = vshlq_n_u64::<63>(ku);
@@ -584,12 +720,21 @@ fn sin_cos_quadrant_fast(
         let sin_sign = vandq_u64(vshlq_n_u64::<62>(ku), sign_mask);
         let cos_sign = veorq_u64(sin_sign, b0);
 
-        let sin_base = vbslq_f64(swap, c, s);
-        let cos_base = vbslq_f64(swap, s, c);
+        let sin_base: float64x2_t;
+        let mut cos_base = s;
+        asm!(
+            "mov {sin_b:v}.16b, {cos_b:v}.16b",
+            "bit {sin_b:v}.16b, {c:v}.16b, {sw:v}.16b",
+            "bif {cos_b:v}.16b, {c:v}.16b, {sw:v}.16b",
+            sin_b = out(vreg) sin_base,
+            cos_b = inout(vreg) cos_base,
+            c = in(vreg) c,
+            sw = in(vreg) swap,
+            options(pure, nomem, nostack, preserves_flags),
+        );
 
-        let sin_raw = vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(sin_base), sin_sign));
+        let sin_v = vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(sin_base), sin_sign));
         let cos_v = vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(cos_base), cos_sign));
-        let sin_v = vbslq_f64(vceqzq_f64(x), x, sin_raw);
 
         (sin_v, cos_v)
     }
@@ -613,6 +758,7 @@ fn sin_cos_core_x2(
     c0: float64x2_t,
     c2: float64x2_t,
     c4: float64x2_t,
+    one: float64x2_t,
     sign_mask: uint64x2_t,
 ) -> (float64x2_t, float64x2_t, float64x2_t, float64x2_t) {
     // SAFETY: NEON is mandatory on AArch64.
@@ -673,13 +819,12 @@ fn sin_cos_core_x2(
 
         let pc_0 = vfmaq_f64(qc_lo_0, r8_0, qc_hi_0);
         let pc_1 = vfmaq_f64(qc_lo_1, r8_1, qc_hi_1);
-        let one = vdupq_n_f64(1.0);
         let neg_half = vdupq_n_f64(-0.5);
         let cv_0 = vfmaq_f64(vfmaq_f64(one, r2_0, neg_half), r4_0, pc_0);
         let cv_1 = vfmaq_f64(vfmaq_f64(one, r2_1, neg_half), r4_1, pc_1);
 
-        let (rs0, rc0) = sin_cos_quadrant_fast(x0, k0, sv_0, cv_0, sign_mask);
-        let (rs1, rc1) = sin_cos_quadrant_fast(x1, k1, sv_1, cv_1, sign_mask);
+        let (rs0, rc0) = sin_cos_quadrant_nonzero(k0, sv_0, cv_0, sign_mask);
+        let (rs1, rc1) = sin_cos_quadrant_nonzero(k1, sv_1, cv_1, sign_mask);
 
         (rs0, rs1, rc0, rc1)
     }
@@ -700,16 +845,16 @@ pub(super) fn sin_cos_f64(src: &[f64], sin_dst: &mut [f64], cos_dst: &mut [f64])
     assert_eq!(src.len(), sin_dst.len());
     assert_eq!(src.len(), cos_dst.len());
 
-    let (src4, src_rem) = src.as_chunks::<4>();
-    let (sin4, sin_rem) = sin_dst.as_chunks_mut::<4>();
-    let (cos4, cos_rem) = cos_dst.as_chunks_mut::<4>();
-    let n4 = src4.len();
-    assert_eq!(n4, sin4.len());
-    assert_eq!(n4, cos4.len());
+    let (src8, src_rem) = src.as_chunks::<8>();
+    let (sin8, sin_rem) = sin_dst.as_chunks_mut::<8>();
+    let (cos8, cos_rem) = cos_dst.as_chunks_mut::<8>();
+    let n8 = src8.len();
+    assert_eq!(n8, sin8.len());
+    assert_eq!(n8, cos8.len());
 
     let mut idx = 0;
 
-    while idx < n4 {
+    while idx < n8 {
         let t = black_box(&SINCOS_CONSTS);
         let tk1 = load_f64x2(&t.tk1);
         let tk2 = load_f64x2(&t.tk2);
@@ -724,42 +869,75 @@ pub(super) fn sin_cos_f64(src: &[f64], sin_dst: &mut [f64], cos_dst: &mut [f64])
         let c0 = load_f64x2(&t.c0);
         let c2 = load_f64x2(&t.c2);
         let c4 = load_f64x2(&t.c4);
+        let one = load_f64x2(&t.one);
         let sign_mask = load_u64x2(&t.sign_mask);
 
-        while idx < n4 {
-            let sc = &src4[idx];
-            let sdc = &mut sin4[idx];
-            let cdc = &mut cos4[idx];
+        while idx < n8 {
+            let sc = &src8[idx];
+            let sdc = &mut sin8[idx];
+            let cdc = &mut cos8[idx];
 
-            // SAFETY: `sc` holds 4 `f64`s.
-            let (x0, x1) = unsafe {
+            // SAFETY: `sc` holds 8 `f64`s.
+            let (x0, x1, x2, x3) = unsafe {
                 let p = sc.as_ptr();
-                (vld1q_f64(p), vld1q_f64(p.add(2)))
+                (
+                    vld1q_f64(p),
+                    vld1q_f64(p.add(2)),
+                    vld1q_f64(p.add(4)),
+                    vld1q_f64(p.add(6)),
+                )
             };
 
-            if !all4_abs_lt_hi32(x0, x1, TRIG_LIMIT_HI32) {
+            if !all8_trig_nonzero(x0, x1, x2, x3) {
                 break;
             }
 
             let (sv0, sv1, cv0, cv1) = sin_cos_core_x2(
-                x0, x1, tk1, tk2, s13, s57, c13, c56, s0, s2, s4, s6, c0, c2, c4, sign_mask,
+                x0, x1, tk1, tk2, s13, s57, c13, c56, s0, s2, s4, s6, c0, c2, c4, one, sign_mask,
             );
-
-            // SAFETY: `sdc` and `cdc` each hold 4 `f64`s.
-            unsafe {
+            // SAFETY: `sdc` and `cdc` each hold 8 `f64`s; the zero-instruction asm fence
+            // releases `(sv0, sv1, cv0, cv1)` temporaries before `(x2, x3)` begins so all
+            // 15 `SINCOS_CONSTS` stay pinned in registers with zero stack spills.
+            let (x2, x3) = unsafe {
                 let sq = sdc.as_mut_ptr();
                 let cq = cdc.as_mut_ptr();
                 vst1q_f64(sq, sv0);
                 vst1q_f64(sq.add(2), sv1);
                 vst1q_f64(cq, cv0);
                 vst1q_f64(cq.add(2), cv1);
+
+                let (mut a2, mut a3) = (x2, x3);
+                asm!(
+                    "/* {0:v} {1:v} {2:v} {3:v} {4:v} {5:v} */",
+                    in(vreg) sv0,
+                    in(vreg) sv1,
+                    in(vreg) cv0,
+                    in(vreg) cv1,
+                    inout(vreg) a2,
+                    inout(vreg) a3,
+                    options(nomem, nostack, preserves_flags),
+                );
+                (a2, a3)
+            };
+
+            let (sv2, sv3, cv2, cv3) = sin_cos_core_x2(
+                x2, x3, tk1, tk2, s13, s57, c13, c56, s0, s2, s4, s6, c0, c2, c4, one, sign_mask,
+            );
+            // SAFETY: `sdc` and `cdc` each hold 8 `f64`s.
+            unsafe {
+                let sq = sdc.as_mut_ptr();
+                let cq = cdc.as_mut_ptr();
+                vst1q_f64(sq.add(4), sv2);
+                vst1q_f64(sq.add(6), sv3);
+                vst1q_f64(cq.add(4), cv2);
+                vst1q_f64(cq.add(6), cv3);
             }
 
             idx += 1;
         }
 
-        if idx < n4 {
-            sin_cos_edge_slice_f64(&src4[idx], &mut sin4[idx], &mut cos4[idx]);
+        if idx < n8 {
+            sin_cos_edge_slice_f64(&src8[idx], &mut sin8[idx], &mut cos8[idx]);
             idx += 1;
         }
     }
@@ -770,7 +948,7 @@ pub(super) fn sin_cos_f64(src: &[f64], sin_dst: &mut [f64], cos_dst: &mut [f64])
 }
 
 // ============================================================================
-// tanh_f64: 1024-elem L1 tile + 4-elem zero-spill loop + batched 2-pair patch
+// tanh_f64: 1024-elem L1 tile + power-of-2 fused exp(2|x|) + packed patch
 // ============================================================================
 
 #[inline(always)]
@@ -792,32 +970,72 @@ fn tanh_med_x2(
     ca: float64x2_t,
     cc: float64x2_t,
     bias: float64x2_t,
+    one: float64x2_t,
+    half: float64x2_t,
     sign_mask: uint64x2_t,
 ) -> (float64x2_t, float64x2_t) {
     // SAFETY: NEON is mandatory on AArch64.
+    // Every power-of-2 scaled intermediate matches `exp_core_f64(2*|x|)` bit-for-bit:
+    //   `h = r / 2`, `p' = p / 2`, `poly' = 0.5 + p' = (1 + p) / 2`,
+    //   `denom = fma(0.5, poly', 2^k) = 0.5 * (e + 1)` (exact because `* 2^k` has 0 rounding),
+    //   `m = 1 - 1 / denom == 1 - 2 / (e + 1)` bit-for-bit.
     unsafe {
-        let one = vdupq_n_f64(1.0);
-        let two = vdupq_n_f64(2.0);
+        let k0 = vrndnq_f64(vmulq_laneq_f64::<0>(ax0, k_hl));
+        let k1 = vrndnq_f64(vmulq_laneq_f64::<0>(ax1, k_hl));
 
-        let (e0, e1) = exp_core_x2(
-            vaddq_f64(ax0, ax0),
-            vaddq_f64(ax1, ax1),
-            k_hl,
-            k_lo_c1,
-            c35,
-            c79,
-            cbd,
-            c2,
-            c4,
-            c6,
-            c8,
-            ca,
-            cc,
-            bias,
-        );
+        let h0 = vfmsq_laneq_f64::<0>(vfmsq_laneq_f64::<1>(ax0, k0, k_hl), k0, k_lo_c1);
+        let h1 = vfmsq_laneq_f64::<0>(vfmsq_laneq_f64::<1>(ax1, k1, k_hl), k1, k_lo_c1);
 
-        let m0 = vsubq_f64(one, vdivq_f64(two, vaddq_f64(e0, one)));
-        let m1 = vsubq_f64(one, vdivq_f64(two, vaddq_f64(e1, one)));
+        let h2_0 = vmulq_f64(h0, h0);
+        let h2_1 = vmulq_f64(h1, h1);
+        let h4_0 = vmulq_f64(h2_0, h2_0);
+        let h4_1 = vmulq_f64(h2_1, h2_1);
+
+        let p01_0 = vfmaq_laneq_f64::<1>(one, h0, k_lo_c1);
+        let p01_1 = vfmaq_laneq_f64::<1>(one, h1, k_lo_c1);
+        let p23_0 = vfmaq_laneq_f64::<0>(c2, h0, c35);
+        let p23_1 = vfmaq_laneq_f64::<0>(c2, h1, c35);
+        let q0_0 = vfmaq_f64(p01_0, h2_0, p23_0);
+        let q0_1 = vfmaq_f64(p01_1, h2_1, p23_1);
+
+        let p45_0 = vfmaq_laneq_f64::<1>(c4, h0, c35);
+        let p45_1 = vfmaq_laneq_f64::<1>(c4, h1, c35);
+        let p67_0 = vfmaq_laneq_f64::<0>(c6, h0, c79);
+        let p67_1 = vfmaq_laneq_f64::<0>(c6, h1, c79);
+        let q1_0 = vfmaq_f64(p45_0, h2_0, p67_0);
+        let q1_1 = vfmaq_f64(p45_1, h2_1, p67_1);
+        let q_lo_0 = vfmaq_f64(q0_0, h4_0, q1_0);
+        let q_lo_1 = vfmaq_f64(q0_1, h4_1, q1_1);
+
+        let p89_0 = vfmaq_laneq_f64::<1>(c8, h0, c79);
+        let p89_1 = vfmaq_laneq_f64::<1>(c8, h1, c79);
+        let pab_0 = vfmaq_laneq_f64::<0>(ca, h0, cbd);
+        let pab_1 = vfmaq_laneq_f64::<0>(ca, h1, cbd);
+        let q2_0 = vfmaq_f64(p89_0, h2_0, pab_0);
+        let q2_1 = vfmaq_f64(p89_1, h2_1, pab_1);
+
+        let pcd_0 = vfmaq_laneq_f64::<1>(cc, h0, cbd);
+        let pcd_1 = vfmaq_laneq_f64::<1>(cc, h1, cbd);
+        let q_hi_0 = vfmaq_f64(q2_0, h4_0, pcd_0);
+        let q_hi_1 = vfmaq_f64(q2_1, h4_1, pcd_1);
+
+        let h8_0 = vmulq_f64(h4_0, h4_0);
+        let h8_1 = vmulq_f64(h4_1, h4_1);
+        let p0 = vfmaq_f64(h0, h2_0, vfmaq_f64(q_lo_0, h8_0, q_hi_0));
+        let p1 = vfmaq_f64(h1, h2_1, vfmaq_f64(q_lo_1, h8_1, q_hi_1));
+
+        let s0 = vreinterpretq_f64_u64(vshlq_n_u64::<52>(vreinterpretq_u64_f64(vaddq_f64(
+            k0, bias,
+        ))));
+        let s1 = vreinterpretq_f64_u64(vshlq_n_u64::<52>(vreinterpretq_u64_f64(vaddq_f64(
+            k1, bias,
+        ))));
+
+        let denom0 = vfmaq_f64(half, vaddq_f64(half, p0), s0);
+        let denom1 = vfmaq_f64(half, vaddq_f64(half, p1), s1);
+
+        let m0 = vsubq_f64(one, vdivq_f64(one, denom0));
+        let m1 = vsubq_f64(one, vdivq_f64(one, denom1));
 
         (vbslq_f64(sign_mask, x0, m0), vbslq_f64(sign_mask, x1, m1))
     }
@@ -878,114 +1096,223 @@ fn tanh_small_chunk8_f64(sc: &[f64; 8], dc: &mut [f64; 8]) {
     }
 }
 
-/// Vectorized branchless patch across up to 8 64-pair words (`<= 1024` `f64`s).
-/// Loads Padé constants once per 1024-element tile and pipelines 2 `fdiv.2d`s per step.
-#[inline(never)]
-fn tanh_patch_small_words(src2: &[[f64; 2]], dst2: &mut [[f64; 2]], masks: &[u64; 8]) {
-    // SAFETY: NEON is mandatory on AArch64.
+#[inline(always)]
+unsafe fn pop_bit32(bits: &mut u32, base: usize, idxs_ptr: *mut u16, count: &mut usize) {
+    let b = *bits;
+    let tz = b.trailing_zeros() as usize;
+    // SAFETY: Caller guarantees `*count <= 1024` and `idxs_ptr` has at least `1025` slots.
     unsafe {
-        let one = vdupq_n_f64(1.0);
-        let small_b = vdupq_n_f64(0.6);
+        *idxs_ptr.add(*count) = (base + tz) as u16;
+    }
+    *count += usize::from(b != 0);
+    *bits = b & b.wrapping_sub(1);
+}
+
+/// Element-level packed Padé patch across up to 1024 `f64`s from `u16` per-element
+/// small flags (`flags[0..n_groups * 8]` chunks of 8 `u16` masks, `0xFFFF` or `0x0000`).
+/// Compresses each 64-element group via NEON `uzp1.16b` + `addp.16b` into a 64-bit bitmask,
+/// unpacks parallel `(lo32, hi32)` halves branchlessly in 5-step GPR bursts (eliminating
+/// random trip-count mispredicts and store-forwarding stalls), and evaluates 4 small `f64`s
+/// per SIMD iteration.
+#[inline(never)]
+fn tanh_patch_small_u16(src: &[f64], dst: &mut [f64], flags: &[[u16; 8]], n_groups: usize) {
+    const BIT_WEIGHTS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
+    assert_eq!(src.len(), dst.len());
+    let len = src.len();
+    assert!(len <= 1024);
+    assert!(n_groups <= 16);
+    assert!(n_groups * 8 <= flags.len());
+
+    // Uninitialized stack index buffer (+1 slack slot for branchless zero-mask overwrites)
+    // avoids a 2 KB `_bzero` per 1024-element tile.
+    let mut idxs = MaybeUninit::<[u16; 1025]>::uninit();
+    let idxs_ptr = idxs.as_mut_ptr().cast::<u16>();
+    let flags_ptr = flags.as_ptr().cast::<u8>();
+    let mut count = 0_usize;
+
+    // SAFETY: NEON is mandatory on AArch64; `flags` holds at least `n_groups * 8` 16-byte
+    // initialized chunks (`128` bytes per 64-element group), and `count <= 1024` always.
+    unsafe {
+        let weights = vld1q_u8(BIT_WEIGHTS.as_ptr());
+
+        for g in 0..n_groups {
+            let gp = flags_ptr.add(g * 128);
+            let q0 = vld1q_u8(gp);
+            let q1 = vld1q_u8(gp.add(16));
+            let q2 = vld1q_u8(gp.add(32));
+            let q3 = vld1q_u8(gp.add(48));
+            let q4 = vld1q_u8(gp.add(64));
+            let q5 = vld1q_u8(gp.add(80));
+            let q6 = vld1q_u8(gp.add(96));
+            let q7 = vld1q_u8(gp.add(112));
+
+            let a0 = vandq_u8(vuzp1q_u8(q0, q1), weights);
+            let a1 = vandq_u8(vuzp1q_u8(q2, q3), weights);
+            let a2 = vandq_u8(vuzp1q_u8(q4, q5), weights);
+            let a3 = vandq_u8(vuzp1q_u8(q6, q7), weights);
+
+            let p01 = vpaddq_u8(a0, a1);
+            let p23 = vpaddq_u8(a2, a3);
+            let p0123 = vpaddq_u8(p01, p23);
+            let packed = vpaddq_u8(p0123, p0123);
+
+            let bits = if cfg!(target_endian = "little") {
+                vgetq_lane_u64::<0>(vreinterpretq_u64_u8(packed))
+            } else {
+                let mut tmp = [0_u8; 8];
+                vst1_u8(tmp.as_mut_ptr(), vget_low_u8(packed));
+                u64::from_le_bytes(tmp)
+            };
+
+            if bits == 0 {
+                continue;
+            }
+
+            let base_lo = g * 64;
+            let base_hi = base_lo + 32;
+            let mut lo = bits as u32;
+            let mut hi = (bits >> 32) as u32;
+
+            while (lo | hi) != 0 {
+                pop_bit32(&mut lo, base_lo, idxs_ptr, &mut count);
+                pop_bit32(&mut hi, base_hi, idxs_ptr, &mut count);
+                pop_bit32(&mut lo, base_lo, idxs_ptr, &mut count);
+                pop_bit32(&mut hi, base_hi, idxs_ptr, &mut count);
+                pop_bit32(&mut lo, base_lo, idxs_ptr, &mut count);
+                pop_bit32(&mut hi, base_hi, idxs_ptr, &mut count);
+                pop_bit32(&mut lo, base_lo, idxs_ptr, &mut count);
+                pop_bit32(&mut hi, base_hi, idxs_ptr, &mut count);
+                pop_bit32(&mut lo, base_lo, idxs_ptr, &mut count);
+                pop_bit32(&mut hi, base_hi, idxs_ptr, &mut count);
+            }
+        }
+    }
+
+    if count == 0 {
+        return;
+    }
+
+    let t = black_box(&TANH_PADE_CONSTS);
+    let small_b = load_f64x2(&t.small_b);
+    let p3 = load_f64x2(&t.p3);
+    let p2 = load_f64x2(&t.p2);
+    let p1 = load_f64x2(&t.p1);
+    let p0 = load_f64x2(&t.p0);
+    let q4 = load_f64x2(&t.q4);
+    let q3 = load_f64x2(&t.q3);
+    let q2 = load_f64x2(&t.q2);
+    let q1 = load_f64x2(&t.q1);
+    let one = load_f64x2(&t.one);
+
+    let src_ptr = src.as_ptr();
+    let dst_ptr = dst.as_mut_ptr();
+
+    // SAFETY: NEON is mandatory on AArch64; `idxs_ptr[0..count]` were initialized above
+    // with indices strictly `< len`.
+    unsafe {
         let sign_mask = vdupq_n_u64(1_u64 << 63);
-        let p3 = vdupq_n_f64(-4.933_338_266_671_6e-7);
-        let p2 = vdupq_n_f64(-0.000_293_040_293_040_293_04);
-        let p1 = vdupq_n_f64(-0.022_222_222_222_222_223);
-        let p0 = vdupq_n_f64(-1.0 / 3.0);
-        let q4 = vdupq_n_f64(4.933_338_266_671_6e-7);
-        let q3 = vdupq_n_f64(0.000_310_800_310_800_310_8);
-        let q2 = vdupq_n_f64(0.025_641_025_641_025_64);
-        let q1 = vdupq_n_f64(0.466_666_666_666_666_7);
+        let mut k = 0;
 
-        for (w, &raw_mask) in masks.iter().enumerate() {
-            let mut pair_mask = raw_mask;
-            let word_base = w * 64;
+        while k + 4 <= count {
+            let i0 = *idxs_ptr.add(k) as usize;
+            let i1 = *idxs_ptr.add(k + 1) as usize;
+            let i2 = *idxs_ptr.add(k + 2) as usize;
+            let i3 = *idxs_ptr.add(k + 3) as usize;
 
-            while pair_mask != 0 {
-                let v0 = word_base + pair_mask.trailing_zeros() as usize;
-                pair_mask &= pair_mask - 1;
+            let x0 = vcombine_f64(vld1_f64(src_ptr.add(i0)), vld1_f64(src_ptr.add(i1)));
+            let x1 = vcombine_f64(vld1_f64(src_ptr.add(i2)), vld1_f64(src_ptr.add(i3)));
 
-                if pair_mask != 0 {
-                    let v1 = word_base + pair_mask.trailing_zeros() as usize;
-                    pair_mask &= pair_mask - 1;
+            let ax0 = vabsq_f64(x0);
+            let ax1 = vabsq_f64(x1);
+            let is_s0 = vcleq_f64(ax0, small_b);
+            let is_s1 = vcleq_f64(ax1, small_b);
 
-                    let x0 = vld1q_f64(src2[v0].as_ptr());
-                    let x1 = vld1q_f64(src2[v1].as_ptr());
-                    let old0 = vld1q_f64(dst2[v0].as_ptr());
-                    let old1 = vld1q_f64(dst2[v1].as_ptr());
+            let z0 = vmulq_f64(ax0, ax0);
+            let z1 = vmulq_f64(ax1, ax1);
 
-                    let ax0 = vabsq_f64(x0);
-                    let ax1 = vabsq_f64(x1);
-                    let is_s0 = vcleq_f64(ax0, small_b);
-                    let is_s1 = vcleq_f64(ax1, small_b);
+            let pn0 = vfmaq_f64(p0, z0, vfmaq_f64(p1, z0, vfmaq_f64(p2, z0, p3)));
+            let pn1 = vfmaq_f64(p0, z1, vfmaq_f64(p1, z1, vfmaq_f64(p2, z1, p3)));
 
-                    let z0 = vmulq_f64(ax0, ax0);
-                    let z1 = vmulq_f64(ax1, ax1);
+            let qd0 = vfmaq_f64(
+                one,
+                z0,
+                vfmaq_f64(q1, z0, vfmaq_f64(q2, z0, vfmaq_f64(q3, z0, q4))),
+            );
+            let qd1 = vfmaq_f64(
+                one,
+                z1,
+                vfmaq_f64(q1, z1, vfmaq_f64(q2, z1, vfmaq_f64(q3, z1, q4))),
+            );
 
-                    let pn0 = vfmaq_f64(p0, z0, vfmaq_f64(p1, z0, vfmaq_f64(p2, z0, p3)));
-                    let pn1 = vfmaq_f64(p0, z1, vfmaq_f64(p1, z1, vfmaq_f64(p2, z1, p3)));
+            let m0 = vfmaq_f64(ax0, vmulq_f64(ax0, z0), vdivq_f64(pn0, qd0));
+            let m1 = vfmaq_f64(ax1, vmulq_f64(ax1, z1), vdivq_f64(pn1, qd1));
 
-                    let qd0 = vfmaq_f64(
-                        one,
-                        z0,
-                        vfmaq_f64(q1, z0, vfmaq_f64(q2, z0, vfmaq_f64(q3, z0, q4))),
-                    );
-                    let qd1 = vfmaq_f64(
-                        one,
-                        z1,
-                        vfmaq_f64(q1, z1, vfmaq_f64(q2, z1, vfmaq_f64(q3, z1, q4))),
-                    );
+            let y0 = vbslq_f64(sign_mask, x0, m0);
+            let y1 = vbslq_f64(sign_mask, x1, m1);
 
-                    let m0 = vfmaq_f64(ax0, vmulq_f64(ax0, z0), vdivq_f64(pn0, qd0));
-                    let m1 = vfmaq_f64(ax1, vmulq_f64(ax1, z1), vdivq_f64(pn1, qd1));
-
-                    let y0 = vbslq_f64(is_s0, vbslq_f64(sign_mask, x0, m0), old0);
-                    let y1 = vbslq_f64(is_s1, vbslq_f64(sign_mask, x1, m1), old1);
-
-                    vst1q_f64(dst2[v0].as_mut_ptr(), y0);
-                    vst1q_f64(dst2[v1].as_mut_ptr(), y1);
-                } else {
-                    let x0 = vld1q_f64(src2[v0].as_ptr());
-                    let old0 = vld1q_f64(dst2[v0].as_ptr());
-                    let ax0 = vabsq_f64(x0);
-                    let is_s0 = vcleq_f64(ax0, small_b);
-                    let z0 = vmulq_f64(ax0, ax0);
-
-                    let pn0 = vfmaq_f64(p0, z0, vfmaq_f64(p1, z0, vfmaq_f64(p2, z0, p3)));
-                    let qd0 = vfmaq_f64(
-                        one,
-                        z0,
-                        vfmaq_f64(q1, z0, vfmaq_f64(q2, z0, vfmaq_f64(q3, z0, q4))),
-                    );
-                    let m0 = vfmaq_f64(ax0, vmulq_f64(ax0, z0), vdivq_f64(pn0, qd0));
-                    let y0 = vbslq_f64(is_s0, vbslq_f64(sign_mask, x0, m0), old0);
-
-                    vst1q_f64(dst2[v0].as_mut_ptr(), y0);
+            // `hi32 <= 0x3fe3_3333` implies `|x| <= 0.6` except in a ~1e-10 band;
+            // checking all 4 lanes via one `uminv` avoids loading old `dst` values.
+            if vminvq_u32(vreinterpretq_u32_u64(vandq_u64(is_s0, is_s1))) == u32::MAX {
+                *dst_ptr.add(i0) = vgetq_lane_f64::<0>(y0);
+                *dst_ptr.add(i1) = vgetq_lane_f64::<1>(y0);
+                *dst_ptr.add(i2) = vgetq_lane_f64::<0>(y1);
+                *dst_ptr.add(i3) = vgetq_lane_f64::<1>(y1);
+            } else {
+                if vgetq_lane_u64::<0>(is_s0) != 0 {
+                    *dst_ptr.add(i0) = vgetq_lane_f64::<0>(y0);
+                }
+                if vgetq_lane_u64::<1>(is_s0) != 0 {
+                    *dst_ptr.add(i1) = vgetq_lane_f64::<1>(y0);
+                }
+                if vgetq_lane_u64::<0>(is_s1) != 0 {
+                    *dst_ptr.add(i2) = vgetq_lane_f64::<0>(y1);
+                }
+                if vgetq_lane_u64::<1>(is_s1) != 0 {
+                    *dst_ptr.add(i3) = vgetq_lane_f64::<1>(y1);
                 }
             }
+
+            k += 4;
+        }
+
+        while k < count {
+            let i0 = *idxs_ptr.add(k) as usize;
+            let x = *src_ptr.add(i0);
+
+            if x.abs() <= 0.6 {
+                *dst_ptr.add(i0) = scalar::tanh_edge_f64(x);
+            }
+
+            k += 1;
         }
     }
 }
 
 /// Process an L1-resident tile of up to 128 8-element chunks (`<= 1024` `f64`s =
-/// `8 KB` src + `8 KB` dst). Loads `EXP_CONSTS` once per 1024-element tile and
-/// accumulates each 16-chunk `u64` small-pair bitmask purely in a GPR register.
+/// `8 KB` src + `8 KB` dst). Streams 16-byte `u16x8` small-lane flags directly into an
+/// L1-resident buffer with zero cross-domain SIMD->GPR transfers and zero stack spills.
 #[inline(never)]
 fn tanh_tile_1024_f64(src_tile: &[[f64; 8]], dst_tile: &mut [[f64; 8]]) {
     const MED_SPAN: u32 = TANH_SAT_HI32 - TANH_SMALL_HI32;
-    const BIT_WEIGHTS: [u32; 4] = [1, 2, 4, 8];
 
     let tile_len = src_tile.len();
     assert_eq!(tile_len, dst_tile.len());
+    assert!(tile_len <= 128);
 
-    let mut masks = [0_u64; 8];
-    let mut any_small = 0_u64;
+    if tile_len == 0 {
+        return;
+    }
+
+    let mut flags = MaybeUninit::<[[u16; 8]; 128]>::uninit();
+    let flags_ptr = flags.as_mut_ptr().cast::<[u16; 8]>();
     let mut idx = 0;
 
     while idx < tile_len {
         let mut hit_all_small = false;
 
-        // Load constants once per 1024-element tile (only reloaded after a cold break).
-        let t = black_box(&EXP_CONSTS);
+        // Load all 16 constants once per tile (reloaded only after a cold break).
+        let t = black_box(&TANH_EXP_CONSTS);
         let k_hl = load_f64x2(&t.k_hl);
         let k_lo_c1 = load_f64x2(&t.k_lo_c1);
         let c35 = load_f64x2(&t.c35);
@@ -998,90 +1325,102 @@ fn tanh_tile_1024_f64(src_tile: &[[f64; 8]], dst_tile: &mut [[f64; 8]]) {
         let ca = load_f64x2(&t.ca);
         let cc = load_f64x2(&t.cc);
         let bias = load_f64x2(&t.bias);
-        // SAFETY: NEON is mandatory on AArch64.
-        let (sign_mask, small_hi32_v, bit_w) = unsafe {
-            (
-                vdupq_n_u64(1_u64 << 63),
-                vdupq_n_u32(TANH_SMALL_HI32),
-                vld1q_u32(BIT_WEIGHTS.as_ptr()),
-            )
-        };
+        let one = load_f64x2(&t.one);
+        let half = load_f64x2(&t.half);
+        let sign_mask = load_u64x2(&t.sign_mask);
+        let small_v = load_u32x4(&t.small_hi32);
 
-        'tile_fast: while idx < tile_len {
-            let w = idx >> 4;
-            let word_end = ((w + 1) << 4).min(tile_len);
-            let mut word_mask = masks[w];
+        while idx < tile_len {
+            let sc = &src_tile[idx];
+            let dc = &mut dst_tile[idx];
 
-            while idx < word_end {
-                let sc = &src_tile[idx];
-                let dc = &mut dst_tile[idx];
+            // SAFETY: `sc` holds 8 `f64`s and `flags_ptr.add(idx)` is within `0..128`.
+            // Compute all four `|x|` up front so `hi32_pair(ax2, ax3)` needs no `bic.4s`;
+            // store the 16-byte `u16x8` small-lane mask immediately so `h01, h23` die before `exp`.
+            let (mut x0, x1, ax0, ax1, ax2, ax3, mx, p_src) = unsafe {
+                let p = sc.as_ptr();
+                let x0 = vld1q_f64(p);
+                let x1 = vld1q_f64(p.add(2));
+                let ax2 = vabsq_f64(vld1q_f64(p.add(4)));
+                let ax3 = vabsq_f64(vld1q_f64(p.add(6)));
 
-                // SAFETY: `sc` holds 8 `f64`s.
-                let (x0, x1, ax0, ax1, mx, bits4) = unsafe {
-                    let p = sc.as_ptr();
-                    let x0 = vld1q_f64(p);
-                    let x1 = vld1q_f64(p.add(2));
-                    let x2 = vld1q_f64(p.add(4));
-                    let x3 = vld1q_f64(p.add(6));
+                let ax0 = vabsq_f64(x0);
+                let ax1 = vabsq_f64(x1);
+                let h01 = hi32_pair(ax0, ax1);
+                let h23 = hi32_pair(ax2, ax3);
+                let mx = vmaxvq_u32(vmaxq_u32(h01, h23));
 
-                    let ax0 = vabsq_f64(x0);
-                    let ax1 = vabsq_f64(x1);
-                    let ax2 = vabsq_f64(x2);
-                    let ax3 = vabsq_f64(x3);
+                let c01 = vcleq_u32(h01, small_v);
+                let c23 = vcleq_u32(h23, small_v);
+                let c16 = vuzp1q_u16(vreinterpretq_u16_u32(c01), vreinterpretq_u16_u32(c23));
+                vst1q_u16(flags_ptr.add(idx).cast::<u16>(), c16);
 
-                    let h01 = hi32_pair(ax0, ax1);
-                    let h23 = hi32_pair(ax2, ax3);
-                    let mx = vmaxvq_u32(vmaxq_u32(h01, h23));
-                    let pair_min = vpminq_u32(h01, h23);
-                    let bits4 = vaddvq_u32(vandq_u32(vcleq_u32(pair_min, small_hi32_v), bit_w));
+                (x0, x1, ax0, ax1, ax2, ax3, mx, p)
+            };
 
-                    (x0, x1, ax0, ax1, mx, bits4)
-                };
-
-                if mx.wrapping_sub(TANH_SMALL_HI32) >= MED_SPAN {
-                    masks[w] = word_mask;
-                    any_small |= word_mask;
-                    hit_all_small = mx < TANH_SMALL_HI32;
-                    break 'tile_fast;
-                }
-
-                word_mask |= u64::from(bits4) << ((idx & 15) * 4);
-
-                let (y0, y1) = tanh_med_x2(
-                    x0, x1, ax0, ax1, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias,
-                    sign_mask,
-                );
-                // SAFETY: `sc` and `dc` each hold 8 `f64`s.
-                let (x2, x3, ax2, ax3) = unsafe {
-                    let q = dc.as_mut_ptr();
-                    vst1q_f64(q, y0);
-                    vst1q_f64(q.add(2), y1);
-
-                    let p = sc.as_ptr();
-                    let x2 = vld1q_f64(p.add(4));
-                    let x3 = vld1q_f64(p.add(6));
-                    (x2, x3, vabsq_f64(x2), vabsq_f64(x3))
-                };
-
-                let (y2, y3) = tanh_med_x2(
-                    x2, x3, ax2, ax3, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias,
-                    sign_mask,
-                );
-                // SAFETY: `dc` holds 8 `f64`s.
-                unsafe {
-                    let q = dc.as_mut_ptr();
-                    vst1q_f64(q.add(4), y2);
-                    vst1q_f64(q.add(6), y3);
-                }
-
-                idx += 1;
+            if mx.wrapping_sub(TANH_SMALL_HI32) >= MED_SPAN {
+                hit_all_small = mx < TANH_SMALL_HI32;
+                break;
             }
 
-            masks[w] = word_mask;
-            any_small |= word_mask;
+            // SAFETY: Zero-instruction fence ensures `c01, c23, c16` finish before half 1 begins.
+            unsafe {
+                asm!(
+                    "/* {0:v} */",
+                    inout(vreg) x0,
+                    options(nomem, nostack, preserves_flags),
+                );
+            }
+
+            let (y0, y1) = tanh_med_x2(
+                x0, x1, ax0, ax1, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias, one,
+                half, sign_mask,
+            );
+            // SAFETY: `dc` holds 8 `f64`s; comment-only zero-instruction fence separates
+            // half 1 and half 2 and prevents CSE from keeping raw `(x2, x3)` live across
+            // half 1 without reading or writing any memory through `p2`.
+            #[allow(clippy::pointers_in_nomem_asm_block)]
+            let (ax2, ax3, p_half2) = unsafe {
+                let q = dc.as_mut_ptr();
+                vst1q_f64(q, y0);
+                vst1q_f64(q.add(2), y1);
+
+                let (mut a2, mut a3, mut p2) = (ax2, ax3, p_src);
+                asm!(
+                    "/* {0:v} {1:v} {2:v} {3:v} {4} */",
+                    in(vreg) y0,
+                    in(vreg) y1,
+                    inout(vreg) a2,
+                    inout(vreg) a3,
+                    inout(reg) p2,
+                    options(nomem, nostack, preserves_flags),
+                );
+                (a2, a3, p2)
+            };
+
+            // SAFETY: `p_half2 == sc.as_ptr()` holds 8 `f64`s in L1D; reloading `(x2, x3)`
+            // right before sign copy avoids both `bic.4s` and register spills.
+            let (x2, x3) = unsafe { (vld1q_f64(p_half2.add(4)), vld1q_f64(p_half2.add(6))) };
+            let (y2, y3) = tanh_med_x2(
+                x2, x3, ax2, ax3, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias, one,
+                half, sign_mask,
+            );
+            // SAFETY: `dc` holds 8 `f64`s.
+            unsafe {
+                let q = dc.as_mut_ptr();
+                vst1q_f64(q.add(4), y2);
+                vst1q_f64(q.add(6), y3);
+            }
+
+            idx += 1;
         }
 
         if idx < tile_len {
+            // SAFETY: `idx < tile_len <= 128`; clear flags for the exact-handled chunk.
+            unsafe {
+                *flags_ptr.add(idx) = [0_u16; 8];
+            }
+
             if hit_all_small {
                 tanh_small_chunk8_f64(&src_tile[idx], &mut dst_tile[idx]);
             } else {
@@ -1092,11 +1431,25 @@ fn tanh_tile_1024_f64(src_tile: &[[f64; 8]], dst_tile: &mut [[f64; 8]]) {
         }
     }
 
-    if any_small != 0 {
-        let (src2, _) = src_tile.as_flattened().as_chunks::<2>();
-        let (dst2, _) = dst_tile.as_flattened_mut().as_chunks_mut::<2>();
-        tanh_patch_small_words(src2, dst2, &masks);
+    let n_groups = tile_len.div_ceil(8);
+    let padded_chunks = n_groups * 8;
+
+    // Zero any trailing chunks in the final 64-element group (only runs on partial end tiles).
+    for pad in tile_len..padded_chunks {
+        // SAFETY: `pad < padded_chunks <= 128`.
+        unsafe {
+            *flags_ptr.add(pad) = [0_u16; 8];
+        }
     }
+
+    // SAFETY: `flags_ptr[0..padded_chunks]` were all initialized above.
+    let flags_init = unsafe { core::slice::from_raw_parts(flags_ptr, padded_chunks) };
+    tanh_patch_small_u16(
+        src_tile.as_flattened(),
+        dst_tile.as_flattened_mut(),
+        flags_init,
+        n_groups,
+    );
 }
 
 #[inline]

@@ -48,7 +48,7 @@ pub(super) fn tail_mask_f32(rem_len: usize) -> __mmask16 {
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512vl,avx2,fma")]
-#[inline(always)]
+#[inline]
 pub(super) unsafe fn store_pd<const STREAM: bool>(ptr: *mut f64, v: __m512d) {
     // SAFETY: Caller guarantees `ptr` is valid for 8 `f64` (and 64-byte aligned when `STREAM`).
     unsafe {
@@ -61,7 +61,7 @@ pub(super) unsafe fn store_pd<const STREAM: bool>(ptr: *mut f64, v: __m512d) {
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512vl,avx2,fma")]
-#[inline(always)]
+#[inline]
 pub(super) unsafe fn store_ps<const STREAM: bool>(ptr: *mut f32, v: __m512) {
     // SAFETY: Caller guarantees `ptr` is valid for 16 `f32` (and 64-byte aligned when `STREAM`).
     unsafe {

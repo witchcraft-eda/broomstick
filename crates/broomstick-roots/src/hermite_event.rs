@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
-use broomstick_core::Arithmetic as _;
+use broomstick_core::{Arithmetic as _, Elementary as _};
 
 #[cfg(feature = "alloc")]
 use crate::Error;
@@ -172,9 +172,6 @@ fn forward_quadratic_candidate(
     if !disc.is_finite() || disc < 0.0 {
         return None;
     }
-
-    #[cfg(not(feature = "std"))]
-    use broomstick_core::Elementary as _;
 
     let s = disc.sqrt();
     let p_deriv = if fa < 0.0 { s } else { -s };

@@ -610,6 +610,8 @@ impl SwitchedEvolutionRelaxation {
 
 #[cfg(test)]
 mod tests {
+    use std::vec::Vec;
+
     use super::*;
 
     /// Solve `J * s = -F` inexactly by scaling the exact Newton step with a

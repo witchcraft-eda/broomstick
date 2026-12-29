@@ -7,12 +7,14 @@ tables, and Smolyak sparse-grid Chebyshev surfaces.
 Enable `interpolation`. A `Curve` validates samples once, supports root
 crossings, and accelerates monotone batches with `sample_many_into`;
 `ChebyshevCurve` offers `O(N)` barycentric evaluation, analytic derivatives,
-and exact Clenshaw–Curtis integration; `rational::AaaApproximant` (and
-`ComplexAaaApproximant`, `VectorAaaApproximant`, `MatrixPoleResidueModel` with
-`complex`) implements Nakatsukasa–Sète–Trefethen scalar and shared-pole
-multi-port AAA barycentric rational fitting with Lawson minimax refinement,
-pole-residue extraction, Froissart cleanup, LHP stability filtering, and convex
-passivity verification/enforcement; `BSplineCurve` / `BSplineSurface` /
+and exact Clenshaw–Curtis integration; `rational::AaaApproximant` (and `ComplexAaaApproximant`,
+`VectorAaaApproximant`, `MatrixPoleResidueModel`, and `VectorFitting` /
+`VectorFittingWorkspace` with `complex`) implements Nakatsukasa–Sète–Trefethen
+scalar and shared-pole multi-port AAA barycentric rational fitting,
+Gustavsen–Semlyen Relaxed Vector Fitting (`VF3`) with QR column-compressed
+multi-port pole relocation and real state-space export, Lawson minimax
+refinement, pole-residue extraction, Froissart cleanup, LHP stability
+filtering, and convex passivity verification/enforcement; `BSplineCurve` / `BSplineSurface` /
 `NurbsCurve` provide Cox–de Boor evaluation, analytic derivatives, knot
 insertion, and QR least-squares fitting; `RbfInterpolator` and
 `GaussianProcess` provide scattered-data surrogates with predictive variance

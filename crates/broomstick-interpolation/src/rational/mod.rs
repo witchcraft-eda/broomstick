@@ -24,8 +24,12 @@ use broomstick_core::{Arithmetic as _, Elementary as _, Float as _};
 
 mod aaa;
 mod linalg;
+#[cfg(feature = "complex")]
+mod real_eig;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "complex")]
+mod vector_fitting;
 
 #[cfg(feature = "complex")]
 pub use super::vector_aaa::{
@@ -36,6 +40,10 @@ pub use aaa::AaaApproximant;
 pub use aaa::ComplexAaaApproximant;
 #[cfg(feature = "complex")]
 pub(crate) use linalg::{smallest_right_singular_vector, solve_barycentric_zero_matrix};
+#[cfg(feature = "complex")]
+pub use vector_fitting::{
+    PoleInit, StateSpaceModel, VectorFitting, VectorFittingOptions, VectorFittingWorkspace,
+};
 
 /// Internal lightweight complex scalar so real AAA can extract complex-conjugate
 /// pole pairs even when the `complex` crate feature is disabled.

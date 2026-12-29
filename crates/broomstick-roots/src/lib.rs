@@ -14,10 +14,14 @@ mod anderson;
 mod bracket;
 mod brent;
 #[cfg(feature = "alloc")]
+mod coloring;
+#[cfg(feature = "alloc")]
 mod continuation;
 mod decision;
 mod endpoints;
+mod forcing;
 mod halley;
+mod hermite_event;
 #[cfg(feature = "interval")]
 mod interval_newton;
 #[cfg(all(feature = "interval", feature = "alloc"))]
@@ -30,6 +34,8 @@ mod multidim;
 mod newton;
 #[cfg(all(feature = "complex", feature = "alloc"))]
 mod poly_roots;
+#[cfg(feature = "alloc")]
+mod qr_anderson;
 mod search;
 mod toms748;
 
@@ -41,8 +47,18 @@ pub use anderson::{
 };
 pub use bracket::{Bracket, bisect, brent, halley, newton, toms748};
 #[cfg(feature = "alloc")]
+pub use coloring::{ColoredSparseJacobian, distance2_graph_coloring};
+#[cfg(feature = "alloc")]
 pub use continuation::{ContinuationOptions, ContinuationStepReport, ContinuationStepper};
 pub use decision::{Decision, bisect_by, try_bisect_by};
+pub use forcing::{
+    EisenstatWalkerChoice, EisenstatWalkerForcing, SerStep, SwitchedEvolutionRelaxation,
+};
+#[cfg(feature = "alloc")]
+pub use hermite_event::HermiteEventLocator;
+pub use hermite_event::{
+    CrossingDirection, EventCrossing, hermite_eval_scalar, hermite_eval_with_deriv_scalar,
+};
 #[cfg(all(feature = "interval", feature = "alloc"))]
 pub use interval_newton::interval_newton_all;
 #[cfg(feature = "interval")]
@@ -62,6 +78,10 @@ pub use multidim::{
 };
 #[cfg(all(feature = "complex", feature = "alloc"))]
 pub use poly_roots::{PolyRootsError, poly_roots, poly_roots_complex};
+#[cfg(feature = "alloc")]
+pub use qr_anderson::{
+    QrAndersonAccelerator, QrAndersonOptions, QrAndersonStep, qr_anderson_solve,
+};
 pub use search::{bracket_outward, try_bracket_outward};
 #[cfg(feature = "alloc")]
 pub use search::{scan_brackets, try_scan_brackets};

@@ -806,3 +806,127 @@ fn zero_alloc_core_roots_quadrature_interval_and_complex() {
         },
     );
 }
+
+#[test]
+fn zero_alloc_bs27_qr_anderson_colored_jacobian_hermite_event_and_vf3() {
+    use broomstick::interpolation::{VectorFitting, VectorFittingOptions, VectorFittingWorkspace};
+    use broomstick::roots::{
+        AndersonVariant, ColoredSparseJacobian, CrossingDirection, HermiteEventLocator,
+        QrAndersonAccelerator, QrAndersonOptions,
+    };
+
+    // 1. QrAndersonAccelerator warm loop.
+    let mut qr_aa = QrAndersonAccelerator::new(
+        8,
+        4,
+        QrAndersonOptions::default()
+            .with_variant(AndersonVariant::TypeII)
+            .with_max_cond(1e8),
+    )
+    .unwrap();
+    let mut x_aa = [0.2_f64; 8];
+    let mut g_aa = [0.0_f64; 8];
+    let mut next_aa = [0.0_f64; 8];
+
+    assert_zero_allocs("BS27 QrAndersonAccelerator warm loop", || {
+        for _ in 0..48 {
+            for i in 0..8 {
+                g_aa[i] = 0.92 * x_aa[i] + 0.08 * (0.5 * x_aa[(i + 1) % 8]).cos();
+            }
+            let step = qr_aa.step_into(&x_aa, &g_aa, &mut next_aa).unwrap();
+            black_box(step);
+            x_aa.copy_from_slice(&next_aa);
+        }
+    });
+
+    // 2. ColoredSparseJacobian warm loop.
+    let row_ptr = [0_usize, 2, 5, 8, 10];
+    let col_idx = [0_usize, 1, 0, 1, 2, 1, 2, 3, 2, 3];
+    let mut colored = ColoredSparseJacobian::new(4, 4, &row_ptr, &col_idx).unwrap();
+    let x_j = [0.1_f64, -0.2, 0.3, -0.4];
+    let mut f_j = [0.0_f64; 4];
+    let mut jac_j = [0.0_f64; 10];
+    let res_fn = |v: &[f64], out: &mut [f64]| {
+        out[0] = 2.0 * v[0] - v[1] + v[0] * v[0];
+        out[1] = -v[0] + 2.0 * v[1] - v[2];
+        out[2] = -v[1] + 2.0 * v[2] - v[3];
+        out[3] = -v[2] + 2.0 * v[3] + v[3] * v[3];
+    };
+    res_fn(&x_j, &mut f_j);
+
+    assert_zero_allocs("BS27 ColoredSparseJacobian compute_into", || {
+        for _ in 0..32 {
+            colored
+                .compute_into(&x_j, &f_j, &mut jac_j, res_fn)
+                .unwrap();
+            black_box(&jac_j);
+        }
+    });
+
+    // 3. HermiteEventLocator warm search loop.
+    let mut locator = HermiteEventLocator::new(1, 1e-12).unwrap();
+    let y0 = [-0.5_f64];
+    let dy0 = [0.25_f64];
+    let y1 = [0.75_f64];
+    let dy1 = [3.25_f64];
+
+    assert_zero_allocs("BS27 HermiteEventLocator locate_crossing", || {
+        for _ in 0..32 {
+            let c = locator
+                .locate_crossing(
+                    0.0,
+                    1.0,
+                    &y0,
+                    &dy0,
+                    &y1,
+                    &dy1,
+                    CrossingDirection::Rising,
+                    |_, y| y[0],
+                )
+                .unwrap();
+            black_box(c);
+        }
+    });
+
+    // 4. VF3 VectorFittingWorkspace + VectorFitting::fit_into & eval_into zero-alloc warm sweeps.
+    let omegas: Vec<f64> = (1..=40).map(|k| (k as f64) * 0.5).collect();
+    let p1 = Complex64::new(-1.0, 5.0);
+    let p2 = Complex64::new(-1.0, -5.0);
+    let r1 = Complex64::new(1.0, 0.5);
+    let r2 = Complex64::new(1.0, -0.5);
+    let h0: Vec<Complex64> = omegas
+        .iter()
+        .map(|&w| {
+            let s = Complex64::new(0.0, w);
+            Complex64::from_real(0.1) + r1 / (s - p1) + r2 / (s - p2)
+        })
+        .collect();
+    let h1: Vec<Complex64> = omegas
+        .iter()
+        .map(|&w| {
+            let s = Complex64::new(0.0, w);
+            Complex64::from_real(-0.05) + r2 / (s - p1) + r1 / (s - p2)
+        })
+        .collect();
+    let slices: [&[Complex64]; 2] = [&h0, &h1];
+
+    let opts = VectorFittingOptions::default()
+        .with_order(2)
+        .with_max_iters(10);
+    let mut vf_ws = VectorFittingWorkspace::new(omegas.len(), 2).unwrap();
+    let mut vf_model = VectorFitting::with_capacity(2, 2).unwrap();
+    let mut eval_out = [Complex64::ZERO; 2];
+
+    assert_zero_allocs("BS27 VF3 fit_into + eval_into warm sweeps", || {
+        for _ in 0..4 {
+            VectorFitting::fit_into(&omegas, &slices, opts, &mut vf_ws, &mut vf_model).unwrap();
+            vf_model
+                .eval_into(Complex64::new(0.0, 4.5), &mut eval_out)
+                .unwrap();
+            black_box(&eval_out);
+        }
+    });
+
+    assert!(vf_model.is_stable());
+    assert!(vf_model.max_rel_error() < 1e-6);
+}

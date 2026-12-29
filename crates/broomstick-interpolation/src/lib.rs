@@ -57,9 +57,12 @@ pub use logarithmic::{LogCurve, LogScale, log_linear, log_log, log_ratio};
 pub use monotone_nd::{
     MonotoneBicubicGrid, MonotoneQuadricubicGrid, MonotoneTricubicGrid, SparseChebyshevGrid,
 };
-#[cfg(feature = "complex")]
-pub use rational::ComplexAaaApproximant;
 pub use rational::{AaaApproximant, AaaOptions, PoleResidue, PoleResidueModel, StabilityPolicy};
+#[cfg(feature = "complex")]
+pub use rational::{
+    ComplexAaaApproximant, PoleInit, StateSpaceModel, VectorFitting, VectorFittingOptions,
+    VectorFittingWorkspace,
+};
 pub use spline::SplineBoundary;
 pub use surrogate::{RbfInterpolator, RbfKernel};
 #[cfg(feature = "complex")]

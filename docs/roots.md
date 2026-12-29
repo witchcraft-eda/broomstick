@@ -2,11 +2,16 @@ Brent, TOMS 748, bisection, safeguarded Newton/Halley, certified Interval Newton
 
 Enable `roots`. Start with `toms748` or `brent` for sign-changing brackets,
 `newton` or `halley` when derivatives are available, `bracket_outward` /
-`scan_brackets` to locate brackets, and `minimize_brent` for bounded 1D
-minimization. With `alloc` (enabled by `std`), use `AndersonAccelerator` /
-`anderson_solve` for QR-safeguarded Type-I/Type-II fixed-point acceleration,
-`broyden_solve` / `damped_newton_solve` for multi-dimensional systems, and
-`ContinuationStepper` for pseudo-arclength continuation around fold points.
+`scan_brackets` to locate brackets, `minimize_brent` for bounded 1D
+minimization, `EisenstatWalkerForcing` for Choice 1/2 inexact Newton forcing,
+and `SwitchedEvolutionRelaxation` for `SER` pseudo-transient step control. With
+`alloc` (enabled by `std`), use `QrAndersonAccelerator` / `AndersonAccelerator`
+for QR-safeguarded Type-I/Type-II fixed-point acceleration,
+`distance2_graph_coloring` / `ColoredSparseJacobian` for colored CSR
+finite-difference Jacobians, `HermiteEventLocator` for dense-output cubic
+Hermite zero-crossing detection, `broyden_solve` / `damped_newton_solve` for
+multi-dimensional systems, and `ContinuationStepper` for pseudo-arclength
+continuation around fold points.
 Enabling `interval` alongside `roots` adds certified 1D Interval Newton
 (`interval_newton`, `interval_newton_all`) and (with `alloc`) certified
 multivariate Interval Newton / Krawczyk (`interval_newton_nd_all`,

@@ -277,6 +277,43 @@ fn hi32_pair(a: float64x2_t, b: float64x2_t) -> uint32x4_t {
     }
 }
 
+/// Returns `true` iff all 4 `f64`s in `[x0, x1]` are finite with `|x| < limit_hi32`.
+#[inline(always)]
+fn all4_abs_lt_hi32(x0: float64x2_t, x1: float64x2_t, limit_hi32: u32) -> bool {
+    // SAFETY: NEON is mandatory on AArch64.
+    unsafe {
+        let sign32 = vdupq_n_u32(0x8000_0000);
+        let h01 = vbicq_u32(hi32_pair(x0, x1), sign32);
+
+        vmaxvq_u32(h01) < limit_hi32
+    }
+}
+
+/// Returns `true` iff all 4 `f64`s in `[x0, x1]` satisfy `0 < hi32(|x|) < TRIG_LIMIT_HI32`.
+#[inline(always)]
+fn all4_trig_nonzero(x0: float64x2_t, x1: float64x2_t) -> bool {
+    // SAFETY: NEON is mandatory on AArch64.
+    unsafe {
+        let sign32 = vdupq_n_u32(0x8000_0000);
+        let one32 = vdupq_n_u32(1);
+        let h01 = vsubq_u32(vbicq_u32(hi32_pair(x0, x1), sign32), one32);
+
+        vmaxvq_u32(h01) < (TRIG_LIMIT_HI32 - 1)
+    }
+}
+
+/// Returns `true` iff all 4 `f64`s in `[x0, x1]` lie in `[MIN_POSITIVE, MAX]`.
+#[inline(always)]
+fn all4_pos_normal(x0: float64x2_t, x1: float64x2_t) -> bool {
+    // SAFETY: NEON is mandatory on AArch64.
+    unsafe {
+        let min_pos = vdupq_n_u32(LN_MIN_POS_HI32);
+        let h01 = vsubq_u32(hi32_pair(x0, x1), min_pos);
+
+        vmaxvq_u32(h01) < LN_SPAN_HI32
+    }
+}
+
 /// Returns `true` iff all 8 `f64`s in `[x0, x1, x2, x3]` are finite with `|x| < limit_hi32`.
 #[inline(always)]
 fn all8_abs_lt_hi32(
@@ -497,7 +534,74 @@ pub(super) fn exp_f64(src: &[f64], dst: &mut [f64]) {
     }
 
     if !src_rem.is_empty() {
-        exp_edge_slice_f64(src_rem, dst_rem);
+        exp_tail_f64(src_rem, dst_rem);
+    }
+}
+
+/// Vectorized 4-wide (`2 × float64x2_t`) and 2-wide (`float64x2_t`) tail path for `exp_f64`
+/// so 4-wide SoA batches (`len == 4`) and trailing remainders run in NEON rather than scalar.
+#[inline]
+fn exp_tail_f64(mut src: &[f64], mut dst: &mut [f64]) {
+    if src.len() >= 2 {
+        let t = black_box(&EXP_CONSTS);
+        let k_hl = load_f64x2(&t.k_hl);
+        let k_lo_c1 = load_f64x2(&t.k_lo_c1);
+        let c35 = load_f64x2(&t.c35);
+        let c79 = load_f64x2(&t.c79);
+        let cbd = load_f64x2(&t.cbd);
+        let c2 = load_f64x2(&t.c2);
+        let c4 = load_f64x2(&t.c4);
+        let c6 = load_f64x2(&t.c6);
+        let c8 = load_f64x2(&t.c8);
+        let ca = load_f64x2(&t.ca);
+        let cc = load_f64x2(&t.cc);
+        let bias = load_f64x2(&t.bias);
+        let half = load_f64x2(&t.half);
+
+        if src.len() >= 4 {
+            // SAFETY: `src.len() >= 4` and `dst.len() == src.len()`.
+            let (x0, x1) = unsafe { (vld1q_f64(src.as_ptr()), vld1q_f64(src.as_ptr().add(2))) };
+
+            if all4_abs_lt_hi32(x0, x1, EXP_LIMIT_HI32) {
+                let (y0, y1) = exp_core_x2(
+                    x0, x1, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias, half,
+                );
+                // SAFETY: `dst.len() >= 4`.
+                unsafe {
+                    vst1q_f64(dst.as_mut_ptr(), y0);
+                    vst1q_f64(dst.as_mut_ptr().add(2), y1);
+                }
+            } else {
+                exp_edge_slice_f64(&src[..4], &mut dst[..4]);
+            }
+
+            src = &src[4..];
+            dst = &mut dst[4..];
+        }
+
+        if src.len() >= 2 {
+            // SAFETY: `src.len() >= 2` and `dst.len() == src.len()`.
+            let x0 = unsafe { vld1q_f64(src.as_ptr()) };
+
+            if all4_abs_lt_hi32(x0, x0, EXP_LIMIT_HI32) {
+                let (y0, _) = exp_core_x2(
+                    x0, x0, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias, half,
+                );
+                // SAFETY: `dst.len() >= 2`.
+                unsafe {
+                    vst1q_f64(dst.as_mut_ptr(), y0);
+                }
+            } else {
+                exp_edge_slice_f64(&src[..2], &mut dst[..2]);
+            }
+
+            src = &src[2..];
+            dst = &mut dst[2..];
+        }
+    }
+
+    if !src.is_empty() {
+        exp_edge_slice_f64(src, dst);
     }
 }
 
@@ -695,7 +799,71 @@ pub(super) fn ln_f64(src: &[f64], dst: &mut [f64]) {
     }
 
     if !src_rem.is_empty() {
-        ln_edge_slice_f64(src_rem, dst_rem);
+        ln_tail_f64(src_rem, dst_rem);
+    }
+}
+
+/// Vectorized 4-wide (`2 × float64x2_t`) and 2-wide (`float64x2_t`) tail path for `ln_f64`.
+#[inline]
+fn ln_tail_f64(mut src: &[f64], mut dst: &mut [f64]) {
+    if src.len() >= 2 {
+        let t = black_box(&LN_CONSTS);
+        let c13 = load_f64x2(&t.c13);
+        let c57 = load_f64x2(&t.c57);
+        let c9_lo = load_f64x2(&t.c9_lo);
+        let c0 = load_f64x2(&t.c0);
+        let c2 = load_f64x2(&t.c2);
+        let c4 = load_f64x2(&t.c4);
+        let c6 = load_f64x2(&t.c6);
+        let c8 = load_f64x2(&t.c8);
+        let ln2_hi = load_f64x2(&t.ln2_hi);
+        let m_base = load_s64x2(&t.m_base);
+        let mant_mask = load_s64x2(&t.mant_mask);
+
+        if src.len() >= 4 {
+            // SAFETY: `src.len() >= 4` and `dst.len() == src.len()`.
+            let (x0, x1) = unsafe { (vld1q_f64(src.as_ptr()), vld1q_f64(src.as_ptr().add(2))) };
+
+            if all4_pos_normal(x0, x1) {
+                let (y0, y1) = ln_core_x2(
+                    x0, x1, m_base, mant_mask, c13, c57, c9_lo, c0, c2, c4, c6, c8, ln2_hi,
+                );
+                // SAFETY: `dst.len() >= 4`.
+                unsafe {
+                    vst1q_f64(dst.as_mut_ptr(), y0);
+                    vst1q_f64(dst.as_mut_ptr().add(2), y1);
+                }
+            } else {
+                ln_edge_slice_f64(&src[..4], &mut dst[..4]);
+            }
+
+            src = &src[4..];
+            dst = &mut dst[4..];
+        }
+
+        if src.len() >= 2 {
+            // SAFETY: `src.len() >= 2` and `dst.len() == src.len()`.
+            let x0 = unsafe { vld1q_f64(src.as_ptr()) };
+
+            if all4_pos_normal(x0, x0) {
+                let (y0, _) = ln_core_x2(
+                    x0, x0, m_base, mant_mask, c13, c57, c9_lo, c0, c2, c4, c6, c8, ln2_hi,
+                );
+                // SAFETY: `dst.len() >= 2`.
+                unsafe {
+                    vst1q_f64(dst.as_mut_ptr(), y0);
+                }
+            } else {
+                ln_edge_slice_f64(&src[..2], &mut dst[..2]);
+            }
+
+            src = &src[2..];
+            dst = &mut dst[2..];
+        }
+    }
+
+    if !src.is_empty() {
+        ln_edge_slice_f64(src, dst);
     }
 }
 
@@ -943,7 +1111,82 @@ pub(super) fn sin_cos_f64(src: &[f64], sin_dst: &mut [f64], cos_dst: &mut [f64])
     }
 
     if !src_rem.is_empty() {
-        sin_cos_edge_slice_f64(src_rem, sin_rem, cos_rem);
+        sin_cos_tail_f64(src_rem, sin_rem, cos_rem);
+    }
+}
+
+/// Vectorized 4-wide (`2 × float64x2_t`) and 2-wide (`float64x2_t`) tail path for `sin_cos_f64`.
+#[inline]
+fn sin_cos_tail_f64(mut src: &[f64], mut sin_dst: &mut [f64], mut cos_dst: &mut [f64]) {
+    if src.len() >= 2 {
+        let t = black_box(&SINCOS_CONSTS);
+        let tk1 = load_f64x2(&t.tk1);
+        let tk2 = load_f64x2(&t.tk2);
+        let s13 = load_f64x2(&t.s13);
+        let s57 = load_f64x2(&t.s57);
+        let c13 = load_f64x2(&t.c13);
+        let c56 = load_f64x2(&t.c56);
+        let s0 = load_f64x2(&t.s0);
+        let s2 = load_f64x2(&t.s2);
+        let s4 = load_f64x2(&t.s4);
+        let s6 = load_f64x2(&t.s6);
+        let c0 = load_f64x2(&t.c0);
+        let c2 = load_f64x2(&t.c2);
+        let c4 = load_f64x2(&t.c4);
+        let one = load_f64x2(&t.one);
+        let sign_mask = load_u64x2(&t.sign_mask);
+
+        if src.len() >= 4 {
+            // SAFETY: `src.len() >= 4` and output slices match `src.len()`.
+            let (x0, x1) = unsafe { (vld1q_f64(src.as_ptr()), vld1q_f64(src.as_ptr().add(2))) };
+
+            if all4_trig_nonzero(x0, x1) {
+                let (sv0, sv1, cv0, cv1) = sin_cos_core_x2(
+                    x0, x1, tk1, tk2, s13, s57, c13, c56, s0, s2, s4, s6, c0, c2, c4, one,
+                    sign_mask,
+                );
+                // SAFETY: `sin_dst.len() >= 4` and `cos_dst.len() >= 4`.
+                unsafe {
+                    vst1q_f64(sin_dst.as_mut_ptr(), sv0);
+                    vst1q_f64(sin_dst.as_mut_ptr().add(2), sv1);
+                    vst1q_f64(cos_dst.as_mut_ptr(), cv0);
+                    vst1q_f64(cos_dst.as_mut_ptr().add(2), cv1);
+                }
+            } else {
+                sin_cos_edge_slice_f64(&src[..4], &mut sin_dst[..4], &mut cos_dst[..4]);
+            }
+
+            src = &src[4..];
+            sin_dst = &mut sin_dst[4..];
+            cos_dst = &mut cos_dst[4..];
+        }
+
+        if src.len() >= 2 {
+            // SAFETY: `src.len() >= 2` and output slices match `src.len()`.
+            let x0 = unsafe { vld1q_f64(src.as_ptr()) };
+
+            if all4_trig_nonzero(x0, x0) {
+                let (sv0, _, cv0, _) = sin_cos_core_x2(
+                    x0, x0, tk1, tk2, s13, s57, c13, c56, s0, s2, s4, s6, c0, c2, c4, one,
+                    sign_mask,
+                );
+                // SAFETY: `sin_dst.len() >= 2` and `cos_dst.len() >= 2`.
+                unsafe {
+                    vst1q_f64(sin_dst.as_mut_ptr(), sv0);
+                    vst1q_f64(cos_dst.as_mut_ptr(), cv0);
+                }
+            } else {
+                sin_cos_edge_slice_f64(&src[..2], &mut sin_dst[..2], &mut cos_dst[..2]);
+            }
+
+            src = &src[2..];
+            sin_dst = &mut sin_dst[2..];
+            cos_dst = &mut cos_dst[2..];
+        }
+    }
+
+    if !src.is_empty() {
+        sin_cos_edge_slice_f64(src, sin_dst, cos_dst);
     }
 }
 
@@ -1475,7 +1718,103 @@ pub(super) fn tanh_f64(src: &[f64], dst: &mut [f64]) {
     }
 
     if !src_rem.is_empty() {
-        tanh_edge_slice_f64(src_rem, dst_rem);
+        tanh_tail_f64(src_rem, dst_rem);
+    }
+}
+
+/// Vectorized 4-wide (`2 × float64x2_t`) and 2-wide (`float64x2_t`) tail path for `tanh_f64`.
+#[inline]
+fn tanh_tail_f64(mut src: &[f64], mut dst: &mut [f64]) {
+    if src.len() >= 2 {
+        let t = black_box(&TANH_EXP_CONSTS);
+        let k_hl = load_f64x2(&t.k_hl);
+        let k_lo_c1 = load_f64x2(&t.k_lo_c1);
+        let c35 = load_f64x2(&t.c35);
+        let c79 = load_f64x2(&t.c79);
+        let cbd = load_f64x2(&t.cbd);
+        let c2 = load_f64x2(&t.c2);
+        let c4 = load_f64x2(&t.c4);
+        let c6 = load_f64x2(&t.c6);
+        let c8 = load_f64x2(&t.c8);
+        let ca = load_f64x2(&t.ca);
+        let cc = load_f64x2(&t.cc);
+        let bias = load_f64x2(&t.bias);
+        let one = load_f64x2(&t.one);
+        let half = load_f64x2(&t.half);
+        let sign_mask = load_u64x2(&t.sign_mask);
+
+        if src.len() >= 4 {
+            // SAFETY: NEON is mandatory on AArch64; `src.len() >= 4` and `dst.len() >= 4`.
+            let (x0, x1, ax0, ax1, mn, mx) = unsafe {
+                let x0 = vld1q_f64(src.as_ptr());
+                let x1 = vld1q_f64(src.as_ptr().add(2));
+                let ax0 = vabsq_f64(x0);
+                let ax1 = vabsq_f64(x1);
+                let h01 = hi32_pair(ax0, ax1);
+                (x0, x1, ax0, ax1, vminvq_u32(h01), vmaxvq_u32(h01))
+            };
+
+            if mx < TANH_SMALL_HI32 {
+                let y0 = tanh_small_x1(x0, sign_mask);
+                let y1 = tanh_small_x1(x1, sign_mask);
+                // SAFETY: `dst.len() >= 4`.
+                unsafe {
+                    vst1q_f64(dst.as_mut_ptr(), y0);
+                    vst1q_f64(dst.as_mut_ptr().add(2), y1);
+                }
+            } else if mn > TANH_SMALL_HI32 && mx < TANH_SAT_HI32 {
+                let (y0, y1) = tanh_med_x2(
+                    x0, x1, ax0, ax1, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias,
+                    one, half, sign_mask,
+                );
+                // SAFETY: `dst.len() >= 4`.
+                unsafe {
+                    vst1q_f64(dst.as_mut_ptr(), y0);
+                    vst1q_f64(dst.as_mut_ptr().add(2), y1);
+                }
+            } else {
+                tanh_edge_slice_f64(&src[..4], &mut dst[..4]);
+            }
+
+            src = &src[4..];
+            dst = &mut dst[4..];
+        }
+
+        if src.len() >= 2 {
+            // SAFETY: NEON is mandatory on AArch64; `src.len() >= 2` and `dst.len() >= 2`.
+            let (x0, ax0, mn, mx) = unsafe {
+                let x0 = vld1q_f64(src.as_ptr());
+                let ax0 = vabsq_f64(x0);
+                let h01 = hi32_pair(ax0, ax0);
+                (x0, ax0, vminvq_u32(h01), vmaxvq_u32(h01))
+            };
+
+            if mx < TANH_SMALL_HI32 {
+                let y0 = tanh_small_x1(x0, sign_mask);
+                // SAFETY: `dst.len() >= 2`.
+                unsafe {
+                    vst1q_f64(dst.as_mut_ptr(), y0);
+                }
+            } else if mn > TANH_SMALL_HI32 && mx < TANH_SAT_HI32 {
+                let (y0, _) = tanh_med_x2(
+                    x0, x0, ax0, ax0, k_hl, k_lo_c1, c35, c79, cbd, c2, c4, c6, c8, ca, cc, bias,
+                    one, half, sign_mask,
+                );
+                // SAFETY: `dst.len() >= 2`.
+                unsafe {
+                    vst1q_f64(dst.as_mut_ptr(), y0);
+                }
+            } else {
+                tanh_edge_slice_f64(&src[..2], &mut dst[..2]);
+            }
+
+            src = &src[2..];
+            dst = &mut dst[2..];
+        }
+    }
+
+    if !src.is_empty() {
+        tanh_edge_slice_f64(src, dst);
     }
 }
 

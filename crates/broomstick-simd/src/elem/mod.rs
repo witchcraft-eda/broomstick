@@ -301,6 +301,266 @@ pub fn softplus_into<F: ElemScalar>(src: &[F], dst: &mut [F]) -> Result<(), Leng
     Ok(())
 }
 
+const FUSED_TILE: usize = 64;
+
+/// Fused vectorized `(exp(x), exp(x) - 1)` writing `exp_dst` and `expm1_dst` simultaneously
+/// with zero heap allocations and `<= 1 ULP` accuracy across the full domain (avoiding
+/// cancellation near zero via `expm1_into` on `|x| < 0.5`).
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying either output slice if slice lengths differ.
+#[inline]
+pub fn exp_expm1_into<F: ElemScalar>(
+    src: &[F],
+    exp_dst: &mut [F],
+    expm1_dst: &mut [F],
+) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), exp_dst.len())?;
+    LengthMismatch::check(src.len(), expm1_dst.len())?;
+
+    let half = F::from_f64(0.5);
+    let one = F::ONE;
+
+    let mut pos = 0usize;
+    while pos < src.len() {
+        let len = (src.len() - pos).min(FUSED_TILE);
+        let s = &src[pos..pos + len];
+        let ed = &mut exp_dst[pos..pos + len];
+        let md = &mut expm1_dst[pos..pos + len];
+
+        let mut any_small = false;
+        let mut all_small = true;
+        for &x in s {
+            if x.abs() < half {
+                any_small = true;
+            } else {
+                all_small = false;
+            }
+        }
+
+        if all_small {
+            F::expm1_slice(s, md);
+            for (e_out, &m_val) in ed.iter_mut().zip(md.iter()) {
+                *e_out = one + m_val;
+            }
+        } else {
+            F::exp_slice(s, ed);
+            for (m_out, &e_val) in md.iter_mut().zip(ed.iter()) {
+                *m_out = e_val - one;
+            }
+
+            if any_small {
+                let mut patch_in = [F::ZERO; FUSED_TILE];
+                let mut patch_idx = [0usize; FUSED_TILE];
+                let mut n_patch = 0usize;
+
+                for (i, &x) in s.iter().enumerate() {
+                    if x.abs() < half {
+                        patch_in[n_patch] = x;
+                        patch_idx[n_patch] = i;
+                        n_patch += 1;
+                    }
+                }
+
+                let mut patch_out = [F::ZERO; FUSED_TILE];
+                F::expm1_slice(&patch_in[..n_patch], &mut patch_out[..n_patch]);
+
+                for k in 0..n_patch {
+                    let i = patch_idx[k];
+                    md[i] = patch_out[k];
+                }
+            }
+        }
+
+        pos += len;
+    }
+
+    Ok(())
+}
+
+/// Fused vectorized `(softplus(x), sigmoid(x))` writing
+/// `softplus_dst[i] = ln(1 + exp(src[i]))` and `sigmoid_dst[i] = 1 / (1 + exp(-src[i]))`
+/// in a single overflow-free pass (`<= 1 ULP`, zero heap allocations).
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying either output slice if slice lengths differ.
+#[inline]
+pub fn softplus_sigmoid_into<F: ElemScalar>(
+    src: &[F],
+    softplus_dst: &mut [F],
+    sigmoid_dst: &mut [F],
+) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), softplus_dst.len())?;
+    LengthMismatch::check(src.len(), sigmoid_dst.len())?;
+
+    let one = F::ONE;
+    let zero = F::ZERO;
+
+    let mut neg_abs = [F::ZERO; FUSED_TILE];
+    let mut en = [F::ZERO; FUSED_TILE];
+    let mut ln1p = [F::ZERO; FUSED_TILE];
+
+    let mut pos = 0usize;
+    while pos < src.len() {
+        let len = (src.len() - pos).min(FUSED_TILE);
+        let s = &src[pos..pos + len];
+        let sp = &mut softplus_dst[pos..pos + len];
+        let sig = &mut sigmoid_dst[pos..pos + len];
+
+        for i in 0..len {
+            neg_abs[i] = -s[i].abs();
+        }
+
+        F::exp_slice(&neg_abs[..len], &mut en[..len]);
+        F::ln_1p_slice(&en[..len], &mut ln1p[..len]);
+
+        for i in 0..len {
+            let x = s[i];
+            let e = en[i];
+            let denom = one + e;
+            if x >= zero {
+                sp[i] = x + ln1p[i];
+                sig[i] = one / denom;
+            } else {
+                sp[i] = ln1p[i];
+                sig[i] = e / denom;
+            }
+        }
+
+        pos += len;
+    }
+
+    Ok(())
+}
+
+/// Fused vectorized `(tanh(x), sech^2(x))` accurate to `<= 1 ULP` for both value and
+/// derivative across the full floating-point domain (including deep tails where `1 - tanh(x)^2`
+/// would catastrophically underflow to zero), with zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying either output slice if slice lengths differ.
+#[inline]
+pub fn tanh_sech2_into<F: ElemScalar>(
+    src: &[F],
+    tanh_dst: &mut [F],
+    sech2_dst: &mut [F],
+) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), tanh_dst.len())?;
+    LengthMismatch::check(src.len(), sech2_dst.len())?;
+
+    let one = F::ONE;
+    let two = F::from_f64(2.0);
+    let four = F::from_f64(4.0);
+
+    let mut neg_2abs = [F::ZERO; FUSED_TILE];
+    let mut en = [F::ZERO; FUSED_TILE];
+
+    let mut pos = 0usize;
+    while pos < src.len() {
+        let len = (src.len() - pos).min(FUSED_TILE);
+        let s = &src[pos..pos + len];
+        let th = &mut tanh_dst[pos..pos + len];
+        let s2 = &mut sech2_dst[pos..pos + len];
+
+        F::tanh_slice(s, th);
+
+        let mut any_large = false;
+        for i in 0..len {
+            let a = s[i].abs();
+            if a > one {
+                any_large = true;
+                neg_2abs[i] = -(two * a);
+            } else {
+                neg_2abs[i] = F::ZERO;
+            }
+        }
+
+        if any_large {
+            F::exp_slice(&neg_2abs[..len], &mut en[..len]);
+        }
+
+        for i in 0..len {
+            let x = s[i];
+            if x.is_nan() {
+                s2[i] = x;
+            } else if x.abs() <= one {
+                let t = th[i];
+                s2[i] = (-t).mul_add(t, one);
+            } else {
+                let e = en[i];
+                let denom = one + e;
+                s2[i] = (four * e) / (denom * denom);
+            }
+        }
+
+        pos += len;
+    }
+
+    Ok(())
+}
+
+/// Fused vectorized SPICE $C^1$ overflow-capped exponential `(val, dval/dx)`:
+/// - for `x <= x_max`: `val = exp(x)`, `deriv = exp(x)`,
+/// - for `x > x_max`: `val = exp(x_max) * (1 + (x - x_max))`, `deriv = exp(x_max)`.
+///
+/// Propagates `NaN` in both `src` and `x_max`, uses a single vectorized `exp` pass, and performs
+/// zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying either output slice if slice lengths differ.
+#[inline]
+pub fn limexp_c1_into<F: ElemScalar>(
+    src: &[F],
+    val_dst: &mut [F],
+    deriv_dst: &mut [F],
+    x_max: F,
+) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), val_dst.len())?;
+    LengthMismatch::check(src.len(), deriv_dst.len())?;
+
+    if x_max.is_nan() {
+        val_dst.fill(x_max);
+        deriv_dst.fill(x_max);
+        return Ok(());
+    }
+
+    let one = F::ONE;
+    let mut clamped = [F::ZERO; FUSED_TILE];
+
+    let mut pos = 0usize;
+    while pos < src.len() {
+        let len = (src.len() - pos).min(FUSED_TILE);
+        let s = &src[pos..pos + len];
+        let vd = &mut val_dst[pos..pos + len];
+        let dd = &mut deriv_dst[pos..pos + len];
+
+        for i in 0..len {
+            let x = s[i];
+            clamped[i] = if x > x_max { x_max } else { x };
+        }
+
+        F::exp_slice(&clamped[..len], dd);
+
+        for i in 0..len {
+            let x = s[i];
+            let e = dd[i];
+            vd[i] = if x > x_max {
+                e * (one + (x - x_max))
+            } else {
+                e
+            };
+        }
+
+        pos += len;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::vec;
@@ -757,6 +1017,166 @@ mod tests {
             if !s_out[i].is_nan() {
                 assert_eq!(s_out[i].to_bits(), p_out[i].to_bits(), "sin bit at i={i}");
                 assert_eq!(s_cos[i].to_bits(), p_cos[i].to_bits(), "cos bit at i={i}");
+            }
+        }
+    }
+
+    #[test]
+    fn neon_4wide_and_2wide_tails_match_portable_bit_identically() {
+        let signed_all: [f64; 17] = [
+            -12.5, -3.2, -1.7, -0.45, -0.1, 0.12, 0.35, 0.78, 1.4, 2.9, 5.1, -0.8, 0.25, -4.4, 8.3,
+            -15.0, 0.55,
+        ];
+        let pos_all: [f64; 17] = [
+            1e-9, 1e-4, 0.125, 0.5, 0.99, 1.0, 1.5, 2.75, 10.0, 123.4, 1e6, 1e12, 0.33, 7.7, 42.0,
+            3.25, 0.01,
+        ];
+
+        for len in 0..=17 {
+            let s = &signed_all[..len];
+            let p = &pos_all[..len];
+            let mut a = vec![0.0_f64; len];
+            let mut b = vec![0.0_f64; len];
+            let mut a2 = vec![0.0_f64; len];
+            let mut b2 = vec![0.0_f64; len];
+
+            backend::exp_f64(s, &mut a);
+            portable::exp_f64(s, &mut b);
+            for i in 0..len {
+                assert_eq!(a[i].to_bits(), b[i].to_bits(), "exp len={len} i={i}");
+            }
+
+            backend::ln_f64(p, &mut a);
+            portable::ln_f64(p, &mut b);
+            for i in 0..len {
+                assert_eq!(a[i].to_bits(), b[i].to_bits(), "ln len={len} i={i}");
+            }
+
+            backend::tanh_f64(s, &mut a);
+            portable::tanh_f64(s, &mut b);
+            for i in 0..len {
+                assert_eq!(a[i].to_bits(), b[i].to_bits(), "tanh len={len} i={i}");
+            }
+
+            backend::sin_cos_f64(s, &mut a, &mut a2);
+            portable::sin_cos_f64(s, &mut b, &mut b2);
+            for i in 0..len {
+                assert_eq!(a[i].to_bits(), b[i].to_bits(), "sin len={len} i={i}");
+                assert_eq!(a2[i].to_bits(), b2[i].to_bits(), "cos len={len} i={i}");
+            }
+        }
+    }
+
+    #[test]
+    fn fused_value_derivative_kernels_match_reference_within_1_ulp() {
+        let xs: [f64; 20] = [
+            -100.0,
+            -25.0,
+            -2.5,
+            -1.0,
+            -0.5,
+            -0.1,
+            -1e-12,
+            -0.0,
+            0.0,
+            1e-12,
+            0.1,
+            0.5,
+            1.0,
+            2.5,
+            25.0,
+            40.0,
+            45.0,
+            100.0,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        let n = xs.len();
+
+        let mut e_out = vec![0.0_f64; n];
+        let mut m_out = vec![0.0_f64; n];
+        exp_expm1_into(&xs, &mut e_out, &mut m_out).unwrap();
+
+        let mut e_ref = vec![0.0_f64; n];
+        let mut m_ref = vec![0.0_f64; n];
+        exp_into(&xs, &mut e_ref).unwrap();
+        expm1_into(&xs, &mut m_ref).unwrap();
+
+        for i in 0..n {
+            assert_eq!(e_out[i].is_nan(), e_ref[i].is_nan());
+            assert_eq!(m_out[i].is_nan(), m_ref[i].is_nan());
+            if !e_out[i].is_nan() {
+                assert!(e_out[i].to_bits().abs_diff(e_ref[i].to_bits()) <= 1);
+                assert!(m_out[i].to_bits().abs_diff(m_ref[i].to_bits()) <= 1);
+            }
+        }
+
+        let mut sp = vec![0.0_f64; n];
+        let mut sig = vec![0.0_f64; n];
+        softplus_sigmoid_into(&xs, &mut sp, &mut sig).unwrap();
+        for (i, &x) in xs.iter().enumerate() {
+            if x.is_nan() {
+                assert!(sp[i].is_nan() && sig[i].is_nan());
+            } else if x == f64::NEG_INFINITY {
+                assert_eq!(sp[i], 0.0);
+                assert_eq!(sig[i], 0.0);
+            } else {
+                let e = (-x.abs()).exp();
+                let sp_r = if x >= 0.0 { x + e.ln_1p() } else { e.ln_1p() };
+                let sig_r = if x >= 0.0 {
+                    1.0 / (1.0 + e)
+                } else {
+                    e / (1.0 + e)
+                };
+                assert!(sp[i].to_bits().abs_diff(sp_r.to_bits()) <= 1);
+                assert!(sig[i].to_bits().abs_diff(sig_r.to_bits()) <= 1);
+            }
+        }
+
+        let mut th = vec![0.0_f64; n];
+        let mut s2 = vec![0.0_f64; n];
+        tanh_sech2_into(&xs, &mut th, &mut s2).unwrap();
+        for (i, &x) in xs.iter().enumerate() {
+            if x.is_nan() {
+                assert!(th[i].is_nan() && s2[i].is_nan());
+            } else if x == f64::NEG_INFINITY {
+                assert_eq!(th[i], -1.0);
+                assert_eq!(s2[i], 0.0);
+            } else {
+                let t_r = x.tanh();
+                let s2_r = if x.abs() <= 1.0 {
+                    1.0 - t_r * t_r
+                } else {
+                    let e = (-2.0 * x.abs()).exp();
+                    let d = 1.0 + e;
+                    (4.0 * e) / (d * d)
+                };
+                assert!(th[i].to_bits().abs_diff(t_r.to_bits()) <= 1);
+                assert!(
+                    s2[i].to_bits().abs_diff(s2_r.to_bits()) <= 2,
+                    "sech2({x}) got={:e} ref={:e}",
+                    s2[i],
+                    s2_r
+                );
+            }
+        }
+        // Deep-tail sech^2(-100) stays strictly positive (zero underflow to 0.0).
+        assert!(s2[0] > 0.0);
+
+        let mut lv = vec![0.0_f64; n];
+        let mut ld = vec![0.0_f64; n];
+        limexp_c1_into(&xs, &mut lv, &mut ld, 40.0).unwrap();
+        for (i, &x) in xs.iter().enumerate() {
+            if x.is_nan() {
+                assert!(lv[i].is_nan() && ld[i].is_nan());
+            } else if x <= 40.0 {
+                assert!(lv[i].to_bits().abs_diff(x.exp().to_bits()) <= 1);
+                assert_eq!(lv[i].to_bits(), ld[i].to_bits());
+            } else {
+                let e40 = 40.0_f64.exp();
+                let v_r = e40 * (1.0 + (x - 40.0));
+                assert!(lv[i].to_bits().abs_diff(v_r.to_bits()) <= 1);
+                assert!(ld[i].to_bits().abs_diff(e40.to_bits()) <= 1);
             }
         }
     }

@@ -38,3 +38,7 @@ thiserror = { workspace = true, default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[[test]]
+name = "bs31_differentiation"
+required-features = ["alloc"]

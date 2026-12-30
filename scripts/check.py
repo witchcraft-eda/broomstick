@@ -24,9 +24,39 @@ class RustExamples(HTMLParser):
         super().__init__()
         self.lines = None
         self.examples = []
+        self.details_depth = 0
+        self.skip_details_depth = None
+        self.div_depth = 0
+        self.skip_div_depth = None
 
     def handle_starttag(self, tag, attrs):
-        if tag == "pre" and "rust-example-rendered" in dict(attrs).get("class", "").split():
+        attr_map = dict(attrs)
+        classes = set(attr_map.get("class", "").split())
+
+        if tag == "details":
+            self.details_depth += 1
+        elif tag == "div":
+            self.div_depth += 1
+            if (
+                self.skip_div_depth is None
+                and "example-wrap" in classes
+                and classes & {"compile_fail", "ignore", "should_panic"}
+            ):
+                self.skip_div_depth = self.div_depth
+        elif (
+            self.skip_details_depth is None
+            and attr_map.get("id", "").startswith("deref-methods-")
+        ):
+            # Stdlib `Deref` methods (e.g. `[T]` on `AlignedBuf<T>`) inline upstream
+            # rustdoc examples including nightly `#![feature(...)]` and `compile_fail` blocks.
+            self.skip_details_depth = self.details_depth
+
+        if (
+            tag == "pre"
+            and "rust-example-rendered" in classes
+            and self.skip_details_depth is None
+            and self.skip_div_depth is None
+        ):
             self.lines = []
 
     def handle_data(self, data):
@@ -37,6 +67,14 @@ class RustExamples(HTMLParser):
         if tag == "pre" and self.lines is not None:
             self.examples.append("".join(self.lines))
             self.lines = None
+        elif tag == "div":
+            if self.skip_div_depth == self.div_depth:
+                self.skip_div_depth = None
+            self.div_depth = max(0, self.div_depth - 1)
+        elif tag == "details":
+            if self.skip_details_depth == self.details_depth:
+                self.skip_details_depth = None
+            self.details_depth = max(0, self.details_depth - 1)
 
 
 def rendered_examples(module):

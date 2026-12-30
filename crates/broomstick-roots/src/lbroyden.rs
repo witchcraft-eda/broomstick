@@ -674,6 +674,7 @@ pub fn lbroyden_solve_preconditioned_with_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn lbroyden_solves_coupled_5000d_nonlinear_system_without_dense_jacobian() {

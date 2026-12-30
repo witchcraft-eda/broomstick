@@ -41,3 +41,7 @@ thiserror = { workspace = true, default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[[test]]
+name = "bs30_interval"
+required-features = ["alloc"]

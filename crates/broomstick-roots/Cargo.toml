@@ -34,3 +34,7 @@ broomstick-complex = { workspace = true, default-features = false, optional = tr
 broomstick-core = { workspace = true, default-features = false }
 broomstick-interval = { workspace = true, default-features = false, optional = true }
 thiserror = { workspace = true, default-features = false }
+
+[[test]]
+name = "bs32_roots"
+required-features = ["alloc"]

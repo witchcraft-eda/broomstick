@@ -106,6 +106,89 @@ impl MatrixLayout {
         Self::dense(rows, cols, leading_dimension, true)
     }
 
+    /// Row-major storage whose leading dimension is padded up to a multiple of `align_elems`.
+    ///
+    /// Useful for aligning every row start to SIMD vector widths or cache-line multiples
+    /// when backed by an [`crate::AlignedBuf`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects `align_elems == 0`, overflowing dimensions, or overflowing padded leading dimension.
+    pub fn row_major_aligned(
+        rows: usize,
+        cols: usize,
+        align_elems: usize,
+    ) -> Result<Self, ShapeError> {
+        if align_elems == 0 {
+            return Err(ShapeError::Layout(LayoutError::InvalidLeadingDimension {
+                minimum: 1,
+                actual: 0,
+            }));
+        }
+
+        let min_ld = cols.max(1);
+        let ld = min_ld
+            .checked_next_multiple_of(align_elems)
+            .ok_or(LayoutError::StrideOverflow)?;
+
+        Self::row_major(rows, cols, ld)
+    }
+
+    /// Column-major storage whose leading dimension is padded up to a multiple of `align_elems`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects `align_elems == 0`, overflowing dimensions, or overflowing padded leading dimension.
+    pub fn col_major_aligned(
+        rows: usize,
+        cols: usize,
+        align_elems: usize,
+    ) -> Result<Self, ShapeError> {
+        if align_elems == 0 {
+            return Err(ShapeError::Layout(LayoutError::InvalidLeadingDimension {
+                minimum: 1,
+                actual: 0,
+            }));
+        }
+
+        let min_ld = rows.max(1);
+        let ld = min_ld
+            .checked_next_multiple_of(align_elems)
+            .ok_or(LayoutError::StrideOverflow)?;
+
+        Self::col_major(rows, cols, ld)
+    }
+
+    /// Row-major storage whose leading dimension is padded so every row start is aligned
+    /// to `align_bytes` for component type `T`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects `align_bytes == 0` or overflowing dimensions/strides.
+    pub fn row_major_byte_aligned<T>(
+        rows: usize,
+        cols: usize,
+        align_bytes: usize,
+    ) -> Result<Self, ShapeError> {
+        let align_elems = byte_align_to_elems::<T>(align_bytes)?;
+        Self::row_major_aligned(rows, cols, align_elems)
+    }
+
+    /// Column-major storage whose leading dimension is padded so every column start is aligned
+    /// to `align_bytes` for component type `T`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects `align_bytes == 0` or overflowing dimensions/strides.
+    pub fn col_major_byte_aligned<T>(
+        rows: usize,
+        cols: usize,
+        align_bytes: usize,
+    ) -> Result<Self, ShapeError> {
+        let align_elems = byte_align_to_elems::<T>(align_bytes)?;
+        Self::col_major_aligned(rows, cols, align_elems)
+    }
+
     fn dense(rows: usize, cols: usize, ld: usize, col_major: bool) -> Result<Self, ShapeError> {
         count(rows, cols)?;
 
@@ -289,6 +372,33 @@ impl MatrixLayout {
             buffer_len: self.buffer_len,
         })
     }
+}
+
+#[inline]
+fn byte_align_to_elems<T>(align_bytes: usize) -> Result<usize, ShapeError> {
+    if align_bytes == 0 {
+        return Err(ShapeError::Layout(LayoutError::InvalidLeadingDimension {
+            minimum: 1,
+            actual: 0,
+        }));
+    }
+
+    let elem_size = core::mem::size_of::<T>();
+
+    if elem_size == 0 {
+        return Ok(1);
+    }
+
+    let mut a = align_bytes;
+    let mut b = elem_size;
+
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+
+    Ok(align_bytes / a)
 }
 
 #[cfg(feature = "serde")]

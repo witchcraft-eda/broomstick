@@ -563,6 +563,11 @@ impl<'a, T> MatrixViewMut<'a, T> {
 
     /// Copy from a matrix of the same shape, checking dimensions before writing.
     ///
+    /// Uses contiguous `copy_from_slice` fast paths when both views are contiguous
+    /// row-major or column-major, per-row/per-column slice copies when minor axes
+    /// are unit-strided (e.g., padded-LD matrices and submatrix tiles), and a
+    /// cache-blocked copy for orthogonal unit-strided layouts.
+    ///
     /// # Errors
     ///
     /// Rejects mismatched dimensions before writing the first element.
@@ -572,6 +577,77 @@ impl<'a, T> MatrixViewMut<'a, T> {
     {
         check_shape(self.shape(), source.shape())?;
 
+        if self.is_empty() {
+            return Ok(());
+        }
+
+        // Fast path 1: both views are contiguous in row-major order.
+        if let Some(src) = source.as_row_major_slice()
+            && let Some(dst) = self.as_row_major_slice_mut()
+        {
+            dst.copy_from_slice(src);
+            return Ok(());
+        }
+
+        // Fast path 2: both views are contiguous in column-major order.
+        if let Some(src) = source.as_col_major_slice()
+            && let Some(dst) = self.as_col_major_slice_mut()
+        {
+            dst.copy_from_slice(src);
+            return Ok(());
+        }
+
+        let (nrows, ncols) = self.shape();
+        let (dst_rs, dst_cs) = self.strides();
+        let (src_rs, src_cs) = source.strides();
+
+        // Fast path 3: both views have unit column stride (e.g., padded row-major or submatrices).
+        if (ncols <= 1 || (dst_cs == 1 && src_cs == 1)) && ncols > 1 {
+            for (mut dst_row, src_row) in self.rows_mut().zip(source.rows()) {
+                if let (Some(d), Some(s)) = (dst_row.as_mut_slice(), src_row.as_slice()) {
+                    d.copy_from_slice(s);
+                }
+            }
+
+            return Ok(());
+        }
+
+        // Fast path 4: both views have unit row stride (e.g., padded LAPACK column-major submatrices).
+        if (nrows <= 1 || (dst_rs == 1 && src_rs == 1)) && nrows > 1 {
+            for (mut dst_col, src_col) in self.columns_mut().zip(source.columns()) {
+                if let (Some(d), Some(s)) = (dst_col.as_mut_slice(), src_col.as_slice()) {
+                    d.copy_from_slice(s);
+                }
+            }
+
+            return Ok(());
+        }
+
+        // Fast path 5: cache-blocked transpose copy when one view is row-contiguous and one is col-contiguous.
+        if (dst_cs == 1 && src_rs == 1) || (dst_rs == 1 && src_cs == 1) {
+            const BLOCK: usize = 16;
+
+            for r0 in (0..nrows).step_by(BLOCK) {
+                let r_end = (r0 + BLOCK).min(nrows);
+
+                for c0 in (0..ncols).step_by(BLOCK) {
+                    let c_end = (c0 + BLOCK).min(ncols);
+
+                    for r in r0..r_end {
+                        for c in c0..c_end {
+                            if let (Some(dst), Some(&src)) = (self.get_mut(r, c), source.get(r, c))
+                            {
+                                *dst = src;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return Ok(());
+        }
+
+        // General strided fallback.
         for (output, input) in self.iter_mut().zip(source.iter()) {
             *output = *input;
         }

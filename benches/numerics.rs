@@ -16,7 +16,9 @@ use broomstick::stats::ObjectiveSense;
 use broomstick::stats::acquisition::{Ehvi2dCache, Ehvi3dCache, QnehviWorkspace, ehvi_2d, ehvi_3d};
 use broomstick::stats::qmc::{OwenSobol, Sobol, SobolFixed};
 use broomstick::sum::{Neumaier, OnlineStats, SumAlgorithm, dot2};
-use broomstick::views::{MatrixView, MatrixViewMut};
+use broomstick::views::{
+    AlignedBuf, AoSoALayout, AoSoAViewMut, CacheLine128Buf, MatrixLayout, MatrixView, MatrixViewMut,
+};
 use broomstick::{Complex64, Interval, interval, roots, simd};
 
 const LEN: usize = 4096;
@@ -1097,6 +1099,76 @@ fn qmc_and_gek() {
     });
 }
 
+fn views() {
+    let n = 64usize;
+    let elems = n * n;
+
+    let src_buf: CacheLine128Buf<f64> =
+        AlignedBuf::try_from_fn(elems, |i| (i as f64) * 0.25 + 1.0).unwrap();
+    let mut dst_buf: CacheLine128Buf<f64> = AlignedBuf::try_zeroed(elems).unwrap();
+
+    measure("views/copy_from_contiguous", elems, || {
+        let src = MatrixView::from_row_major(black_box(&src_buf), n, n).unwrap();
+        let mut dst = MatrixViewMut::from_row_major(black_box(&mut dst_buf), n, n).unwrap();
+        dst.copy_from(src).unwrap();
+    });
+
+    measure("views/copy_from_scalar_ref", elems, || {
+        let src = MatrixView::from_row_major(black_box(&src_buf), n, n).unwrap();
+        let mut dst = MatrixViewMut::from_row_major(black_box(&mut dst_buf), n, n).unwrap();
+
+        for (o, i) in dst.iter_mut().zip(src.iter()) {
+            *o = *i;
+        }
+    });
+
+    measure("views/copy_from_col_major", elems, || {
+        let src = MatrixView::from_col_major(black_box(&src_buf), n, n).unwrap();
+        let mut dst = MatrixViewMut::from_col_major(black_box(&mut dst_buf), n, n).unwrap();
+        dst.copy_from(src).unwrap();
+    });
+
+    measure("views/copy_from_col_scalar", elems, || {
+        let src = MatrixView::from_col_major(black_box(&src_buf), n, n).unwrap();
+        let mut dst = MatrixViewMut::from_col_major(black_box(&mut dst_buf), n, n).unwrap();
+
+        for (o, i) in dst.iter_mut().zip(src.iter()) {
+            *o = *i;
+        }
+    });
+
+    let pn = 128usize;
+    let padded = MatrixLayout::row_major_byte_aligned::<f64>(pn, pn - 3, 128).unwrap();
+    let padded_src: CacheLine128Buf<f64> =
+        AlignedBuf::try_from_fn(padded.buffer_len(), |i| (i as f64) * 0.5).unwrap();
+    let mut padded_dst: CacheLine128Buf<f64> = AlignedBuf::try_zeroed(padded.buffer_len()).unwrap();
+
+    measure("views/copy_from_padded_ld", pn * (pn - 3), || {
+        let src = padded.view(black_box(&padded_src)).unwrap();
+        let mut dst = padded.view_mut(black_box(&mut padded_dst)).unwrap();
+        dst.copy_from(src).unwrap();
+    });
+
+    measure("views/copy_from_padded_scalar", pn * (pn - 3), || {
+        let src = padded.view(black_box(&padded_src)).unwrap();
+        let mut dst = padded.view_mut(black_box(&mut padded_dst)).unwrap();
+
+        for (o, i) in dst.iter_mut().zip(src.iter()) {
+            *o = *i;
+        }
+    });
+
+    let aosoa_layout = AoSoALayout::<8>::aligned(512, 4, 32).unwrap();
+    let mut aosoa_buf: CacheLine128Buf<f64> =
+        AlignedBuf::try_zeroed(aosoa_layout.buffer_len()).unwrap();
+
+    measure("views/aosoa_pack_512x4", 512 * 4, || {
+        let src = MatrixView::from_row_major(black_box(&src_buf[..512 * 4]), 512, 4).unwrap();
+        let mut dst = AoSoAViewMut::from_layout(black_box(&mut aosoa_buf), aosoa_layout).unwrap();
+        dst.pack_from_matrix(src).unwrap();
+    });
+}
+
 fn main() {
     let json_mode = std::env::args().any(|a| a == "--json");
     JSON_MODE.with(|m| *m.borrow_mut() = json_mode);
@@ -1111,6 +1183,7 @@ fn main() {
     }
 
     complex();
+    views();
     slices();
     odd_tails();
     streaming_dram();

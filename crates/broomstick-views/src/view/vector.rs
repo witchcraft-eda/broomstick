@@ -426,6 +426,13 @@ impl<'a, T> VectorViewMut<'a, T> {
             });
         }
 
+        if let Some(src) = source.as_slice()
+            && let Some(dst) = self.as_mut_slice()
+        {
+            dst.copy_from_slice(src);
+            return Ok(());
+        }
+
         for (output, input) in self.iter_mut().zip(source.iter()) {
             *output = *input;
         }

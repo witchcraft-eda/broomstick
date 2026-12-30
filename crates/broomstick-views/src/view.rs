@@ -3,10 +3,19 @@
 //! The private borrow module handles raw pointers and aliasing.
 #![forbid(unsafe_code)]
 
+mod aosoa;
+mod batched;
+mod chunks;
 mod iter;
 mod matrix;
 mod matrix_mut;
+mod tensor;
 mod vector;
+
+pub use aosoa::{AoSoABlocks, AoSoABlocksMut, AoSoAView, AoSoAViewMut};
+pub use batched::{BatchedMatrices, BatchedMatricesMut, BatchedMatrixView, BatchedMatrixViewMut};
+pub use chunks::{ColChunks, ColChunksMut, RowChunks, RowChunksMut, Tiles, TilesMut};
+pub use tensor::{TensorView, TensorViewMut};
 
 use super::borrow::{Elements, ElementsMut, Exclusive, Shared};
 

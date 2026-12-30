@@ -12,11 +12,13 @@
 
 mod iter;
 mod raw;
+mod tensor;
 
 use core::{marker::PhantomData, ops::Range, ptr::NonNull};
 
 use super::layout::{Layout, ShapeError};
 pub(crate) use iter::{Elements, ElementsMut};
+pub(crate) use tensor::{TensorExclusive, TensorShared};
 
 #[derive(Debug)]
 pub(crate) struct Shared<'a, T> {

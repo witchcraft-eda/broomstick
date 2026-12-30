@@ -4,10 +4,12 @@ use core::ops::Range;
 
 mod error;
 mod shape;
+mod tensor;
 mod validation;
 
 pub use error::{LayoutError, ShapeError};
 pub use shape::{Shape, Strides, check_shape, checked_count};
+pub use tensor::{AoSoALayout, TensorLayout};
 
 /// Logical shape and physical element strides. Storage bounds and exclusive
 /// access are checked when the layout is bound to an actual slice.

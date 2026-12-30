@@ -28,6 +28,8 @@ mod interval_newton;
 pub mod interval_newton_nd;
 #[cfg(kani)]
 mod kani_proofs;
+#[cfg(feature = "alloc")]
+mod lbroyden;
 mod minimize;
 #[cfg(feature = "alloc")]
 mod multidim;
@@ -49,7 +51,9 @@ pub use bracket::{Bracket, bisect, brent, halley, newton, toms748};
 #[cfg(feature = "alloc")]
 pub use coloring::{ColoredSparseJacobian, distance2_graph_coloring};
 #[cfg(feature = "alloc")]
-pub use continuation::{ContinuationOptions, ContinuationStepReport, ContinuationStepper};
+pub use continuation::{
+    BorderedLinearSolver, ContinuationOptions, ContinuationStepReport, ContinuationStepper,
+};
 pub use decision::{Decision, bisect_by, try_bisect_by};
 pub use forcing::{
     EisenstatWalkerChoice, EisenstatWalkerForcing, SerStep, SwitchedEvolutionRelaxation,
@@ -67,6 +71,11 @@ pub use interval_newton::{
 };
 #[cfg(all(feature = "interval", feature = "alloc"))]
 pub use interval_newton_nd::{RootBoxStatus, interval_newton_nd_all, interval_newton_nd_taylor};
+#[cfg(feature = "alloc")]
+pub use lbroyden::{
+    LBroydenOptions, LBroydenWorkspace, lbroyden_solve, lbroyden_solve_preconditioned,
+    lbroyden_solve_preconditioned_with_workspace, lbroyden_solve_with_workspace,
+};
 pub use minimize::{
     MinimizeError, MinimizeOptions, MinimizeReport, MinimizeStop, minimize_brent,
     minimize_brent_with, try_minimize_brent, try_minimize_brent_with,

@@ -12,7 +12,9 @@ mod adaptive;
 mod cubature;
 mod fixed;
 mod gauss_kronrod;
+mod gaussian;
 mod improper;
+mod oscillatory;
 mod power;
 mod simpson;
 mod tanh_sinh;
@@ -38,12 +40,20 @@ pub use gauss_kronrod::{
     gauss_kronrod, gauss_kronrod_breakpoints, gauss_kronrod_with, try_gauss_kronrod,
     try_gauss_kronrod_breakpoints, try_gauss_kronrod_with,
 };
+pub use gaussian::{
+    GaussianRule, gauss_hermite_probabilist_rule, gauss_hermite_rule, gauss_jacobi_rule,
+    gauss_laguerre_rule, gauss_legendre_rule, golub_welsch,
+};
 pub use improper::{
     integrate_infinite, integrate_infinite_with, integrate_semi_infinite_lower,
     integrate_semi_infinite_lower_with, integrate_semi_infinite_upper,
     integrate_semi_infinite_upper_with, try_integrate_infinite, try_integrate_infinite_with,
     try_integrate_semi_infinite_lower, try_integrate_semi_infinite_lower_with,
     try_integrate_semi_infinite_upper, try_integrate_semi_infinite_upper_with,
+};
+pub use oscillatory::{
+    filon_clenshaw_curtis, filon_clenshaw_curtis_cos, filon_clenshaw_curtis_sin, levin_collocation,
+    levin_collocation_complex,
 };
 pub use power::{integrated_rms, power_law, power_law_segment, squared_power_law_segment};
 pub use simpson::simpson;

@@ -13,12 +13,16 @@ use broomstick::differentiation::{
 };
 use broomstick::interpolation::{
     Axis, BicubicGrid, Boundary, Cursor, Curve, GaussianProcess, GpKernel, GradientEnhancedGp,
-    Interpolation,
+    Interpolation, SparseGp, SparseGpMethod, select_inducing_farthest,
 };
-use broomstick::quadrature::AdaptiveOptions;
+use broomstick::quadrature::{
+    AdaptiveOptions, filon_clenshaw_curtis, gauss_hermite_rule, levin_collocation,
+};
 use broomstick::stats::ObjectiveSense;
 use broomstick::stats::acquisition::{Ehvi2dCache, Ehvi3dCache, QnehviWorkspace, ehvi_2d, ehvi_3d};
-use broomstick::stats::qmc::{OwenSobol, Sobol, SobolFixed};
+use broomstick::stats::qmc::{
+    InterlacedLattice, OwenSobol, Rank1Lattice, Sobol, Sobol64, SobolFixed,
+};
 use broomstick::sum::{Neumaier, OnlineStats, SumAlgorithm, dot2};
 use broomstick::views::{
     AlignedBuf, AoSoALayout, AoSoAViewMut, CacheLine128Buf, MatrixLayout, MatrixView, MatrixViewMut,
@@ -1374,6 +1378,302 @@ fn views() {
     });
 }
 
+struct BenchBratuSolver {
+    n: usize,
+    h2: f64,
+    diag: Vec<f64>,
+    c_prime: Vec<f64>,
+    d_prime: Vec<f64>,
+}
+
+impl BenchBratuSolver {
+    fn new(n: usize) -> Self {
+        let h = 1.0 / ((n + 1) as f64);
+
+        Self {
+            n,
+            h2: h * h,
+            diag: vec![0.0_f64; n],
+            c_prime: vec![0.0_f64; n],
+            d_prime: vec![0.0_f64; n],
+        }
+    }
+}
+
+impl roots::BorderedLinearSolver for BenchBratuSolver {
+    fn prepare(&mut self, x: &[f64], lambda: f64, fl_out: &mut [f64]) -> bool {
+        let n = self.n;
+
+        for i in 0..n {
+            let eu = x[i].exp();
+            fl_out[i] = self.h2 * eu;
+            self.diag[i] = -2.0 + self.h2 * lambda * eu;
+        }
+
+        self.c_prime[0] = 1.0 / self.diag[0];
+
+        for i in 1..n {
+            let denom = self.diag[i] - self.c_prime[i - 1];
+            self.diag[i] = denom;
+            self.c_prime[i] = if i + 1 < n { 1.0 / denom } else { 0.0 };
+        }
+
+        true
+    }
+
+    fn solve(&mut self, rhs: &[f64], sol: &mut [f64]) -> bool {
+        let n = self.n;
+        self.d_prime[0] = rhs[0] / self.diag[0];
+
+        for i in 1..n {
+            self.d_prime[i] = (rhs[i] - self.d_prime[i - 1]) / self.diag[i];
+        }
+
+        sol[n - 1] = self.d_prime[n - 1];
+
+        for i in (0..(n - 1)).rev() {
+            sol[i] = self.d_prime[i] - self.c_prime[i] * sol[i + 1];
+        }
+
+        true
+    }
+}
+
+fn bs32_benchmarks() {
+    let names = [
+        "bs32/sobol64_1024d_batch64",
+        "bs32/sobol32_1024d_batch64",
+        "bs32/rank1_lattice_1024d_batch64",
+        "bs32/interlaced_lattice_64d_batch64",
+        "bs32/gp_append_obs_n1000",
+        "bs32/gp_full_fit_n1000",
+        "bs32/sparse_gp_fitc_n5000_m64",
+        "bs32/sparse_gp_predict_m64",
+        "bs32/filon_cc_w1e4_n24",
+        "bs32/levin_w1e4_n24",
+        "bs32/golub_welsch_hermite_32",
+        "bs32/broyden_fd_inv_64",
+        "bs32/lbroyden_5000",
+        "bs32/continuation_sparse_10k_step",
+    ];
+
+    if !names.iter().any(|n| matches_filter(n)) {
+        return;
+    }
+
+    // 1. 1024D Sobol64 / Sobol32 / Rank1Lattice / InterlacedLattice batch generation.
+    let mut sob64 = Sobol64::new(1024).unwrap();
+    let mut sob32 = Sobol::new(1024).unwrap();
+    let mut lat1024 = Rank1Lattice::with_shift(1024, 1 << 20, 42).unwrap();
+    let mut ilat64 = InterlacedLattice::new(64, 14, 2).unwrap();
+    let mut buf_1024 = vec![0.0_f64; 64 * 1024];
+    let mut buf_64 = vec![0.0_f64; 64 * 64];
+
+    measure("bs32/sobol64_1024d_batch64", 64, || {
+        sob64.next_batch_into(black_box(&mut buf_1024)).unwrap()
+    });
+    measure("bs32/sobol32_1024d_batch64", 64, || {
+        sob32.next_batch_into(black_box(&mut buf_1024)).unwrap()
+    });
+    measure("bs32/rank1_lattice_1024d_batch64", 64, || {
+        lat1024.next_batch_into(black_box(&mut buf_1024)).unwrap()
+    });
+    measure("bs32/interlaced_lattice_64d_batch64", 64, || {
+        ilat64.next_batch_into(black_box(&mut buf_64)).unwrap()
+    });
+
+    // 2. Sequential GaussianProcess::append_observation vs full refit at n = 1,000.
+    if matches_filter("bs32/gp_append_obs_n1000") || matches_filter("bs32/gp_full_fit_n1000") {
+        let n_gp = 1000_usize;
+        let mut s_gp = Sobol64::new(3).unwrap();
+        let mut raw_pts = vec![0.0_f64; (n_gp + 1) * 3];
+        s_gp.next_batch_into(&mut raw_pts).unwrap();
+
+        let pts_owned: Vec<[f64; 3]> = raw_pts.as_chunks::<3>().0.to_vec();
+        let vals: Vec<f64> = pts_owned
+            .iter()
+            .map(|p| (2.0 * p[0]).sin() + (1.5 * p[1]).cos() + 0.3 * p[2])
+            .collect();
+        let refs_n: Vec<&[f64]> = pts_owned[..n_gp].iter().map(|p| p.as_slice()).collect();
+        let refs_np1: Vec<&[f64]> = pts_owned.iter().map(|p| p.as_slice()).collect();
+        let kernel = GpKernel::Matern52 {
+            length_scale: 0.7,
+            variance: 1.0,
+        };
+        let base_gp = GaussianProcess::fit(&refs_n, &vals[..n_gp], kernel.clone(), 1e-3).unwrap();
+
+        measure("bs32/gp_append_obs_n1000", 1, || {
+            let mut gp_clone = base_gp.clone();
+            gp_clone
+                .append_observation(black_box(&pts_owned[n_gp]), black_box(vals[n_gp]))
+                .unwrap();
+            gp_clone.len()
+        });
+
+        measure("bs32/gp_full_fit_n1000", 1, || {
+            GaussianProcess::fit(black_box(&refs_np1), black_box(&vals), kernel.clone(), 1e-3)
+                .unwrap()
+                .len()
+        });
+    }
+
+    // 3. SparseGp (FITC) fit at n = 5,000, m = 64 and O(m^2) predict.
+    if matches_filter("bs32/sparse_gp_fitc_n5000_m64")
+        || matches_filter("bs32/sparse_gp_predict_m64")
+    {
+        let n_sgp = 5000_usize;
+        let m_sgp = 64_usize;
+        let mut s_sgp = Sobol64::new(2).unwrap();
+        let mut raw = vec![0.0_f64; n_sgp * 2];
+        s_sgp.next_batch_into(&mut raw).unwrap();
+        let pts: Vec<[f64; 2]> = raw.as_chunks::<2>().0.to_vec();
+        let vals: Vec<f64> = pts
+            .iter()
+            .map(|p| (2.0 * p[0]).sin() * (1.5 * p[1]).cos())
+            .collect();
+        let pt_refs: Vec<&[f64]> = pts.iter().map(|p| p.as_slice()).collect();
+        let ind = select_inducing_farthest(&pt_refs, m_sgp).unwrap();
+        let ind_refs: Vec<&[f64]> = ind.iter().map(Vec::as_slice).collect();
+        let kernel = GpKernel::Matern52 {
+            length_scale: 0.6,
+            variance: 1.0,
+        };
+
+        measure("bs32/sparse_gp_fitc_n5000_m64", n_sgp, || {
+            SparseGp::fit(
+                black_box(&pt_refs),
+                black_box(&vals),
+                black_box(&ind_refs),
+                kernel.clone(),
+                1e-3,
+                SparseGpMethod::Fitc,
+            )
+            .unwrap()
+            .num_inducing()
+        });
+
+        let sgp = SparseGp::fit(
+            &pt_refs,
+            &vals,
+            &ind_refs,
+            kernel,
+            1e-3,
+            SparseGpMethod::Fitc,
+        )
+        .unwrap();
+        let mut ws = sgp.new_workspace();
+        let q = [0.37_f64, 0.61];
+
+        measure("bs32/sparse_gp_predict_m64", 1, || {
+            sgp.predict_with_workspace(black_box(&q), black_box(&mut ws))
+                .unwrap()
+        });
+    }
+
+    // 4. Filon-Clenshaw-Curtis & Levin at omega = 10^4 + Golub-Welsch Gauss-Hermite.
+    measure("bs32/filon_cc_w1e4_n24", 1, || {
+        filon_clenshaw_curtis(f64::exp, black_box(0.0), 1.0, black_box(1e4), 24).unwrap()
+    });
+    measure("bs32/levin_w1e4_n24", 1, || {
+        levin_collocation(
+            f64::exp,
+            f64::exp,
+            f64::exp,
+            black_box(0.0),
+            1.0,
+            black_box(1e4),
+            24,
+        )
+        .unwrap()
+    });
+    measure("bs32/golub_welsch_hermite_32", 32, || {
+        gauss_hermite_rule(black_box(32)).unwrap().len()
+    });
+
+    // 5. Fixed single-LU fd_inverse_jacobian inside Broyden at n = 64.
+    measure("bs32/broyden_fd_inv_64", 64, || {
+        let n = 64_usize;
+        let mut x = [0.0_f64; 64];
+        roots::broyden_solve(
+            black_box(&mut x),
+            roots::BroydenOptions::default()
+                .with_tol(1e-10)
+                .with_max_iterations(30),
+            |v, out| {
+                for i in 0..n {
+                    let left = if i == 0 { 0.0 } else { v[i - 1] };
+                    let right = if i + 1 == n { 0.0 } else { v[i + 1] };
+                    out[i] = 4.0 * v[i] + 0.3 * v[i] * v[i] * v[i]
+                        - left
+                        - right
+                        - ((i as f64) * 0.1).cos();
+                }
+            },
+        )
+        .unwrap()
+    });
+
+    // 6. Limited-Memory Broyden at n = 5,000.
+    let mut lb_ws = roots::LBroydenWorkspace::new(5000, 15);
+    let mut lb_x = vec![0.0_f64; 5000];
+    let lb_opts = roots::LBroydenOptions::default()
+        .with_memory(15)
+        .with_tol(1e-10)
+        .with_max_iterations(60);
+
+    measure("bs32/lbroyden_5000", 5000, || {
+        lb_x.fill(0.0);
+        roots::lbroyden_solve_with_workspace(black_box(&mut lb_x), lb_opts, &mut lb_ws, |v, out| {
+            let n = v.len();
+
+            for i in 0..n {
+                let left = if i == 0 { 0.0 } else { v[i - 1] };
+                let right = if i + 1 == n { 0.0 } else { v[i + 1] };
+                out[i] = 3.5 * v[i] + 0.2 * v[i].tanh()
+                    - 0.5 * left
+                    - 0.5 * right
+                    - ((i as f64) * 0.017).sin();
+            }
+        })
+        .unwrap()
+    });
+
+    // 7. Sparse bordered ContinuationStepper at n = 10,000 (1 step on 1D Bratu PDE).
+    if matches_filter("bs32/continuation_sparse_10k_step") {
+        let n = 10_000_usize;
+        let h = 1.0 / ((n + 1) as f64);
+        let h2 = h * h;
+        let mut solver = BenchBratuSolver::new(n);
+        let u0 = vec![0.0_f64; n];
+        let base_stepper = roots::ContinuationStepper::new_with_linear_solver(
+            &u0,
+            0.0,
+            1.0,
+            roots::ContinuationOptions::default()
+                .with_initial_step(4.0)
+                .with_step_bounds(1e-4, 30.0)
+                .with_tol(1e-10),
+            &mut solver,
+        )
+        .unwrap();
+
+        measure("bs32/continuation_sparse_10k_step", n, || {
+            let mut st = base_stepper.clone();
+            st.step_with_linear_solver(
+                |u, lam, out| {
+                    for i in 0..n {
+                        let left = if i == 0 { 0.0 } else { u[i - 1] };
+                        let right = if i + 1 == n { 0.0 } else { u[i + 1] };
+                        out[i] = (left - 2.0 * u[i] + right) + h2 * lam * u[i].exp();
+                    }
+                },
+                &mut solver,
+            )
+            .unwrap()
+        });
+    }
+}
+
 fn main() {
     let json_mode = std::env::args().any(|a| a == "--json");
     JSON_MODE.with(|m| *m.borrow_mut() = json_mode);
@@ -1399,6 +1699,7 @@ fn main() {
     intervals();
     quadrature();
     searches();
+    bs32_benchmarks();
     if json_mode {
         let git_sha = std::process::Command::new("git")
             .args(["rev-parse", "--short", "HEAD"])

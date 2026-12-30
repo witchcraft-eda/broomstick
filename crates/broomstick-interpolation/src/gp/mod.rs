@@ -17,6 +17,7 @@ mod gek;
 mod kernel;
 mod multifidelity;
 mod multifidelity_predict;
+mod sparse;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,7 @@ pub use kernel::GpKernel;
 pub use multifidelity::{
     FidelityObservations, MultiFidelityFitOptions, MultiFidelityGek, MultiFidelityLmlGradient,
 };
+pub use sparse::{SparseGp, SparseGpMethod, SparseGpWorkspace, select_inducing_farthest};
 
 /// Posterior prediction returned by [`GaussianProcess::predict`] and
 /// [`GradientEnhancedGp::predict`].

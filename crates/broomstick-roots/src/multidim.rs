@@ -14,6 +14,113 @@ use broomstick_core::Elementary as _;
 
 use crate::Error;
 
+/// Factor an `n × n` row-major matrix `a` in place as `P A = L U` using
+/// partial pivoting, storing unit-lower `L` (below diagonal) and upper `U`
+/// (on and above diagonal) in `a` and returning the row permutation `piv`.
+pub(crate) fn factor_dense_lu(n: usize, a: &mut [f64]) -> Option<Vec<usize>> {
+    let mut piv: Vec<usize> = (0..n).collect();
+
+    for k in 0..n {
+        let mut piv_row = k;
+        let mut piv_abs = a[k * n + k].abs();
+
+        for i in (k + 1)..n {
+            let v = a[i * n + k].abs();
+
+            if v > piv_abs {
+                piv_abs = v;
+                piv_row = i;
+            }
+        }
+
+        if !piv_abs.is_finite() || piv_abs <= 1e-14 {
+            return None;
+        }
+
+        if piv_row != k {
+            for j in 0..n {
+                a.swap(k * n + j, piv_row * n + j);
+            }
+
+            piv.swap(k, piv_row);
+        }
+
+        let diag = a[k * n + k];
+
+        for i in (k + 1)..n {
+            let factor = a[i * n + k] / diag;
+            a[i * n + k] = factor;
+
+            for j in (k + 1)..n {
+                a[i * n + j] -= factor * a[k * n + j];
+            }
+        }
+    }
+
+    Some(piv)
+}
+
+/// Invert an `n × n` row-major matrix `a` in $O(n^3)$ time using a single
+/// partial-pivoting LU factorization followed by $n$ triangular solves.
+pub(crate) fn invert_dense_lu(n: usize, a: &mut [f64]) -> Option<Vec<f64>> {
+    let piv = factor_dense_lu(n, a)?;
+    let mut inv = vec![0.0_f64; n * n];
+    let mut col_buf = vec![0.0_f64; n];
+
+    // Map each original unit vector index `col` to its permuted row index.
+    let mut inv_piv = vec![0_usize; n];
+
+    for (row, &orig_row) in piv.iter().enumerate() {
+        inv_piv[orig_row] = row;
+    }
+
+    for col in 0..n {
+        let start = inv_piv[col];
+
+        // Forward substitution solving L y = P e_col (y[0..start] == 0, y[start] == 1).
+        for slot in &mut col_buf[..start] {
+            *slot = 0.0;
+        }
+
+        col_buf[start] = 1.0;
+
+        for i in (start + 1)..n {
+            let mut sum = 0.0_f64;
+            let row_off = i * n;
+
+            for j in start..i {
+                sum -= a[row_off + j] * col_buf[j];
+            }
+
+            col_buf[i] = sum;
+        }
+
+        // Backward substitution solving U x = y.
+        for k in (0..n).rev() {
+            let mut sum = col_buf[k];
+            let row_off = k * n;
+
+            for j in (k + 1)..n {
+                sum -= a[row_off + j] * col_buf[j];
+            }
+
+            let val = sum / a[row_off + k];
+
+            if !val.is_finite() {
+                return None;
+            }
+
+            col_buf[k] = val;
+        }
+
+        for row in 0..n {
+            inv[row * n + col] = col_buf[row];
+        }
+    }
+
+    Some(inv)
+}
+
 /// Solve `n × n` linear system `A x = b` via Gaussian elimination with partial pivoting.
 pub(crate) fn solve_dense_lu(n: usize, a: &mut [f64], b: &mut [f64]) -> Option<Vec<f64>> {
     for k in 0..n {
@@ -189,22 +296,8 @@ fn fd_inverse_jacobian(
         }
     }
 
-    // Invert jac column by column into row-major H.
-    let mut h_mat = vec![0.0_f64; n * n];
-
-    for col in 0..n {
-        let mut a = jac.clone();
-        let mut e = vec![0.0_f64; n];
-        e[col] = 1.0;
-
-        let sol = solve_dense_lu(n, &mut a, &mut e)?;
-
-        for row in 0..n {
-            h_mat[row * n + col] = sol[row];
-        }
-    }
-
-    Some(h_mat)
+    // Invert jac in O(n^3) via a single LU factorization + n triangular solves.
+    invert_dense_lu(n, &mut jac)
 }
 
 /// Solve $F(\mathbf{x}) = \mathbf{0}$ in place using safeguarded Good or Bad

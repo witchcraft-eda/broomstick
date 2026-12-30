@@ -2,6 +2,7 @@
 //! stratified sampling designs (`Sobol`, `SobolFixed`, `Halton`, Latin Hypercube Sampling).
 
 mod halton;
+mod lattice;
 mod lhs;
 mod owen;
 mod sobol;
@@ -9,6 +10,9 @@ mod sobol_table;
 mod stream;
 
 pub use halton::{Halton, MAX_HALTON_DIM};
+pub use lattice::MAX_LATTICE_DIM;
+#[cfg(feature = "alloc")]
+pub use lattice::{InterlacedLattice, Rank1Lattice, cbc_lattice_generator};
 pub use lhs::lhs_into;
 #[cfg(feature = "alloc")]
 pub use lhs::lhs_samples;
@@ -16,8 +20,11 @@ pub use owen::OwenSobolFixed;
 #[cfg(feature = "alloc")]
 pub use owen::{OwenSobol, RandomizedQmcEstimate, owen_sobol_integrate};
 #[cfg(feature = "alloc")]
-pub use sobol::Sobol;
-pub use sobol::{SobolFixed, owen_scramble_u32, sobol_direction_numbers};
+pub use sobol::{Sobol, Sobol64};
+pub use sobol::{
+    Sobol64Fixed, SobolFixed, owen_scramble_u32, owen_scramble_u64, sobol_direction_numbers,
+    sobol_direction_numbers_u64,
+};
 pub use sobol_table::MAX_SOBOL_DIM;
 pub use stream::{ChunkedSampleStream, StreamKind, counter_uniform};
 

@@ -50,7 +50,8 @@ pub use curve::{Curve, Segment};
 pub use gp::{
     FidelityObservations, GaussianProcess, GpFitOptions, GpKernel, GpLmlGradient, GpPrediction,
     GpPredictionWithGradient, GpWorkspace, GradientEnhancedGp, MultiFidelityFitOptions,
-    MultiFidelityGek, MultiFidelityLmlGradient,
+    MultiFidelityGek, MultiFidelityLmlGradient, SparseGp, SparseGpMethod, SparseGpWorkspace,
+    select_inducing_farthest,
 };
 pub use grid::Grid;
 pub use logarithmic::{LogCurve, LogScale, log_linear, log_log, log_ratio};

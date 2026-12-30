@@ -20,30 +20,8 @@ pub(super) fn cholesky_lower_into(n: usize, a: &[f64], l: &mut [f64]) -> Result<
 
         for j in 0..=i {
             let row_j = j * n;
-            let mut sum = a[row_i + j];
-
-            let (li_chunks, li_rem) = l[row_i..row_i + j].as_chunks::<4>();
-            let (lj_chunks, lj_rem) = l[row_j..row_j + j].as_chunks::<4>();
-
-            let mut s0 = 0.0_f64;
-            let mut s1 = 0.0_f64;
-            let mut s2 = 0.0_f64;
-            let mut s3 = 0.0_f64;
-
-            for (a4, b4) in li_chunks.iter().zip(lj_chunks) {
-                s0 += a4[0] * b4[0];
-                s1 += a4[1] * b4[1];
-                s2 += a4[2] * b4[2];
-                s3 += a4[3] * b4[3];
-            }
-
-            let mut dot = (s0 + s1) + (s2 + s3);
-
-            for (&x, &y) in li_rem.iter().zip(lj_rem) {
-                dot += x * y;
-            }
-
-            sum -= dot;
+            let dot = dot_unrolled8(&l[row_i..row_i + j], &l[row_j..row_j + j]);
+            let sum = a[row_i + j] - dot;
 
             if i == j {
                 if !sum.is_finite() || sum <= 0.0 {

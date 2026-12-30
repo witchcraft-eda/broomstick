@@ -88,8 +88,37 @@ pub struct ContinuationStepReport {
     pub crossed_fold: bool,
 }
 
+/// User-supplied linear solver for $J(\mathbf{x}, \lambda)\mathbf{u} = \mathbf{b}$
+/// enabling matrix-free / sparse Keller pseudo-arclength continuation via
+/// bordered Sherman–Morrison–Woodbury block elimination.
+///
+/// Solving the $(n + 1) \times (n + 1)$ bordered system
+/// $$\begin{bmatrix} J & \mathbf{f}_\lambda \\ \mathbf{t}_x^\top & t_\lambda \end{bmatrix} \begin{bmatrix} \Delta\mathbf{x} \\ \Delta\lambda \end{bmatrix} = \begin{bmatrix} \mathbf{r}_x \\ r_\lambda \end{bmatrix}$$
+/// requires only **two solves with $J$** (`J v = r_x` and `J w = f_lambda`) plus
+/// one scalar Schur complement, with **zero dense $n \times n$ matrix allocation**
+/// (scaling cleanly to $n = 10{,}000+$ sparse or tridiagonal PDE/circuit systems).
+pub trait BorderedLinearSolver {
+    /// Assemble (and optionally factor) $J(\mathbf{x}, \lambda)$ at `(x, lambda)`
+    /// and write $\partial F / \partial \lambda$ into `fl_out` (`len == x.len()`).
+    ///
+    /// Return `false` if the Jacobian or parameter derivative is non-finite or
+    /// factorization fails.
+    fn prepare(&mut self, x: &[f64], lambda: f64, fl_out: &mut [f64]) -> bool;
+
+    /// Solve $J(\mathbf{x}, \lambda)\mathbf{u} = \mathbf{rhs}$ using the
+    /// Jacobian prepared by the preceding [`Self::prepare`] call, writing the
+    /// solution into `sol` (`len == rhs.len()`).
+    ///
+    /// Return `false` if the solve fails or produces non-finite entries.
+    fn solve(&mut self, rhs: &[f64], sol: &mut [f64]) -> bool;
+}
+
 /// Zero-warm-allocation Keller pseudo-arclength continuation stepper for
 /// $F(\mathbf{x}, \lambda) = \mathbf{0}$, $\mathbf{x} \in \mathbb{R}^n, \lambda \in \mathbb{R}$.
+///
+/// Construct with [`Self::new`] for dense small-to-medium systems, or with
+/// [`Self::new_with_linear_solver`] for sparse/matrix-free large-scale systems
+/// with zero dense matrix allocation.
 #[derive(Clone, Debug)]
 pub struct ContinuationStepper {
     dim: usize,
@@ -102,7 +131,7 @@ pub struct ContinuationStepper {
     tangent: Vec<f64>,
     /// Current adaptive arclength step size.
     step_size: f64,
-    /// Pre-allocated scratch buffers of size n and (n + 1).
+    /// Pre-allocated scratch buffers of size n (and n^2 / (n+1)^2 only for dense mode).
     x_trial: Vec<f64>,
     f_buf: Vec<f64>,
     fx_buf: Vec<f64>,
@@ -110,6 +139,10 @@ pub struct ContinuationStepper {
     aug_mat: Vec<f64>,
     aug_rhs: Vec<f64>,
     aug_sol: Vec<f64>,
+    /// $O(n)$ scratch vectors for bordered Sherman–Morrison–Woodbury solves.
+    v_buf: Vec<f64>,
+    w_buf: Vec<f64>,
+    dx_buf: Vec<f64>,
 }
 
 /// In-place Gaussian elimination with partial pivoting solving `m × m` system
@@ -231,6 +264,9 @@ impl ContinuationStepper {
             aug_mat: vec![0.0_f64; m * m],
             aug_rhs: vec![0.0_f64; m],
             aug_sol: vec![0.0_f64; m],
+            v_buf: Vec::new(),
+            w_buf: Vec::new(),
+            dx_buf: Vec::new(),
         };
 
         // Initial orientation seed e_{n+1} = (0, ..., 0, sign).
@@ -241,6 +277,83 @@ impl ContinuationStepper {
         };
 
         if !stepper.refresh_tangent(&mut eval_jacobian) {
+            return Err(Error::NonFinite);
+        }
+
+        Ok(stepper)
+    }
+
+    /// Initialize a **matrix-free / sparse** continuation stepper at a known
+    /// solution `(x0, lambda0)` using a pluggable [`BorderedLinearSolver`].
+    ///
+    /// Allocates strictly $O(n)$ memory (zero dense $n \times n$ or
+    /// $(n + 1) \times (n + 1)$ matrices) and computes the initial unit tangent
+    /// via a single linear solve $J \mathbf{w} = \mathbf{f}_\lambda$. Pair with
+    /// [`Self::step_with_linear_solver`] for zero warm heap allocations per
+    /// continuation step at $n = 10{,}000+$.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty `x0`, non-finite inputs, invalid options, or a failed
+    /// initial tangent solve.
+    pub fn new_with_linear_solver(
+        x0: &[f64],
+        lambda0: f64,
+        initial_dlambda_sign: f64,
+        options: ContinuationOptions,
+        solver: &mut impl BorderedLinearSolver,
+    ) -> Result<Self, Error> {
+        let n = x0.len();
+
+        if n == 0
+            || !options.initial_step.is_finite()
+            || !options.min_step.is_finite()
+            || !options.max_step.is_finite()
+            || options.min_step <= 0.0
+            || options.initial_step < options.min_step
+            || options.max_step < options.initial_step
+            || !options.tol.is_finite()
+            || options.tol < 0.0
+            || options.max_corrector_iters == 0
+        {
+            return Err(Error::InvalidTolerance);
+        }
+
+        if !lambda0.is_finite()
+            || !initial_dlambda_sign.is_finite()
+            || initial_dlambda_sign == 0.0
+            || !x0.iter().all(|v| v.is_finite())
+        {
+            return Err(Error::NonFinite);
+        }
+
+        let m = n + 1;
+        let mut stepper = Self {
+            dim: n,
+            options,
+            x: x0.to_vec(),
+            lambda: lambda0,
+            tangent: vec![0.0_f64; m],
+            step_size: options.initial_step,
+            x_trial: vec![0.0_f64; n],
+            f_buf: vec![0.0_f64; n],
+            fx_buf: Vec::new(),
+            fl_buf: vec![0.0_f64; n],
+            aug_mat: Vec::new(),
+            aug_rhs: Vec::new(),
+            aug_sol: Vec::new(),
+            v_buf: vec![0.0_f64; n],
+            w_buf: vec![0.0_f64; n],
+            dx_buf: vec![0.0_f64; n],
+        };
+
+        stepper.tangent[n] = if initial_dlambda_sign > 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+
+        if !stepper.refresh_tangent_with_linear_solver(solver) {
             return Err(Error::NonFinite);
         }
 
@@ -283,6 +396,16 @@ impl ContinuationStepper {
     ) -> bool {
         let n = self.dim;
         let m = n + 1;
+
+        if self.fx_buf.len() < n * n {
+            self.fx_buf.resize(n * n, 0.0);
+        }
+
+        if self.aug_mat.len() < m * m {
+            self.aug_mat.resize(m * m, 0.0);
+            self.aug_rhs.resize(m, 0.0);
+            self.aug_sol.resize(m, 0.0);
+        }
 
         eval_jacobian(&self.x, self.lambda, &mut self.fx_buf, &mut self.fl_buf);
 
@@ -333,6 +456,251 @@ impl ContinuationStepper {
         }
 
         true
+    }
+
+    /// Refresh the unit tangent vector using a single linear solve
+    /// $J \mathbf{w} = \mathbf{f}_\lambda$ (since $J(-\mathbf{w}) + \mathbf{f}_\lambda \cdot 1 = \mathbf{0}$)
+    /// with orientation preserved via $\mathbf{t}_{\text{new}} \cdot \mathbf{t}_{\text{old}} > 0$.
+    fn refresh_tangent_with_linear_solver(
+        &mut self,
+        solver: &mut impl BorderedLinearSolver,
+    ) -> bool {
+        let n = self.dim;
+
+        if self.w_buf.len() < n {
+            self.w_buf.resize(n, 0.0);
+        }
+
+        if !solver.prepare(&self.x, self.lambda, &mut self.fl_buf)
+            || !self.fl_buf.iter().all(|v| v.is_finite())
+        {
+            return false;
+        }
+
+        if !solver.solve(&self.fl_buf, &mut self.w_buf) || !self.w_buf.iter().all(|v| v.is_finite())
+        {
+            return false;
+        }
+
+        let w_sq: f64 = self.w_buf.iter().map(|&v| v * v).sum();
+        let norm = (w_sq + 1.0).sqrt();
+
+        if !norm.is_finite() || norm <= 1e-15 {
+            return false;
+        }
+
+        let mut dot = self.tangent[n];
+
+        for i in 0..n {
+            dot -= self.w_buf[i] * self.tangent[i];
+        }
+
+        let sign = if dot >= 0.0 { 1.0 } else { -1.0 };
+        let scale = sign / norm;
+
+        for i in 0..n {
+            self.tangent[i] = -self.w_buf[i] * scale;
+        }
+
+        self.tangent[n] = scale;
+
+        true
+    }
+
+    /// Advance one pseudo-arclength continuation step using a caller-supplied
+    /// [`BorderedLinearSolver`] via bordered Sherman–Morrison–Woodbury block
+    /// elimination (2 solves with $J$ + 1 scalar Schur complement per corrector
+    /// iteration).
+    ///
+    /// Allocates **zero** dense $n \times n$ matrices and performs **zero warm
+    /// heap allocations** when constructed via [`Self::new_with_linear_solver`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoConvergence`] if the corrector fails to converge even
+    /// at `options.min_step`, or [`Error::NonFinite`] if tangent refresh fails.
+    pub fn step_with_linear_solver(
+        &mut self,
+        mut eval_residual: impl FnMut(&[f64], f64, &mut [f64]),
+        solver: &mut impl BorderedLinearSolver,
+    ) -> Result<ContinuationStepReport, Error> {
+        let n = self.dim;
+
+        if self.v_buf.len() < n {
+            self.v_buf.resize(n, 0.0);
+            self.w_buf.resize(n, 0.0);
+            self.dx_buf.resize(n, 0.0);
+        }
+
+        let prev_dlambda = self.tangent[n];
+
+        loop {
+            let ds = self.step_size;
+
+            for i in 0..n {
+                self.x_trial[i] = self.x[i] + ds * self.tangent[i];
+            }
+
+            let mut lam_trial = self.lambda + ds * self.tangent[n];
+            let mut converged = false;
+            let mut res_norm = f64::INFINITY;
+            let mut iters_used = 0_usize;
+
+            for iter in 1..=self.options.max_corrector_iters {
+                iters_used = iter;
+                eval_residual(&self.x_trial, lam_trial, &mut self.f_buf);
+
+                if !self.f_buf.iter().all(|v| v.is_finite()) {
+                    break;
+                }
+
+                let mut plane_res = self.tangent[n] * (lam_trial - self.lambda) - ds;
+
+                for i in 0..n {
+                    plane_res += self.tangent[i] * (self.x_trial[i] - self.x[i]);
+                }
+
+                res_norm = self.f_buf.iter().map(|&v| v * v).sum::<f64>().sqrt();
+                let aug_norm = (res_norm * res_norm + plane_res * plane_res).sqrt();
+
+                if aug_norm <= self.options.tol {
+                    converged = true;
+                    break;
+                }
+
+                let mut dist_sq = (lam_trial - self.lambda) * (lam_trial - self.lambda);
+
+                for i in 0..n {
+                    let dx = self.x_trial[i] - self.x[i];
+                    dist_sq += dx * dx;
+                }
+
+                if iter > 1 && dist_sq.sqrt() > 2.5 * ds {
+                    break;
+                }
+
+                if !solver.prepare(&self.x_trial, lam_trial, &mut self.fl_buf)
+                    || !self.fl_buf.iter().all(|v| v.is_finite())
+                {
+                    break;
+                }
+
+                // Negate residual in place as r_x = -F.
+                for slot in &mut self.f_buf {
+                    *slot = -*slot;
+                }
+
+                // Bordered Sherman-Morrison-Woodbury block elimination:
+                //   1) J * v = -F
+                //   2) J * w = f_lambda
+                //   3) dlam = (-plane_res - t_x^T v) / (t_lam - t_x^T w)
+                //   4) dx   = v - dlam * w
+                if !solver.solve(&self.f_buf, &mut self.v_buf)
+                    || !self.v_buf.iter().all(|v| v.is_finite())
+                {
+                    break;
+                }
+
+                if !solver.solve(&self.fl_buf, &mut self.w_buf)
+                    || !self.w_buf.iter().all(|v| v.is_finite())
+                {
+                    break;
+                }
+
+                let mut tx_dot_v = 0.0_f64;
+                let mut tx_dot_w = 0.0_f64;
+
+                for i in 0..n {
+                    let ti = self.tangent[i];
+                    tx_dot_v += ti * self.v_buf[i];
+                    tx_dot_w += ti * self.w_buf[i];
+                }
+
+                let schur = self.tangent[n] - tx_dot_w;
+
+                if !schur.is_finite() || schur.abs() <= 1e-14 {
+                    break;
+                }
+
+                let dlam = (-plane_res - tx_dot_v) / schur;
+
+                if !dlam.is_finite() {
+                    break;
+                }
+
+                let mut corr_sq = dlam * dlam;
+
+                for i in 0..n {
+                    let dxi = self.v_buf[i] - dlam * self.w_buf[i];
+                    self.dx_buf[i] = dxi;
+                    self.x_trial[i] += dxi;
+                    corr_sq += dxi * dxi;
+                }
+
+                lam_trial += dlam;
+
+                if corr_sq.sqrt() <= self.options.tol && res_norm <= 10.0 * self.options.tol {
+                    eval_residual(&self.x_trial, lam_trial, &mut self.f_buf);
+                    res_norm = self.f_buf.iter().map(|&v| v * v).sum::<f64>().sqrt();
+
+                    if res_norm <= self.options.tol {
+                        converged = true;
+                        break;
+                    }
+                }
+            }
+
+            if converged {
+                let mut dist_sq = (lam_trial - self.lambda) * (lam_trial - self.lambda);
+
+                for i in 0..n {
+                    let dx = self.x_trial[i] - self.x[i];
+                    dist_sq += dx * dx;
+                }
+
+                if dist_sq.sqrt() > 2.5 * ds {
+                    converged = false;
+                }
+            }
+
+            if converged {
+                self.x.copy_from_slice(&self.x_trial);
+                self.lambda = lam_trial;
+
+                if !self.refresh_tangent_with_linear_solver(solver) {
+                    return Err(Error::NonFinite);
+                }
+
+                let new_dlambda = self.tangent[n];
+                let crossed_fold = (prev_dlambda > 0.0 && new_dlambda < 0.0)
+                    || (prev_dlambda < 0.0 && new_dlambda > 0.0);
+
+                if iters_used <= self.options.desired_iters {
+                    self.step_size = (self.step_size * 1.25).min(self.options.max_step);
+                } else if iters_used > self.options.desired_iters + 2 {
+                    self.step_size = (self.step_size * 0.7).max(self.options.min_step);
+                }
+
+                return Ok(ContinuationStepReport {
+                    lambda: self.lambda,
+                    step_size: ds,
+                    residual_norm: res_norm,
+                    corrector_iters: iters_used,
+                    dlambda_ds: new_dlambda,
+                    crossed_fold,
+                });
+            }
+
+            if self.step_size <= self.options.min_step {
+                return Err(Error::NoConvergence {
+                    iterations: self.options.max_corrector_iters,
+                    estimate: self.lambda,
+                    residual: res_norm,
+                });
+            }
+
+            self.step_size = (0.5 * self.step_size).max(self.options.min_step);
+        }
     }
 
     /// Advance one pseudo-arclength continuation step with **zero warm heap

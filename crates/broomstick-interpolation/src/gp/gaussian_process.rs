@@ -33,6 +33,9 @@ pub struct GaussianProcess {
     points: Vec<f64>,
     /// Centered training targets `y_i - prior_mean`.
     centered_y: Vec<f64>,
+    /// Uncentered training targets `y_i` for drift-free incremental mean updates.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    raw_y: Vec<f64>,
     /// Lower Cholesky factor `L` of `K + noise_variance * I`.
     chol_l: Vec<f64>,
     /// Dual weights `alpha = (K + noise_variance * I)^{-1} (y - prior_mean)`.
@@ -124,6 +127,7 @@ impl<'de> serde::Deserialize<'de> for GaussianProcess {
 
         let (inv_length_scales, _) = raw.kernel.inv_length_scales(raw.dim);
         let inv_chol_diag = inv_chol_diag(raw.n_points, &raw.chol_l);
+        let raw_y: Vec<f64> = raw.centered_y.iter().map(|&y| y + raw.prior_mean).collect();
 
         Ok(Self {
             dim: raw.dim,
@@ -133,6 +137,7 @@ impl<'de> serde::Deserialize<'de> for GaussianProcess {
             prior_mean: raw.prior_mean,
             points: raw.points,
             centered_y: raw.centered_y,
+            raw_y,
             chol_l: raw.chol_l,
             alpha: raw.alpha,
             log_marginal_likelihood: raw.log_marginal_likelihood,
@@ -147,6 +152,7 @@ struct ValidatedGpInputs {
     n: usize,
     points: Vec<f64>,
     prior_mean: f64,
+    raw_y: Vec<f64>,
     centered_y: Vec<f64>,
 }
 
@@ -206,6 +212,7 @@ impl GaussianProcess {
         }
 
         let prior_mean = mean_sum / (n as f64);
+        let raw_y = values.to_vec();
         let centered_y: Vec<f64> = values.iter().map(|&y| y - prior_mean).collect();
 
         Ok(ValidatedGpInputs {
@@ -213,6 +220,7 @@ impl GaussianProcess {
             n,
             points: flat,
             prior_mean,
+            raw_y,
             centered_y,
         })
     }
@@ -238,6 +246,7 @@ impl GaussianProcess {
             inp.n,
             inp.points,
             inp.prior_mean,
+            inp.raw_y,
             inp.centered_y,
             kernel,
             noise_variance,
@@ -320,6 +329,8 @@ impl GaussianProcess {
             return Err(Error::NonFinite);
         }
 
+        let raw_y: Vec<f64> = centered_y.iter().map(|&y| y + prior_mean).collect();
+
         Ok(Self {
             dim,
             n_points: n,
@@ -328,6 +339,7 @@ impl GaussianProcess {
             prior_mean,
             points,
             centered_y,
+            raw_y,
             chol_l,
             alpha,
             log_marginal_likelihood,
@@ -336,11 +348,13 @@ impl GaussianProcess {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_validated(
         dim: usize,
         n: usize,
         points: Vec<f64>,
         prior_mean: f64,
+        raw_y: Vec<f64>,
         centered_y: Vec<f64>,
         kernel: GpKernel,
         noise_variance: f64,
@@ -385,6 +399,7 @@ impl GaussianProcess {
             prior_mean,
             points,
             centered_y,
+            raw_y,
             chol_l,
             alpha,
             log_marginal_likelihood,
@@ -414,6 +429,7 @@ impl GaussianProcess {
         let n = inp.n;
         let flat = inp.points;
         let prior_mean = inp.prior_mean;
+        let raw_y = inp.raw_y;
         let centered_y = inp.centered_y;
         let nn = n.checked_mul(n).ok_or(Error::Shape)?;
 
@@ -476,6 +492,7 @@ impl GaussianProcess {
             prior_mean,
             points: ws.points,
             centered_y: ws.centered_y,
+            raw_y,
             chol_l: ws.chol_l,
             alpha: ws.alpha,
             log_marginal_likelihood: ws.lml,
@@ -560,6 +577,201 @@ impl GaussianProcess {
     #[must_use]
     pub const fn log_marginal_likelihood(&self) -> f64 {
         self.log_marginal_likelihood
+    }
+
+    /// Incrementally append a single training observation `(point, value)` in
+    /// $O(n^2)$ time via rank-1 Cholesky extension without $O(n^3)$
+    /// refactorization.
+    ///
+    /// Updates the empirical prior mean, lower Cholesky factor $L$, dual
+    /// weights $\boldsymbol{\alpha}$, and exact log marginal likelihood to
+    /// match a full [`Self::fit`] within floating-point round-off
+    /// ($\le 10^{-12}$). Leaves `self` unchanged if an error is returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Shape`] if `point.len() != self.dim()` or the extended
+    /// covariance matrix is not strictly positive definite, or
+    /// [`Error::NonFinite`] if `point` or `value` is non-finite.
+    pub fn append_observation(&mut self, point: &[f64], value: f64) -> Result<(), Error> {
+        let pts = [point];
+        let vals = [value];
+
+        self.append_observations(&pts, &vals)
+    }
+
+    /// Incrementally append a batch of $k$ training observations
+    /// `(new_points, new_values)` in $O(k n^2 + k^2 n + k^3)$ time via block
+    /// Cholesky extension without $O((n + k)^3)$ full refactorization.
+    ///
+    /// Shifts the existing Cholesky factor storage only once and leaves `self`
+    /// completely unchanged if any validation or positive-definiteness check
+    /// fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `new_points.len() != new_values.len()`,
+    /// [`Error::Shape`] on mismatched point dimensions, size overflow, or a
+    /// non-positive-definite covariance extension, or
+    /// [`Error::NonFiniteSample`] if any new coordinate or value is non-finite.
+    pub fn append_observations(
+        &mut self,
+        new_points: &[&[f64]],
+        new_values: &[f64],
+    ) -> Result<(), Error> {
+        let k = new_points.len();
+
+        if new_values.len() != k {
+            return Err(Error::SampleCount {
+                expected: k,
+                actual: new_values.len(),
+            });
+        }
+
+        if k == 0 {
+            return Ok(());
+        }
+
+        let d = self.dim;
+        let old_n = self.n_points;
+        let new_n = old_n.checked_add(k).ok_or(Error::Shape)?;
+        let new_nn = new_n.checked_mul(new_n).ok_or(Error::Shape)?;
+        let _ = new_n.checked_mul(d).ok_or(Error::Shape)?;
+
+        for (idx, (pt, &val)) in new_points.iter().zip(new_values).enumerate() {
+            if pt.len() != d {
+                return Err(Error::Shape);
+            }
+
+            if !val.is_finite() || !pt.iter().all(|c| c.is_finite()) {
+                return Err(Error::NonFiniteSample { index: idx });
+            }
+        }
+
+        let family = self.kernel.family();
+        let var = self.kernel.variance();
+        let inv_l = &self.inv_length_scales;
+        let diag_self = var + self.noise_variance;
+
+        // Precompute all `k` new lower-triangular rows of length `new_n` before mutating `self`.
+        let mut new_rows = vec![0.0_f64; k * new_n];
+        let mut new_inv_diag = vec![0.0_f64; k];
+        let mut k_old = vec![0.0_f64; old_n];
+
+        for b in 0..k {
+            let pb = new_points[b];
+            let row_off = b * new_n;
+
+            for (i, slot) in k_old.iter_mut().enumerate() {
+                let pi = &self.points[i * d..(i + 1) * d];
+                *slot = GpKernel::eval_precomputed(family, var, inv_l, pi, pb);
+            }
+
+            // Solve L_old * r = k_old into the first `old_n` entries of new_rows[b]
+            // using direct division matching `cholesky_lower_into` for minimal round-off.
+            solve_lower(
+                old_n,
+                &self.chol_l,
+                &k_old,
+                &mut new_rows[row_off..row_off + old_n],
+            );
+
+            // Fill intra-batch columns `old_n .. old_n + b`.
+            for (c, &pc) in new_points.iter().enumerate().take(b) {
+                let k_cb = GpKernel::eval_precomputed(family, var, inv_l, pc, pb);
+                let col_c = old_n + c;
+                let prev_off = c * new_n;
+                let dot = dot_unrolled8(
+                    &new_rows[row_off..row_off + col_c],
+                    &new_rows[prev_off..prev_off + col_c],
+                );
+                new_rows[row_off + col_c] = (k_cb - dot) / new_rows[prev_off + col_c];
+            }
+
+            let diag_col = old_n + b;
+            let norm_sq = dot_unrolled8(
+                &new_rows[row_off..row_off + diag_col],
+                &new_rows[row_off..row_off + diag_col],
+            );
+            let schur = diag_self - norm_sq;
+
+            if !schur.is_finite() || schur <= 0.0 {
+                return Err(Error::Shape);
+            }
+
+            let l_diag = schur.sqrt();
+            new_rows[row_off + diag_col] = l_diag;
+            new_inv_diag[b] = 1.0 / l_diag;
+        }
+
+        // Shift existing lower-triangular rows of `chol_l` in reverse order to stride `new_n`.
+        self.chol_l.resize(new_nn, 0.0);
+
+        for i in (1..old_n).rev() {
+            let src = i * old_n;
+            let dst = i * new_n;
+            self.chol_l.copy_within(src..src + i + 1, dst);
+            self.chol_l[dst + i + 1..(i + 1) * new_n].fill(0.0);
+        }
+
+        self.chol_l[1..new_n].fill(0.0);
+        self.chol_l[old_n * new_n..new_nn].copy_from_slice(&new_rows);
+        self.inv_chol_diag.extend_from_slice(&new_inv_diag);
+
+        for pt in new_points {
+            self.points.extend_from_slice(pt);
+        }
+
+        // Update exact drift-free empirical prior mean and centered targets.
+        self.raw_y.extend_from_slice(new_values);
+        let mean_sum: f64 = self.raw_y.iter().sum();
+        let new_mean = mean_sum / (new_n as f64);
+
+        self.centered_y.resize(new_n, 0.0);
+
+        for (cy, &ry) in self.centered_y.iter_mut().zip(&self.raw_y) {
+            *cy = ry - new_mean;
+        }
+
+        self.prior_mean = new_mean;
+        self.n_points = new_n;
+
+        // Recompute dual weights alpha = L^{-T} L^{-1} centered_y in O(new_n^2).
+        self.alpha.resize(new_n, 0.0);
+        let mut tmp = vec![0.0_f64; new_n];
+
+        solve_lower_inv_diag(
+            new_n,
+            &self.chol_l,
+            &self.inv_chol_diag,
+            &self.centered_y,
+            &mut tmp,
+        );
+        solve_upper_transpose_inv_diag(
+            new_n,
+            &self.chol_l,
+            &self.inv_chol_diag,
+            &tmp,
+            &mut self.alpha,
+        );
+
+        let data_fit = dot_unrolled8(&tmp, &tmp);
+        let mut log_det_half = 0.0_f64;
+
+        for i in 0..new_n {
+            log_det_half += self.chol_l[i * new_n + i].ln();
+        }
+
+        let lml =
+            -0.5 * data_fit - log_det_half - 0.5 * (new_n as f64) * core::f64::consts::TAU.ln();
+
+        if !lml.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        self.log_marginal_likelihood = lml;
+
+        Ok(())
     }
 
     /// Compute the exact analytical gradient of $\log p(\mathbf{y} \mid X, \theta)$

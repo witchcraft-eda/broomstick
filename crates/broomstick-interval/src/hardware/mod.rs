@@ -17,6 +17,8 @@ mod arch;
 #[cfg(test)]
 mod tests;
 
+use broomstick_views::{MatrixView, MatrixViewMut};
+
 use super::{EnclosureScalar, Interval, kernel as k};
 use k::Endpoint;
 
@@ -291,6 +293,27 @@ impl Batch {
         right: &[Interval<F>],
         output: &mut [Interval<F>],
     ) {
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            if F::FRACTION == 23 {
+                if output.len() >= 4 {
+                    // SAFETY: `Batch` holds FPCR upward rounding with gradual underflow;
+                    // NEON is mandatory on all AArch64 targets.
+                    unsafe {
+                        arch::elementwise_f32_neon::<OP, F>(self, left, right, output);
+                    }
+                    return;
+                }
+            } else if output.len() >= 2 {
+                // SAFETY: `Batch` holds FPCR upward rounding with gradual underflow;
+                // NEON is mandatory on all AArch64 targets.
+                unsafe {
+                    arch::elementwise_f64_neon::<OP, F>(self, left, right, output);
+                }
+                return;
+            }
+        }
+
         #[cfg(all(target_arch = "x86_64", not(miri)))]
         {
             if F::FRACTION == 23 {
@@ -340,7 +363,8 @@ impl Batch {
     }
 
     /// Compute `sum + (a * b)` in input order inside this active `Batch` scope,
-    /// keeping the intermediate product in hardware SIMD registers on `x86_64`.
+    /// keeping the intermediate product in hardware SIMD registers on `aarch64`
+    /// and `x86_64`.
     #[inline(always)]
     pub(crate) fn mul_add<F: EnclosureScalar>(
         &self,
@@ -348,12 +372,12 @@ impl Batch {
         a: Interval<F>,
         b: Interval<F>,
     ) -> Interval<F> {
-        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        #[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), not(miri)))]
         if let (Some(s), Some(a), Some(b)) = (sum.bounds, a.bounds, b.bounds)
             && [s.0, s.1, a.0, a.1, b.0, b.1].into_iter().all(k::is_finite)
         {
-            // SAFETY: a private `Batch` token holds MXCSR upward rounding with
-            // gradual underflow; all 6 endpoints are finite binary32/binary64 encodings.
+            // SAFETY: a private `Batch` token holds upward rounding with gradual
+            // underflow; all 6 endpoints are finite binary32/binary64 encodings.
             // Under upward rounding, finite `a * b` can only produce finite or `+inf`
             // (never `-inf` or `NaN`), so `finite + (a * b)` never forms `inf - inf`.
             let bits = unsafe {
@@ -390,6 +414,70 @@ impl Batch {
                 .zip(product.bounds)
                 .map(|(s, p)| self.calculate(s, p, Operation::Add)),
         )
+    }
+
+    /// Compute the enclosing dot product of contiguous slices in exact input order.
+    #[inline(always)]
+    pub(crate) fn dot_slice<F: EnclosureScalar>(
+        &self,
+        left: &[Interval<F>],
+        right: &[Interval<F>],
+    ) -> Interval<F> {
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            if F::FRACTION == 23 {
+                if left.len() >= 4 {
+                    // SAFETY: `Batch` holds FPCR upward rounding with gradual underflow;
+                    // `left.len() == right.len()` was validated by caller.
+                    return unsafe { arch::dot_f32_neon(self, left, right) };
+                }
+            } else if left.len() >= 2 {
+                // SAFETY: `Batch` holds FPCR upward rounding with gradual underflow;
+                // `left.len() == right.len()` was validated by caller.
+                return unsafe { arch::dot_f64_neon(self, left, right) };
+            }
+        }
+
+        left.iter()
+            .zip(right)
+            .fold(Interval::ZERO, |sum, (&a, &b)| self.mul_add(sum, a, b))
+    }
+
+    /// Compute the enclosing matrix product `output = left * right` in exact `k = 0..K` order.
+    #[inline(always)]
+    pub(crate) fn gemm_kernel<F: EnclosureScalar>(
+        &self,
+        left: MatrixView<'_, Interval<F>>,
+        right: MatrixView<'_, Interval<F>>,
+        mut output: MatrixViewMut<'_, Interval<F>>,
+    ) {
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        {
+            if right.ncols() >= 4 && left.ncols() >= 2 {
+                // SAFETY: `Batch` holds FPCR upward rounding with gradual underflow;
+                // dimensions were validated by caller.
+                unsafe {
+                    if F::FRACTION == 23 {
+                        arch::gemm_f32_neon(self, left, right, output);
+                    } else {
+                        arch::gemm_f64_neon(self, left, right, output);
+                    }
+                }
+                return;
+            }
+        }
+
+        for r in 0..left.nrows() {
+            for c in 0..right.ncols() {
+                let mut sum = Interval::ZERO;
+
+                for k in 0..left.ncols() {
+                    sum = self.mul_add(sum, left[(r, k)], right[(k, c)]);
+                }
+
+                output[(r, c)] = sum;
+            }
+        }
     }
 
     #[cfg(feature = "alloc")]

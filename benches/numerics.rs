@@ -773,6 +773,87 @@ fn intervals() {
         let vc = MatrixViewMut::from_row_major(black_box(&mut mat_c), gemm_m, gemm_m).unwrap();
         interval::gemm(va, vb, vc).unwrap();
     });
+    measure("interval/add_into_scalar", LEN, || {
+        for ((&x, &y), o) in black_box(&lhs)
+            .iter()
+            .zip(black_box(&rhs))
+            .zip(black_box(&mut out))
+        {
+            *o = x + y;
+        }
+    });
+    measure("interval/mul_into_scalar", LEN, || {
+        for ((&x, &y), o) in black_box(&lhs)
+            .iter()
+            .zip(black_box(&rhs))
+            .zip(black_box(&mut out))
+        {
+            *o = x * y;
+        }
+    });
+    measure("interval/dot_scalar", LEN, || {
+        black_box(&lhs)
+            .iter()
+            .zip(black_box(&rhs))
+            .fold(Interval::ZERO, |acc, (&x, &y)| acc + x * y)
+    });
+    measure("interval/gemm_16_scalar", gemm_m * gemm_m * gemm_m, || {
+        let va = MatrixView::from_row_major(black_box(&mat_a), gemm_m, gemm_m).unwrap();
+        let vb = MatrixView::from_row_major(black_box(&mat_b), gemm_m, gemm_m).unwrap();
+        let mut vc = MatrixViewMut::from_row_major(black_box(&mut mat_c), gemm_m, gemm_m).unwrap();
+
+        for r in 0..gemm_m {
+            for c in 0..gemm_m {
+                let mut acc = Interval::ZERO;
+
+                for k in 0..gemm_m {
+                    acc += va[(r, k)] * vb[(k, c)];
+                }
+
+                vc[(r, c)] = acc;
+            }
+        }
+    });
+
+    let pvt_d = 500_usize;
+    let pvt_doms: Vec<Interval<f64>> = (0..pvt_d)
+        .map(|i| {
+            let nom = 1.0 + 0.002 * ((i % 25) as f64);
+            Interval::from_bounds(nom - 0.015, nom + 0.015).unwrap()
+        })
+        .collect();
+
+    measure("interval/affine_500d", pvt_d, || {
+        let vars = interval::AffineForm::from_box(black_box(&pvt_doms)).unwrap();
+        let mut s1 = interval::AffineForm::constant(0.0_f64).unwrap();
+        let mut s2 = interval::AffineForm::constant(0.0_f64).unwrap();
+        let mut scratch = interval::AffineForm::constant(0.0_f64).unwrap();
+        let mut sum_buf = interval::AffineForm::constant(0.0_f64).unwrap();
+
+        for (i, v) in vars.iter().enumerate() {
+            let w = 1.0 / (pvt_d as f64) * (1.0 + 0.3 * ((i % 7) as f64 - 3.0) / 3.0);
+            let u = 1.0 / (pvt_d as f64) * (1.0 + 0.2 * (((i * 3) % 5) as f64 - 2.0) / 2.0);
+            v.scale_into(w, &mut scratch).unwrap();
+            s1.add_into(&scratch, &mut sum_buf);
+            core::mem::swap(&mut s1, &mut sum_buf);
+            v.scale_into(u, &mut scratch).unwrap();
+            s2.add_into(&scratch, &mut sum_buf);
+            core::mem::swap(&mut s2, &mut sum_buf);
+        }
+
+        let num = &s1 - &s2.scale(0.85).unwrap();
+        let den = s1.scale(0.01).unwrap().add_interval(Interval::ONE);
+        let t1 = num.div(&den).unwrap();
+        let t2 = s2
+            .scale(0.002)
+            .unwrap()
+            .add_interval(Interval::ONE)
+            .sqrt()
+            .unwrap()
+            .scale(0.25)
+            .unwrap();
+        (&t1 + &t2).interval_bounds()
+    });
 }
 
 fn ehvi() {

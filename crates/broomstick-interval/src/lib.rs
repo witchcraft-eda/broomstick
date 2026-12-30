@@ -13,6 +13,8 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+#[cfg(feature = "alloc")]
+pub mod affine;
 mod batch;
 pub mod conversion;
 #[cfg(feature = "exact")]
@@ -39,6 +41,8 @@ use core::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use kernel as k;
 
+#[cfg(feature = "alloc")]
+pub use affine::{AffineApprox, AffineForm, NoiseAllocator, NoiseId};
 pub use batch::{
     BatchError, add_into, checked_div_into, dot, dot_view, gemm, mul_into, sub_into, sum,
 };
@@ -50,11 +54,15 @@ pub use global_opt::{
 pub use hardware::with_nearest;
 pub use kernel::EnclosureScalar;
 #[cfg(feature = "alloc")]
-pub use multi_taylor::MultiTaylorModel;
+pub use multi_taylor::{
+    HyperbolicCrossTaylorModel, MultiTaylorModel, TruncationPolicy, hyperbolic_cross_count,
+    hyperbolic_cross_index,
+};
 #[cfg(feature = "alloc")]
 pub use ode_flowpipe::{
     FlowCoeff, FlowJet, FlowpipeOptions, FlowpipeResult, FlowpipeSegment, OdeVectorField,
-    integrate_flowpipe,
+    PreconditionedFlowpipeOptions, PreconditioningMode, integrate_flowpipe,
+    integrate_flowpipe_preconditioned, integrate_flowpipe_qr, shrink_wrap_models,
 };
 pub use taylor_model::TaylorModel;
 

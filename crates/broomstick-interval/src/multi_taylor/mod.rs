@@ -17,9 +17,10 @@
 #![forbid(unsafe_code)]
 
 mod elem;
+pub mod hyperbolic;
 #[cfg(feature = "serde")]
 mod serde_impl;
-mod table;
+pub(crate) mod table;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,9 @@ use crate::hardware::Batch;
 use crate::{EnclosureError, EnclosureScalar, Interval, kernel as k};
 
 use elem::int_interval;
+pub use hyperbolic::{
+    HyperbolicCrossTaylorModel, TruncationPolicy, hyperbolic_cross_count, hyperbolic_cross_index,
+};
 pub use table::monomial_count;
 use table::{
     MonomialTable, monomial_index, scale_by_monomial_unit, scale_unit_even, scale_unit_odd,
@@ -298,6 +302,16 @@ impl<F: EnclosureScalar, const D: usize, const ORD: usize> MultiTaylorModel<F, D
     #[inline]
     pub const fn remainder(&self) -> Interval<F> {
         self.remainder
+    }
+
+    #[inline]
+    pub(crate) fn coeffs_mut(&mut self) -> &mut [F] {
+        &mut self.coeffs
+    }
+
+    #[inline]
+    pub(crate) fn set_remainder(&mut self, remainder: Interval<F>) {
+        self.remainder = remainder;
     }
 
     /// Whether every coefficient and the remainder are identically zero.

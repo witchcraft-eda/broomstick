@@ -148,7 +148,15 @@ pub fn dot<F: EnclosureScalar>(
     a: &[Interval<F>],
     b: &[Interval<F>],
 ) -> Result<Interval<F>, ShapeError> {
-    dot_view(VectorView::from_slice(a), VectorView::from_slice(b))
+    lengths(a.len(), b.len())?;
+
+    if a.is_empty() {
+        return Ok(Interval::ZERO);
+    }
+
+    let batch = Batch::new();
+
+    Ok(batch.dot_slice(a, b))
 }
 
 /// Enclosing dot product of strided vectors.
@@ -164,6 +172,11 @@ pub fn dot_view<F: EnclosureScalar>(
 
     if left.is_empty() {
         return Ok(Interval::ZERO);
+    }
+
+    if let (Some(a), Some(b)) = (left.as_slice(), right.as_slice()) {
+        let batch = Batch::new();
+        return Ok(batch.dot_slice(a, b));
     }
 
     let batch = Batch::new();
@@ -182,7 +195,7 @@ pub fn dot_view<F: EnclosureScalar>(
 pub fn gemm<F: EnclosureScalar>(
     left: MatrixView<'_, Interval<F>>,
     right: MatrixView<'_, Interval<F>>,
-    mut output: MatrixViewMut<'_, Interval<F>>,
+    output: MatrixViewMut<'_, Interval<F>>,
 ) -> Result<(), ShapeError> {
     lengths(left.ncols(), right.nrows())?;
 
@@ -200,18 +213,7 @@ pub fn gemm<F: EnclosureScalar>(
     }
 
     let batch = Batch::new();
-
-    for r in 0..left.nrows() {
-        for c in 0..right.ncols() {
-            let mut sum = Interval::ZERO;
-
-            for k in 0..left.ncols() {
-                sum = batch.mul_add(sum, left[(r, k)], right[(k, c)]);
-            }
-
-            output[(r, c)] = sum;
-        }
-    }
+    batch.gemm_kernel(left, right, output);
 
     Ok(())
 }

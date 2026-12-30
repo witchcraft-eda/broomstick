@@ -20,7 +20,15 @@
 use alloc::vec::Vec;
 use core::ops::{Add, Mul, Neg, Sub};
 
+#[path = "flowpipe_precond.rs"]
+mod precond;
+
 use crate::{EnclosureError, Interval, MultiTaylorModel};
+
+pub use precond::{
+    PreconditionedFlowpipeOptions, PreconditioningMode, integrate_flowpipe_preconditioned,
+    integrate_flowpipe_qr, shrink_wrap_models,
+};
 
 /// Scalar coefficient interface supporting verified Picard time-series jets for
 /// both [`Interval<f64>`] (rough enclosures & Lagrange remainders) and

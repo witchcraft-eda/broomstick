@@ -225,6 +225,16 @@ pub(crate) fn norm_l2_f32(values: &[f32]) -> f32 {
     dispatch_wide!(norm_l2_f32(values))
 }
 
+#[inline]
+pub(crate) fn dot2_f64(left: &[f64], right: &[f64]) -> f64 {
+    dispatch_wide!(dot2_f64(left, right))
+}
+
+#[inline]
+pub(crate) fn dot2_f32(left: &[f32], right: &[f32]) -> f32 {
+    dispatch_wide!(dot2_f32(left, right))
+}
+
 pub(crate) mod avx2 {
     use super::*;
 
@@ -1424,5 +1434,193 @@ pub(crate) mod avx2 {
 
             inv_scale * sum_sq_scaled_f32(values, scale).sqrt()
         }
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    #[inline]
+    unsafe fn dot2_step_pd(p: &mut __m256d, s: &mut __m256d, a: __m256d, b: __m256d) {
+        let h = _mm256_mul_pd(a, b);
+        let r = _mm256_fmsub_pd(a, b, h);
+        let np = _mm256_add_pd(*p, h);
+        let v = _mm256_sub_pd(np, *p);
+        let q = _mm256_add_pd(_mm256_sub_pd(*p, _mm256_sub_pd(np, v)), _mm256_sub_pd(h, v));
+
+        *p = np;
+        *s = _mm256_add_pd(*s, _mm256_add_pd(q, r));
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    #[inline]
+    unsafe fn dot2_step_ps(p: &mut __m256, s: &mut __m256, a: __m256, b: __m256) {
+        let h = _mm256_mul_ps(a, b);
+        let r = _mm256_fmsub_ps(a, b, h);
+        let np = _mm256_add_ps(*p, h);
+        let v = _mm256_sub_ps(np, *p);
+        let q = _mm256_add_ps(_mm256_sub_ps(*p, _mm256_sub_ps(np, v)), _mm256_sub_ps(h, v));
+
+        *p = np;
+        *s = _mm256_add_ps(*s, _mm256_add_ps(q, r));
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(crate) unsafe fn dot2_f64(left: &[f64], right: &[f64]) -> f64 {
+        use broomstick_core::compensated::{two_prod, two_sum};
+
+        assert_eq!(left.len(), right.len());
+
+        if left.len() < 16 {
+            return portable::dot2_f64(left, right);
+        }
+
+        let (lc, lr) = left.as_chunks::<8>();
+        let (rc, rr) = right.as_chunks::<8>();
+        let mut ps = [0.0_f64; 8];
+        let mut ss = [0.0_f64; 8];
+
+        // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 8 `f64`s.
+        unsafe {
+            let a0 = _mm256_loadu_pd(lc[0].as_ptr());
+            let b0 = _mm256_loadu_pd(rc[0].as_ptr());
+            let a1 = _mm256_loadu_pd(lc[0].as_ptr().add(4));
+            let b1 = _mm256_loadu_pd(rc[0].as_ptr().add(4));
+
+            let mut p0 = _mm256_mul_pd(a0, b0);
+            let mut s0 = _mm256_fmsub_pd(a0, b0, p0);
+            let mut p1 = _mm256_mul_pd(a1, b1);
+            let mut s1 = _mm256_fmsub_pd(a1, b1, p1);
+
+            for (ac, bc) in lc[1..].iter().zip(&rc[1..]) {
+                let pa = ac.as_ptr();
+                let pb = bc.as_ptr();
+
+                dot2_step_pd(&mut p0, &mut s0, _mm256_loadu_pd(pa), _mm256_loadu_pd(pb));
+                dot2_step_pd(
+                    &mut p1,
+                    &mut s1,
+                    _mm256_loadu_pd(pa.add(4)),
+                    _mm256_loadu_pd(pb.add(4)),
+                );
+            }
+
+            _mm256_storeu_pd(ps.as_mut_ptr(), p0);
+            _mm256_storeu_pd(ps.as_mut_ptr().add(4), p1);
+            _mm256_storeu_pd(ss.as_mut_ptr(), s0);
+            _mm256_storeu_pd(ss.as_mut_ptr().add(4), s1);
+        }
+
+        for k in 0..8 {
+            if !ps[k].is_finite() || !ss[k].is_finite() {
+                return portable::dot2_f64(left, right);
+            }
+        }
+
+        let mut p_acc = ps[0];
+        let mut s_acc = ss[0];
+
+        for k in 1..8 {
+            let (np, q) = two_sum(p_acc, ps[k]);
+            p_acc = np;
+            s_acc += q + ss[k];
+        }
+
+        for (&x, &y) in lr.iter().zip(rr) {
+            let (h, r) = two_prod(x, y);
+            let (p_next, q) = two_sum(p_acc, h);
+
+            if p_next.is_finite() {
+                s_acc += q + r;
+            } else {
+                return portable::dot2_f64(left, right);
+            }
+
+            p_acc = p_next;
+        }
+
+        if !p_acc.is_finite() || !s_acc.is_finite() {
+            return portable::dot2_f64(left, right);
+        }
+
+        p_acc + s_acc
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(crate) unsafe fn dot2_f32(left: &[f32], right: &[f32]) -> f32 {
+        use broomstick_core::compensated::{two_prod, two_sum};
+
+        assert_eq!(left.len(), right.len());
+
+        if left.len() < 32 {
+            return portable::dot2_f32(left, right);
+        }
+
+        let (lc, lr) = left.as_chunks::<16>();
+        let (rc, rr) = right.as_chunks::<16>();
+        let mut ps = [0.0_f32; 16];
+        let mut ss = [0.0_f32; 16];
+
+        // SAFETY: caller guarantees AVX2 + FMA; each chunk holds 16 `f32`s.
+        unsafe {
+            let a0 = _mm256_loadu_ps(lc[0].as_ptr());
+            let b0 = _mm256_loadu_ps(rc[0].as_ptr());
+            let a1 = _mm256_loadu_ps(lc[0].as_ptr().add(8));
+            let b1 = _mm256_loadu_ps(rc[0].as_ptr().add(8));
+
+            let mut p0 = _mm256_mul_ps(a0, b0);
+            let mut s0 = _mm256_fmsub_ps(a0, b0, p0);
+            let mut p1 = _mm256_mul_ps(a1, b1);
+            let mut s1 = _mm256_fmsub_ps(a1, b1, p1);
+
+            for (ac, bc) in lc[1..].iter().zip(&rc[1..]) {
+                let pa = ac.as_ptr();
+                let pb = bc.as_ptr();
+
+                dot2_step_ps(&mut p0, &mut s0, _mm256_loadu_ps(pa), _mm256_loadu_ps(pb));
+                dot2_step_ps(
+                    &mut p1,
+                    &mut s1,
+                    _mm256_loadu_ps(pa.add(8)),
+                    _mm256_loadu_ps(pb.add(8)),
+                );
+            }
+
+            _mm256_storeu_ps(ps.as_mut_ptr(), p0);
+            _mm256_storeu_ps(ps.as_mut_ptr().add(8), p1);
+            _mm256_storeu_ps(ss.as_mut_ptr(), s0);
+            _mm256_storeu_ps(ss.as_mut_ptr().add(8), s1);
+        }
+
+        for k in 0..16 {
+            if !ps[k].is_finite() || !ss[k].is_finite() {
+                return portable::dot2_f32(left, right);
+            }
+        }
+
+        let mut p_acc = ps[0];
+        let mut s_acc = ss[0];
+
+        for k in 1..16 {
+            let (np, q) = two_sum(p_acc, ps[k]);
+            p_acc = np;
+            s_acc += q + ss[k];
+        }
+
+        for (&x, &y) in lr.iter().zip(rr) {
+            let (h, r) = two_prod(x, y);
+            let (p_next, q) = two_sum(p_acc, h);
+
+            if p_next.is_finite() {
+                s_acc += q + r;
+            } else {
+                return portable::dot2_f32(left, right);
+            }
+
+            p_acc = p_next;
+        }
+
+        if !p_acc.is_finite() || !s_acc.is_finite() {
+            return portable::dot2_f32(left, right);
+        }
+
+        p_acc + s_acc
     }
 }

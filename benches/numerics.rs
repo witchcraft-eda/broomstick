@@ -108,6 +108,37 @@ fn slices() {
     measure("sum/dot2_f32", LEN, || {
         dot2(black_box(&single), black_box(&other32)).unwrap()
     });
+    measure("simd/dot2_f64", LEN, || {
+        simd::dot2(black_box(&input), black_box(&other)).unwrap()
+    });
+    measure("simd/dot2_f32", LEN, || {
+        simd::dot2(black_box(&single), black_box(&other32)).unwrap()
+    });
+    measure("sum/dot2_scalar_f64", LEN, || {
+        let mut p = 0.0_f64;
+        let mut s = 0.0_f64;
+
+        for (&x, &y) in black_box(&input).iter().zip(black_box(&other)) {
+            let (h, r) = broomstick::core::compensated::two_prod(x, y);
+            let (np, q) = broomstick::core::compensated::two_sum(p, h);
+            p = np;
+            s += q + r;
+        }
+
+        p + s
+    });
+    measure("sum/acc_sum_f64", LEN, || {
+        broomstick::sum::acc_sum(black_box(&input))
+    });
+    measure("simd/elem_erf_f64", LEN, || {
+        simd::elem::erf_into(black_box(&input), black_box(&mut out)).unwrap();
+    });
+    measure("simd/elem_tanh_sech2_f64", LEN, || {
+        let mut s2 = [0.0_f64; LEN];
+        simd::elem::tanh_sech2_into(black_box(&input), black_box(&mut out), black_box(&mut s2))
+            .unwrap();
+        s2[0]
+    });
     measure("sum/online_stats", LEN, || {
         black_box(&input)
             .iter()

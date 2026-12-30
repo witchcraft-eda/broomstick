@@ -34,7 +34,11 @@ mod x86_64;
 
 mod portable;
 
+pub mod complex;
 pub mod elem;
+pub mod half;
+
+pub use broomstick_sum::{BinnedAccumulator, acc_dot, acc_sum, acc_sum_f32, ozaki};
 
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 use neon as backend;
@@ -87,6 +91,7 @@ trait Kernels: Sized {
     fn sum(src: &[Self]) -> Self;
     fn sum_abs_val(src: &[Self]) -> Self;
     fn dot(a: &[Self], b: &[Self]) -> Self;
+    fn dot2_val(a: &[Self], b: &[Self]) -> Self;
     fn l2_norm(src: &[Self]) -> Self;
 }
 
@@ -104,7 +109,7 @@ macro_rules! kernels {
         $axpy:ident, $axpby:ident, $fma:ident,
         $abs:ident, $clamp:ident, $prefix_sum:ident,
         $finite:ident, $extrema:ident, $max_abs:ident,
-        $sum:ident, $sum_abs:ident, $dot:ident, $norm_l2:ident $(,)?
+        $sum:ident, $sum_abs:ident, $dot:ident, $dot2:ident, $norm_l2:ident $(,)?
     ) => {
         impl SimdScalar for $f {}
 
@@ -180,6 +185,11 @@ macro_rules! kernels {
             }
 
             #[inline]
+            fn dot2_val(a: &[Self], b: &[Self]) -> Self {
+                backend::$dot2(a, b)
+            }
+
+            #[inline]
             fn l2_norm(src: &[Self]) -> Self {
                 backend::$norm_l2(src)
             }
@@ -203,6 +213,7 @@ kernels!(
     sum_blocked_neumaier_f32,
     sum_abs_f32,
     dot_blocked_neumaier_f32,
+    dot2_f32,
     norm_l2_f32,
 );
 
@@ -222,6 +233,7 @@ kernels!(
     sum_blocked_neumaier_f64,
     sum_abs_f64,
     dot_blocked_neumaier_f64,
+    dot2_f64,
     norm_l2_f64,
 );
 
@@ -456,6 +468,21 @@ pub fn sum_abs<F: SimdScalar>(x: &[F]) -> F {
 pub fn dot_blocked_neumaier<F: SimdScalar>(x: &[F], y: &[F]) -> Result<F, LengthMismatch> {
     LengthMismatch::check(x.len(), y.len())?;
     Ok(F::dot(x, y))
+}
+
+/// Vectorized Ogita–Rump–Oishi `Dot2` compensated inner product using hardware FMA
+/// `TwoProd` + `TwoSum` across NEON (`8 × f64` / `16 × f32`), AVX2+FMA, and AVX-512F.
+///
+/// Achieves `~106`-bit effective precision in `f64` (`<= 1 ULP` on ill-conditioned
+/// vectors with condition numbers up to `κ ≈ 10^16`) with zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] if `x` and `y` have different lengths.
+#[inline]
+pub fn dot2<F: SimdScalar>(x: &[F], y: &[F]) -> Result<F, LengthMismatch> {
+    LengthMismatch::check(x.len(), y.len())?;
+    Ok(F::dot2_val(x, y))
 }
 
 /// Overflow/underflow-safe 4-lane compensated Euclidean (`L2`) norm.

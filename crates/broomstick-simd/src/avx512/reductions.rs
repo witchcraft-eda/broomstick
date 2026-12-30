@@ -1025,3 +1025,193 @@ pub(crate) unsafe fn norm_l2_f32(values: &[f32]) -> f32 {
         state.total().sqrt()
     }
 }
+
+#[target_feature(enable = "avx512f,avx2,fma")]
+#[inline]
+unsafe fn dot2_step_zmm_pd(p: &mut __m512d, s: &mut __m512d, a: __m512d, b: __m512d) {
+    let h = _mm512_mul_pd(a, b);
+    let r = _mm512_fmsub_pd(a, b, h);
+    let np = _mm512_add_pd(*p, h);
+    let v = _mm512_sub_pd(np, *p);
+    let q = _mm512_add_pd(_mm512_sub_pd(*p, _mm512_sub_pd(np, v)), _mm512_sub_pd(h, v));
+
+    *p = np;
+    *s = _mm512_add_pd(*s, _mm512_add_pd(q, r));
+}
+
+#[target_feature(enable = "avx512f,avx2,fma")]
+#[inline]
+unsafe fn dot2_step_zmm_ps(p: &mut __m512, s: &mut __m512, a: __m512, b: __m512) {
+    let h = _mm512_mul_ps(a, b);
+    let r = _mm512_fmsub_ps(a, b, h);
+    let np = _mm512_add_ps(*p, h);
+    let v = _mm512_sub_ps(np, *p);
+    let q = _mm512_add_ps(_mm512_sub_ps(*p, _mm512_sub_ps(np, v)), _mm512_sub_ps(h, v));
+
+    *p = np;
+    *s = _mm512_add_ps(*s, _mm512_add_ps(q, r));
+}
+
+#[target_feature(enable = "avx512f,avx2,fma")]
+pub(crate) unsafe fn dot2_f64(left: &[f64], right: &[f64]) -> f64 {
+    use broomstick_core::compensated::{two_prod, two_sum};
+
+    assert_eq!(left.len(), right.len());
+
+    if left.len() < 32 {
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA.
+        return unsafe { super::super::x86_64::avx2::dot2_f64(left, right) };
+    }
+
+    let (lc, lr) = left.as_chunks::<16>();
+    let (rc, rr) = right.as_chunks::<16>();
+    let mut ps = [0.0_f64; 16];
+    let mut ss = [0.0_f64; 16];
+
+    // SAFETY: caller guarantees AVX-512F; each chunk holds 16 `f64`s.
+    unsafe {
+        let a0 = _mm512_loadu_pd(lc[0].as_ptr());
+        let b0 = _mm512_loadu_pd(rc[0].as_ptr());
+        let a1 = _mm512_loadu_pd(lc[0].as_ptr().add(8));
+        let b1 = _mm512_loadu_pd(rc[0].as_ptr().add(8));
+
+        let mut p0 = _mm512_mul_pd(a0, b0);
+        let mut s0 = _mm512_fmsub_pd(a0, b0, p0);
+        let mut p1 = _mm512_mul_pd(a1, b1);
+        let mut s1 = _mm512_fmsub_pd(a1, b1, p1);
+
+        for (ac, bc) in lc[1..].iter().zip(&rc[1..]) {
+            let pa = ac.as_ptr();
+            let pb = bc.as_ptr();
+
+            dot2_step_zmm_pd(&mut p0, &mut s0, _mm512_loadu_pd(pa), _mm512_loadu_pd(pb));
+            dot2_step_zmm_pd(
+                &mut p1,
+                &mut s1,
+                _mm512_loadu_pd(pa.add(8)),
+                _mm512_loadu_pd(pb.add(8)),
+            );
+        }
+
+        _mm512_storeu_pd(ps.as_mut_ptr(), p0);
+        _mm512_storeu_pd(ps.as_mut_ptr().add(8), p1);
+        _mm512_storeu_pd(ss.as_mut_ptr(), s0);
+        _mm512_storeu_pd(ss.as_mut_ptr().add(8), s1);
+    }
+
+    for k in 0..16 {
+        if !ps[k].is_finite() || !ss[k].is_finite() {
+            return super::super::portable::dot2_f64(left, right);
+        }
+    }
+
+    let mut p_acc = ps[0];
+    let mut s_acc = ss[0];
+
+    for k in 1..16 {
+        let (np, q) = two_sum(p_acc, ps[k]);
+        p_acc = np;
+        s_acc += q + ss[k];
+    }
+
+    for (&x, &y) in lr.iter().zip(rr) {
+        let (h, r) = two_prod(x, y);
+        let (p_next, q) = two_sum(p_acc, h);
+
+        if p_next.is_finite() {
+            s_acc += q + r;
+        } else {
+            return super::super::portable::dot2_f64(left, right);
+        }
+
+        p_acc = p_next;
+    }
+
+    if !p_acc.is_finite() || !s_acc.is_finite() {
+        return super::super::portable::dot2_f64(left, right);
+    }
+
+    p_acc + s_acc
+}
+
+#[target_feature(enable = "avx512f,avx2,fma")]
+pub(crate) unsafe fn dot2_f32(left: &[f32], right: &[f32]) -> f32 {
+    use broomstick_core::compensated::{two_prod, two_sum};
+
+    assert_eq!(left.len(), right.len());
+
+    if left.len() < 64 {
+        // SAFETY: caller guarantees AVX-512F + AVX2 + FMA.
+        return unsafe { super::super::x86_64::avx2::dot2_f32(left, right) };
+    }
+
+    let (lc, lr) = left.as_chunks::<32>();
+    let (rc, rr) = right.as_chunks::<32>();
+    let mut ps = [0.0_f32; 32];
+    let mut ss = [0.0_f32; 32];
+
+    // SAFETY: caller guarantees AVX-512F; each chunk holds 32 `f32`s.
+    unsafe {
+        let a0 = _mm512_loadu_ps(lc[0].as_ptr());
+        let b0 = _mm512_loadu_ps(rc[0].as_ptr());
+        let a1 = _mm512_loadu_ps(lc[0].as_ptr().add(16));
+        let b1 = _mm512_loadu_ps(rc[0].as_ptr().add(16));
+
+        let mut p0 = _mm512_mul_ps(a0, b0);
+        let mut s0 = _mm512_fmsub_ps(a0, b0, p0);
+        let mut p1 = _mm512_mul_ps(a1, b1);
+        let mut s1 = _mm512_fmsub_ps(a1, b1, p1);
+
+        for (ac, bc) in lc[1..].iter().zip(&rc[1..]) {
+            let pa = ac.as_ptr();
+            let pb = bc.as_ptr();
+
+            dot2_step_zmm_ps(&mut p0, &mut s0, _mm512_loadu_ps(pa), _mm512_loadu_ps(pb));
+            dot2_step_zmm_ps(
+                &mut p1,
+                &mut s1,
+                _mm512_loadu_ps(pa.add(16)),
+                _mm512_loadu_ps(pb.add(16)),
+            );
+        }
+
+        _mm512_storeu_ps(ps.as_mut_ptr(), p0);
+        _mm512_storeu_ps(ps.as_mut_ptr().add(16), p1);
+        _mm512_storeu_ps(ss.as_mut_ptr(), s0);
+        _mm512_storeu_ps(ss.as_mut_ptr().add(16), s1);
+    }
+
+    for k in 0..32 {
+        if !ps[k].is_finite() || !ss[k].is_finite() {
+            return super::super::portable::dot2_f32(left, right);
+        }
+    }
+
+    let mut p_acc = ps[0];
+    let mut s_acc = ss[0];
+
+    for k in 1..32 {
+        let (np, q) = two_sum(p_acc, ps[k]);
+        p_acc = np;
+        s_acc += q + ss[k];
+    }
+
+    for (&x, &y) in lr.iter().zip(rr) {
+        let (h, r) = two_prod(x, y);
+        let (p_next, q) = two_sum(p_acc, h);
+
+        if p_next.is_finite() {
+            s_acc += q + r;
+        } else {
+            return super::super::portable::dot2_f32(left, right);
+        }
+
+        p_acc = p_next;
+    }
+
+    if !p_acc.is_finite() || !s_acc.is_finite() {
+        return super::super::portable::dot2_f32(left, right);
+    }
+
+    p_acc + s_acc
+}

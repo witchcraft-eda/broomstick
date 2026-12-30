@@ -62,6 +62,14 @@ trait ElemKernels: Sized {
     fn recip_sqrt_slice(src: &[Self], dst: &mut [Self]);
     fn limexp_slice(src: &[Self], dst: &mut [Self], x_max: Self);
     fn softplus_slice(src: &[Self], dst: &mut [Self]);
+    fn exp_expm1_slice(src: &[Self], exp_dst: &mut [Self], expm1_dst: &mut [Self]);
+    fn softplus_sigmoid_slice(src: &[Self], softplus_dst: &mut [Self], sigmoid_dst: &mut [Self]);
+    fn tanh_sech2_slice(src: &[Self], tanh_dst: &mut [Self], sech2_dst: &mut [Self]);
+    fn hypot_slice(x: &[Self], y: &[Self], dst: &mut [Self]);
+    fn atan2_slice(y: &[Self], x: &[Self], dst: &mut [Self]);
+    fn erf_slice(src: &[Self], dst: &mut [Self]);
+    fn normal_cdf_slice(src: &[Self], dst: &mut [Self]);
+    fn normal_inv_cdf_slice(src: &[Self], dst: &mut [Self]);
 }
 
 /// Scalar supported by the vectorized elementary kernels (`f32` and `f64`).
@@ -69,14 +77,16 @@ trait ElemKernels: Sized {
     private_bounds,
     reason = "only checked entry points may invoke the vectorized elementary kernels"
 )]
-pub trait ElemScalar: ElemKernels + Float {}
+pub trait ElemScalar: ElemKernels + crate::SimdScalar + Float {}
 
 macro_rules! impl_elem_scalar {
     (
         $f:ty,
         $exp:ident, $expm1:ident, $ln:ident, $ln_1p:ident,
         $sin_cos:ident, $tanh:ident, $sqrt:ident, $recip_sqrt:ident,
-        $limexp:ident, $softplus:ident $(,)?
+        $limexp:ident, $softplus:ident,
+        $exp_expm1:ident, $softplus_sigmoid:ident, $tanh_sech2:ident,
+        $hypot:ident, $atan2:ident, $erf:ident, $normal_cdf:ident, $normal_inv_cdf:ident $(,)?
     ) => {
         impl ElemScalar for $f {}
 
@@ -130,6 +140,50 @@ macro_rules! impl_elem_scalar {
             fn softplus_slice(src: &[Self], dst: &mut [Self]) {
                 backend::$softplus(src, dst);
             }
+
+            #[inline]
+            fn exp_expm1_slice(src: &[Self], exp_dst: &mut [Self], expm1_dst: &mut [Self]) {
+                backend::$exp_expm1(src, exp_dst, expm1_dst);
+            }
+
+            #[inline]
+            fn softplus_sigmoid_slice(
+                src: &[Self],
+                softplus_dst: &mut [Self],
+                sigmoid_dst: &mut [Self],
+            ) {
+                backend::$softplus_sigmoid(src, softplus_dst, sigmoid_dst);
+            }
+
+            #[inline]
+            fn tanh_sech2_slice(src: &[Self], tanh_dst: &mut [Self], sech2_dst: &mut [Self]) {
+                backend::$tanh_sech2(src, tanh_dst, sech2_dst);
+            }
+
+            #[inline]
+            fn hypot_slice(x: &[Self], y: &[Self], dst: &mut [Self]) {
+                backend::$hypot(x, y, dst);
+            }
+
+            #[inline]
+            fn atan2_slice(y: &[Self], x: &[Self], dst: &mut [Self]) {
+                backend::$atan2(y, x, dst);
+            }
+
+            #[inline]
+            fn erf_slice(src: &[Self], dst: &mut [Self]) {
+                backend::$erf(src, dst);
+            }
+
+            #[inline]
+            fn normal_cdf_slice(src: &[Self], dst: &mut [Self]) {
+                backend::$normal_cdf(src, dst);
+            }
+
+            #[inline]
+            fn normal_inv_cdf_slice(src: &[Self], dst: &mut [Self]) {
+                backend::$normal_inv_cdf(src, dst);
+            }
         }
     };
 }
@@ -146,6 +200,14 @@ impl_elem_scalar!(
     recip_sqrt_f64,
     limexp_f64,
     softplus_f64,
+    exp_expm1_f64,
+    softplus_sigmoid_f64,
+    tanh_sech2_f64,
+    hypot_f64,
+    atan2_f64,
+    erf_f64,
+    normal_cdf_f64,
+    normal_inv_cdf_f64,
 );
 
 impl_elem_scalar!(
@@ -160,6 +222,14 @@ impl_elem_scalar!(
     recip_sqrt_f32,
     limexp_f32,
     softplus_f32,
+    exp_expm1_f32,
+    softplus_sigmoid_f32,
+    tanh_sech2_f32,
+    hypot_f32,
+    atan2_f32,
+    erf_f32,
+    normal_cdf_f32,
+    normal_inv_cdf_f32,
 );
 
 /// Compute `dst[i] = exp(src[i])` to `<= 1 ULP` across all finite inputs.
@@ -303,9 +373,9 @@ pub fn softplus_into<F: ElemScalar>(src: &[F], dst: &mut [F]) -> Result<(), Leng
 
 const FUSED_TILE: usize = 64;
 
-/// Fused vectorized `(exp(x), exp(x) - 1)` writing `exp_dst` and `expm1_dst` simultaneously
-/// with zero heap allocations and `<= 1 ULP` accuracy across the full domain (avoiding
-/// cancellation near zero via `expm1_into` on `|x| < 0.5`).
+/// Register-fused vectorized `(exp(x), exp(x) - 1)` writing `exp_dst` and `expm1_dst`
+/// in a single register pass with zero scratch tile overhead, zero heap allocations,
+/// and `<= 1 ULP` accuracy across the full domain.
 ///
 /// # Errors
 ///
@@ -318,70 +388,13 @@ pub fn exp_expm1_into<F: ElemScalar>(
 ) -> Result<(), LengthMismatch> {
     LengthMismatch::check(src.len(), exp_dst.len())?;
     LengthMismatch::check(src.len(), expm1_dst.len())?;
-
-    let half = F::from_f64(0.5);
-    let one = F::ONE;
-
-    let mut pos = 0usize;
-    while pos < src.len() {
-        let len = (src.len() - pos).min(FUSED_TILE);
-        let s = &src[pos..pos + len];
-        let ed = &mut exp_dst[pos..pos + len];
-        let md = &mut expm1_dst[pos..pos + len];
-
-        let mut any_small = false;
-        let mut all_small = true;
-        for &x in s {
-            if x.abs() < half {
-                any_small = true;
-            } else {
-                all_small = false;
-            }
-        }
-
-        if all_small {
-            F::expm1_slice(s, md);
-            for (e_out, &m_val) in ed.iter_mut().zip(md.iter()) {
-                *e_out = one + m_val;
-            }
-        } else {
-            F::exp_slice(s, ed);
-            for (m_out, &e_val) in md.iter_mut().zip(ed.iter()) {
-                *m_out = e_val - one;
-            }
-
-            if any_small {
-                let mut patch_in = [F::ZERO; FUSED_TILE];
-                let mut patch_idx = [0usize; FUSED_TILE];
-                let mut n_patch = 0usize;
-
-                for (i, &x) in s.iter().enumerate() {
-                    if x.abs() < half {
-                        patch_in[n_patch] = x;
-                        patch_idx[n_patch] = i;
-                        n_patch += 1;
-                    }
-                }
-
-                let mut patch_out = [F::ZERO; FUSED_TILE];
-                F::expm1_slice(&patch_in[..n_patch], &mut patch_out[..n_patch]);
-
-                for k in 0..n_patch {
-                    let i = patch_idx[k];
-                    md[i] = patch_out[k];
-                }
-            }
-        }
-
-        pos += len;
-    }
-
+    F::exp_expm1_slice(src, exp_dst, expm1_dst);
     Ok(())
 }
 
-/// Fused vectorized `(softplus(x), sigmoid(x))` writing
+/// Register-fused vectorized `(softplus(x), sigmoid(x))` writing
 /// `softplus_dst[i] = ln(1 + exp(src[i]))` and `sigmoid_dst[i] = 1 / (1 + exp(-src[i]))`
-/// in a single overflow-free pass (`<= 1 ULP`, zero heap allocations).
+/// in a single register pass with zero scratch tile overhead and zero heap allocations.
 ///
 /// # Errors
 ///
@@ -394,50 +407,13 @@ pub fn softplus_sigmoid_into<F: ElemScalar>(
 ) -> Result<(), LengthMismatch> {
     LengthMismatch::check(src.len(), softplus_dst.len())?;
     LengthMismatch::check(src.len(), sigmoid_dst.len())?;
-
-    let one = F::ONE;
-    let zero = F::ZERO;
-
-    let mut neg_abs = [F::ZERO; FUSED_TILE];
-    let mut en = [F::ZERO; FUSED_TILE];
-    let mut ln1p = [F::ZERO; FUSED_TILE];
-
-    let mut pos = 0usize;
-    while pos < src.len() {
-        let len = (src.len() - pos).min(FUSED_TILE);
-        let s = &src[pos..pos + len];
-        let sp = &mut softplus_dst[pos..pos + len];
-        let sig = &mut sigmoid_dst[pos..pos + len];
-
-        for i in 0..len {
-            neg_abs[i] = -s[i].abs();
-        }
-
-        F::exp_slice(&neg_abs[..len], &mut en[..len]);
-        F::ln_1p_slice(&en[..len], &mut ln1p[..len]);
-
-        for i in 0..len {
-            let x = s[i];
-            let e = en[i];
-            let denom = one + e;
-            if x >= zero {
-                sp[i] = x + ln1p[i];
-                sig[i] = one / denom;
-            } else {
-                sp[i] = ln1p[i];
-                sig[i] = e / denom;
-            }
-        }
-
-        pos += len;
-    }
-
+    F::softplus_sigmoid_slice(src, softplus_dst, sigmoid_dst);
     Ok(())
 }
 
-/// Fused vectorized `(tanh(x), sech^2(x))` accurate to `<= 1 ULP` for both value and
-/// derivative across the full floating-point domain (including deep tails where `1 - tanh(x)^2`
-/// would catastrophically underflow to zero), with zero heap allocations.
+/// Register-fused vectorized `(tanh(x), sech^2(x))` computing both value and derivative
+/// from a single register-resident exponential/Padé evaluation without scratch tile
+/// overhead, preserving `<= 1 ULP` accuracy even in deep tails.
 ///
 /// # Errors
 ///
@@ -450,52 +426,214 @@ pub fn tanh_sech2_into<F: ElemScalar>(
 ) -> Result<(), LengthMismatch> {
     LengthMismatch::check(src.len(), tanh_dst.len())?;
     LengthMismatch::check(src.len(), sech2_dst.len())?;
+    F::tanh_sech2_slice(src, tanh_dst, sech2_dst);
+    Ok(())
+}
 
-    let one = F::ONE;
-    let two = F::from_f64(2.0);
-    let four = F::from_f64(4.0);
+/// Vectorized overflow/underflow-safe Euclidean norm `dst[i] = hypot(x[i], y[i])` (`<= 1 ULP`).
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying `dst` if slice lengths differ.
+#[inline]
+pub fn hypot_into<F: ElemScalar>(x: &[F], y: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(x.len(), y.len())?;
+    LengthMismatch::check(x.len(), dst.len())?;
+    F::hypot_slice(x, y, dst);
+    Ok(())
+}
 
-    let mut neg_2abs = [F::ZERO; FUSED_TILE];
-    let mut en = [F::ZERO; FUSED_TILE];
+/// Vectorized four-quadrant inverse tangent `dst[i] = atan2(y[i], x[i])` (`<= 1 ULP`).
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying `dst` if slice lengths differ.
+#[inline]
+pub fn atan2_into<F: ElemScalar>(y: &[F], x: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(y.len(), x.len())?;
+    LengthMismatch::check(y.len(), dst.len())?;
+    F::atan2_slice(y, x, dst);
+    Ok(())
+}
 
+/// Vectorized error function `dst[i] = erf(src[i])` with zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying `dst` if slice lengths differ.
+#[inline]
+pub fn erf_into<F: ElemScalar>(src: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), dst.len())?;
+    F::erf_slice(src, dst);
+    Ok(())
+}
+
+/// Vectorized standard normal CDF `dst[i] = Φ(src[i]) = 0.5 * erfc(-src[i] / sqrt(2))`.
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying `dst` if slice lengths differ.
+#[inline]
+pub fn normal_cdf_into<F: ElemScalar>(src: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), dst.len())?;
+    F::normal_cdf_slice(src, dst);
+    Ok(())
+}
+
+/// Vectorized standard normal quantile function `dst[i] = Φ^{-1}(src[i])` via Wichura AS241.
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying `dst` if slice lengths differ.
+#[inline]
+pub fn normal_inv_cdf_into<F: ElemScalar>(src: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), dst.len())?;
+    F::normal_inv_cdf_slice(src, dst);
+    Ok(())
+}
+
+/// Vectorized overflow- and underflow-safe `ln(sum_i exp(src[i]))` with zero heap allocations.
+#[must_use]
+pub fn log_sum_exp<F: ElemScalar>(src: &[F]) -> F {
+    if src.is_empty() {
+        return F::NEG_INFINITY;
+    }
+
+    let mut max_val = F::NEG_INFINITY;
+    let mut has_nan = false;
+
+    for &v in src {
+        if v.is_nan() {
+            has_nan = true;
+            break;
+        }
+
+        if v > max_val {
+            max_val = v;
+        }
+    }
+
+    if has_nan {
+        return F::NAN;
+    }
+
+    if max_val.is_infinite() {
+        return max_val;
+    }
+
+    let mut shifted = [F::ZERO; FUSED_TILE];
+    let mut exp_buf = [F::ZERO; FUSED_TILE];
+    let mut sum = 0.0_f64;
+    let mut comp = 0.0_f64;
     let mut pos = 0usize;
+
     while pos < src.len() {
         let len = (src.len() - pos).min(FUSED_TILE);
-        let s = &src[pos..pos + len];
-        let th = &mut tanh_dst[pos..pos + len];
-        let s2 = &mut sech2_dst[pos..pos + len];
+        let chunk = &src[pos..pos + len];
 
-        F::tanh_slice(s, th);
-
-        let mut any_large = false;
         for i in 0..len {
-            let a = s[i].abs();
-            if a > one {
-                any_large = true;
-                neg_2abs[i] = -(two * a);
-            } else {
-                neg_2abs[i] = F::ZERO;
+            shifted[i] = chunk[i] - max_val;
+        }
+
+        F::exp_slice(&shifted[..len], &mut exp_buf[..len]);
+
+        let block_sum = crate::sum_blocked_neumaier(&exp_buf[..len]).to_f64();
+        let t = sum + block_sum;
+
+        if sum.abs() >= block_sum.abs() {
+            comp += (sum - t) + block_sum;
+        } else {
+            comp += (block_sum - t) + sum;
+        }
+
+        sum = t;
+        pos += len;
+    }
+
+    let total = sum + comp;
+    let ln_total = broomstick_core::math::ln_f64(total);
+
+    F::from_f64(max_val.to_f64() + ln_total)
+}
+
+/// Vectorized overflow-safe softmax `dst[i] = exp(src[i] - max) / sum_j exp(src[j] - max)`
+/// with zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`LengthMismatch`] without modifying `dst` if `src.len() != dst.len()`.
+pub fn softmax_into<F: ElemScalar>(src: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), dst.len())?;
+
+    if src.is_empty() {
+        return Ok(());
+    }
+
+    let mut max_val = F::NEG_INFINITY;
+    let mut has_nan = false;
+
+    for &v in src {
+        if v.is_nan() {
+            has_nan = true;
+            break;
+        }
+
+        if v > max_val {
+            max_val = v;
+        }
+    }
+
+    if has_nan {
+        dst.fill(F::NAN);
+        return Ok(());
+    }
+
+    if max_val == F::NEG_INFINITY {
+        dst.fill(F::NAN);
+        return Ok(());
+    }
+
+    if max_val == F::INFINITY {
+        let mut inf_count = 0usize;
+
+        for &v in src {
+            if v == F::INFINITY {
+                inf_count += 1;
             }
         }
 
-        if any_large {
-            F::exp_slice(&neg_2abs[..len], &mut en[..len]);
+        let share = F::from_f64(1.0 / (inf_count as f64));
+
+        for (&s, d) in src.iter().zip(dst.iter_mut()) {
+            *d = if s == F::INFINITY { share } else { F::ZERO };
         }
 
-        for i in 0..len {
-            let x = s[i];
-            if x.is_nan() {
-                s2[i] = x;
-            } else if x.abs() <= one {
-                let t = th[i];
-                s2[i] = (-t).mul_add(t, one);
-            } else {
-                let e = en[i];
-                let denom = one + e;
-                s2[i] = (four * e) / (denom * denom);
-            }
-        }
+        return Ok(());
+    }
 
+    let max_d = max_val.to_f64();
+    crate::affine_into(src, dst, 1.0, -max_d)?;
+
+    // Evaluate exp(src - max) using stack tiles so `dst` can be written in place safely.
+    let mut tile = [F::ZERO; FUSED_TILE];
+    let mut pos = 0usize;
+
+    while pos < dst.len() {
+        let len = (dst.len() - pos).min(FUSED_TILE);
+        tile[..len].copy_from_slice(&dst[pos..pos + len]);
+        F::exp_slice(&tile[..len], &mut dst[pos..pos + len]);
+        pos += len;
+    }
+
+    let sum = crate::sum_blocked_neumaier(dst).to_f64();
+    let inv_sum = 1.0 / sum;
+
+    pos = 0;
+
+    while pos < dst.len() {
+        let len = (dst.len() - pos).min(FUSED_TILE);
+        tile[..len].copy_from_slice(&dst[pos..pos + len]);
+        crate::scale_into(&tile[..len], &mut dst[pos..pos + len], inv_sum)?;
         pos += len;
     }
 

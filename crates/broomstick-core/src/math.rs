@@ -9,9 +9,17 @@
 //! solvers produce bit-identical results across Apple Silicon ARM64 and
 //! AMD/Intel x86_64 (`#![no_std]`, `#![forbid(unsafe_code)]`).
 
-use crate::Arithmetic;
-use crate::compensated::DoubleDouble;
-use crate::no_std_math;
+use crate::compensated::{DD_LN_2, DD_PI, DoubleDouble};
+use crate::scaled::{decompose, scale_pow2};
+use crate::{Arithmetic, Float, One, no_std_math};
+
+const DD_FRAC_PI_2: DoubleDouble =
+    DoubleDouble::new(core::f64::consts::FRAC_PI_2, 6.123_233_995_736_766e-17);
+const DD_LOG2_E: DoubleDouble =
+    DoubleDouble::new(core::f64::consts::LOG2_E, 2.035_527_374_093_103_3e-17);
+const DD_LOG10_E: DoubleDouble =
+    DoubleDouble::new(core::f64::consts::LOG10_E, 1.098_319_650_216_765e-17);
+const LN2_LO3_F64: f64 = 5.707_708_438_416_212e-34;
 
 const EXP_LIMIT_F64: f64 = 708.0;
 const LN2_HI_F64: f64 = f64::from_bits(0x3fe6_2e42_fefa_3800);
@@ -689,10 +697,451 @@ pub fn pow_f64(x: f64, y: f64) -> f64 {
 #[must_use]
 pub fn atan2_f64(y: f64, x: f64) -> f64 {
     if y.is_finite() && x.is_finite() && y != 0.0 && x != 0.0 {
-        return DoubleDouble::from(y).atan2(DoubleDouble::from(x)).rounded();
+        return atan2_dd(DoubleDouble::from(y), DoubleDouble::from(x)).rounded();
     }
 
     no_std_math::f64_atan2(y, x)
+}
+
+#[inline]
+fn atan_dd(val: DoubleDouble) -> DoubleDouble {
+    if val.rounded().is_nan() || val.lo().is_nan() {
+        return DoubleDouble::from(f64::NAN);
+    }
+
+    if val.rounded() == 0.0 && val.lo() == 0.0 {
+        return val;
+    }
+
+    let neg = val.rounded() < 0.0 || (val.rounded() == 0.0 && val.lo() < 0.0);
+    let mut x = val.abs();
+
+    if x.rounded().is_infinite() {
+        return if neg { -DD_FRAC_PI_2 } else { DD_FRAC_PI_2 };
+    }
+
+    let invert = x.rounded() > 1.0;
+
+    if invert {
+        x = DoubleDouble::ONE / x;
+    }
+
+    let mut y = if x.rounded() < 1.0e-10 {
+        let x2 = x * x;
+
+        x * (DoubleDouble::ONE
+            - x2 * (DoubleDouble::ONE / DoubleDouble::from(3.0)
+                - x2 * (DoubleDouble::ONE / DoubleDouble::from(5.0))))
+    } else {
+        // Pure-Rust seed + 1 Newton step in DoubleDouble yields > 104 deterministic bits.
+        let y0 = DoubleDouble::from(no_std_math::f64_atan(x.rounded()));
+        let (s, c) = y0.sin_cos();
+
+        y0 + c * (c * x - s)
+    };
+
+    if invert {
+        y = DD_FRAC_PI_2 - y;
+    }
+
+    if neg { -y } else { y }
+}
+
+#[inline]
+fn atan2_dd(y: DoubleDouble, x: DoubleDouble) -> DoubleDouble {
+    let base = atan_dd(y / x);
+
+    if x.rounded() > 0.0 {
+        base
+    } else if y.rounded() < 0.0 {
+        base - DD_PI
+    } else {
+        base + DD_PI
+    }
+}
+
+/// Cross-ISA deterministic `hypot(x, y) = sqrt(x^2 + y^2)` (`<= 1 ULP`).
+///
+/// Overflow- and underflow-safe across the full IEEE-754 range, returning `+∞` if
+/// either operand is infinite (even if the other is `NaN`).
+#[inline]
+#[must_use]
+pub fn hypot_f64(x: f64, y: f64) -> f64 {
+    if x.is_infinite() || y.is_infinite() {
+        return f64::INFINITY;
+    }
+
+    if x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+
+    if x == 0.0 && y == 0.0 {
+        return 0.0;
+    }
+
+    DoubleDouble::from(x).hypot(DoubleDouble::from(y)).rounded()
+}
+
+/// Cross-ISA deterministic cube root `cbrt(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn cbrt_f64(x: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+
+    let ax = x.abs();
+    let (mut m, mut e) = decompose(ax);
+    let rem = e.rem_euclid(3);
+    e -= rem;
+
+    if rem == 1 {
+        m *= 2.0;
+    } else if rem == 2 {
+        m *= 4.0;
+    }
+
+    // Converge to full 53-bit seed, then execute 1 DoubleDouble Newton refinement (~106 bits).
+    let mut y = 0.7 + 0.2 * m;
+
+    for _ in 0..7 {
+        y = (2.0 * y + m / (y * y)) / 3.0;
+    }
+
+    let yd = DoubleDouble::from(y);
+    let y2 = yd * yd;
+    let refined = yd - (y2 * yd - DoubleDouble::from(m)) / (DoubleDouble::from(3.0) * y2);
+
+    scale_pow2(refined.rounded(), e / 3).copysign(x)
+}
+
+/// Cross-ISA deterministic `exp2(x) = 2^x` (`<= 1 ULP`, exact on integer exponents).
+#[inline]
+#[must_use]
+pub fn exp2_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+
+    if x >= 1024.0 {
+        return f64::INFINITY;
+    }
+
+    if x < -1075.0 {
+        return 0.0;
+    }
+
+    if x == 0.0 {
+        return 1.0;
+    }
+
+    let k = round_nearest_f64(x);
+    let ki = k as i32;
+    let frac = x - k;
+
+    let val = if frac == 0.0 {
+        1.0
+    } else {
+        (DoubleDouble::from(frac) * DD_LN_2).exp().rounded()
+    };
+
+    if ki > 1020 {
+        (val * exp2_normal_i32_f64(ki - 512)) * TWO_POW_POS_512
+    } else if ki < -1020 {
+        (val * exp2_normal_i32_f64(ki + 512)) * TWO_POW_NEG_512
+    } else {
+        val * exp2_normal_i32_f64(ki)
+    }
+}
+
+/// Cross-ISA deterministic `log2(x)` (`<= 1 ULP`, exact on powers of two).
+#[inline]
+#[must_use]
+pub fn log2_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return f64::NAN;
+    }
+
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+
+    if x.is_infinite() {
+        return f64::INFINITY;
+    }
+
+    let (m, e) = decompose(x);
+
+    if m == 1.0 {
+        return f64::from(e);
+    }
+
+    let ln_m = DoubleDouble::from(m).ln();
+
+    (DoubleDouble::from(f64::from(e)) + ln_m * DD_LOG2_E).rounded()
+}
+
+/// Cross-ISA deterministic `log10(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn log10_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return f64::NAN;
+    }
+
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+
+    if x.is_infinite() {
+        return f64::INFINITY;
+    }
+
+    if x == 1.0 {
+        return 0.0;
+    }
+
+    let (m, e) = decompose(x);
+    let ef = f64::from(e);
+    let ln_x = (DoubleDouble::from(m).ln() + DoubleDouble::from(ef) * DD_LN_2)
+        + DoubleDouble::from(ef * LN2_LO3_F64);
+
+    (ln_x * DD_LOG10_E).rounded()
+}
+
+/// Cross-ISA deterministic `atan(x)` (`<= 1 ULP`, pure-Rust deterministic).
+#[inline]
+#[must_use]
+pub fn atan_f64(x: f64) -> f64 {
+    if x.is_nan() || x == 0.0 {
+        return x;
+    }
+
+    if x.is_infinite() {
+        return core::f64::consts::FRAC_PI_2.copysign(x);
+    }
+
+    atan_dd(DoubleDouble::from(x)).rounded()
+}
+
+/// Cross-ISA deterministic `asin(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn asin_f64(x: f64) -> f64 {
+    if x.is_nan() || !(-1.0..=1.0).contains(&x) {
+        return f64::NAN;
+    }
+
+    if x == 0.0 {
+        return x;
+    }
+
+    let ax = x.abs();
+
+    if ax == 1.0 {
+        return core::f64::consts::FRAC_PI_2.copysign(x);
+    }
+
+    if ax < 1.0e-8 {
+        return x;
+    }
+
+    let ad = DoubleDouble::from(ax);
+    let denom = ((DoubleDouble::ONE - ad) * (DoubleDouble::ONE + ad)).sqrt();
+
+    atan_dd(ad / denom).rounded().copysign(x)
+}
+
+/// Cross-ISA deterministic `acos(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn acos_f64(x: f64) -> f64 {
+    if x.is_nan() || !(-1.0..=1.0).contains(&x) {
+        return f64::NAN;
+    }
+
+    if x == 1.0 {
+        return 0.0;
+    }
+
+    if x == -1.0 {
+        return core::f64::consts::PI;
+    }
+
+    if x == 0.0 {
+        return core::f64::consts::FRAC_PI_2;
+    }
+
+    let xd = DoubleDouble::from(x);
+    let s = ((DoubleDouble::ONE - xd) * (DoubleDouble::ONE + xd)).sqrt();
+
+    if x > 0.0 {
+        atan_dd(s / xd).rounded()
+    } else {
+        (DD_PI - atan_dd(s / (-xd))).rounded()
+    }
+}
+
+/// Cross-ISA deterministic `sinh(x)` (`<= 1 ULP`, finite up to `|x| <= 710.47586`).
+#[inline]
+#[must_use]
+pub fn sinh_f64(x: f64) -> f64 {
+    if x.is_nan() || x == 0.0 || x.is_infinite() {
+        return x;
+    }
+
+    let ax = x.abs();
+
+    if ax > 710.475_860_073_944 {
+        return f64::INFINITY.copysign(x);
+    }
+
+    if ax <= 22.0 {
+        let t = DoubleDouble::from(ax).exp_m1();
+        let res = (t + t / (DoubleDouble::ONE + t)).halved();
+
+        return res.rounded().copysign(x);
+    }
+
+    // For |x| > 22: |sinh(x)| == 0.5 * exp(|x|) to > 60 bits.
+    let k = round_nearest_f64(ax * LOG2_E_F64);
+    let ki = k as i32;
+    let r = (DoubleDouble::from(ax) - DoubleDouble::from(k) * DD_LN_2)
+        - DoubleDouble::from(k * LN2_LO3_F64);
+    let val = r.exp().rounded();
+    let half_ki = ki - 1;
+
+    let mag = if half_ki > 1020 {
+        (val * exp2_normal_i32_f64(half_ki - 512)) * TWO_POW_POS_512
+    } else {
+        val * exp2_normal_i32_f64(half_ki)
+    };
+
+    mag.copysign(x)
+}
+
+/// Cross-ISA deterministic `cosh(x)` (`<= 1 ULP`, finite up to `|x| <= 710.47586`).
+#[inline]
+#[must_use]
+pub fn cosh_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+
+    let ax = x.abs();
+
+    if ax == 0.0 {
+        return 1.0;
+    }
+
+    if ax > 710.475_860_073_944 {
+        return f64::INFINITY;
+    }
+
+    if ax <= 22.0 {
+        let e = DoubleDouble::from(ax).exp();
+
+        return (e + DoubleDouble::ONE / e).halved().rounded();
+    }
+
+    let k = round_nearest_f64(ax * LOG2_E_F64);
+    let ki = k as i32;
+    let r = (DoubleDouble::from(ax) - DoubleDouble::from(k) * DD_LN_2)
+        - DoubleDouble::from(k * LN2_LO3_F64);
+    let val = r.exp().rounded();
+    let half_ki = ki - 1;
+
+    if half_ki > 1020 {
+        (val * exp2_normal_i32_f64(half_ki - 512)) * TWO_POW_POS_512
+    } else {
+        val * exp2_normal_i32_f64(half_ki)
+    }
+}
+
+/// Cross-ISA deterministic `asinh(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn asinh_f64(x: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+
+    let ax = x.abs();
+
+    let mag = if ax > 1.0e150 {
+        (DoubleDouble::from(ax).ln() + DD_LN_2).rounded()
+    } else if ax < 2.0 {
+        let ad = DoubleDouble::from(ax);
+        let a2 = ad * ad;
+        let u = ad + a2 / (DoubleDouble::ONE + (DoubleDouble::ONE + a2).sqrt());
+
+        u.ln_1p().rounded()
+    } else {
+        let ad = DoubleDouble::from(ax);
+
+        (ad + (ad * ad + DoubleDouble::ONE).sqrt()).ln().rounded()
+    };
+
+    mag.copysign(x)
+}
+
+/// Cross-ISA deterministic `acosh(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn acosh_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 1.0 {
+        return f64::NAN;
+    }
+
+    if x == 1.0 {
+        return 0.0;
+    }
+
+    if x.is_infinite() {
+        return f64::INFINITY;
+    }
+
+    if x > 1.0e150 {
+        (DoubleDouble::from(x).ln() + DD_LN_2).rounded()
+    } else if x < 2.0 {
+        let t = DoubleDouble::from(x - 1.0);
+        let u = t + (t * DoubleDouble::from(x + 1.0)).sqrt();
+
+        u.ln_1p().rounded()
+    } else {
+        let xd = DoubleDouble::from(x);
+
+        (xd + ((xd - DoubleDouble::ONE) * (xd + DoubleDouble::ONE)).sqrt())
+            .ln()
+            .rounded()
+    }
+}
+
+/// Cross-ISA deterministic `atanh(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn atanh_f64(x: f64) -> f64 {
+    if x.is_nan() || !(-1.0..=1.0).contains(&x) {
+        return f64::NAN;
+    }
+
+    if x == 0.0 {
+        return x;
+    }
+
+    if x == 1.0 {
+        return f64::INFINITY;
+    }
+
+    if x == -1.0 {
+        return f64::NEG_INFINITY;
+    }
+
+    let ax = x.abs();
+    let ad = DoubleDouble::from(ax);
+    let u = ad.shifted(1) / (DoubleDouble::ONE - ad);
+
+    u.ln_1p().halved().rounded().copysign(x)
 }
 
 // ============================================================================
@@ -945,7 +1394,199 @@ pub fn pow_f32(x: f32, y: f32) -> f32 {
 #[inline]
 #[must_use]
 pub fn atan2_f32(y: f32, x: f32) -> f32 {
-    no_std_math::f32_atan2(y, x)
+    atan2_f64(f64::from(y), f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `hypot(x, y)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn hypot_f32(x: f32, y: f32) -> f32 {
+    hypot_f64(f64::from(x), f64::from(y)) as f32
+}
+
+/// Cross-ISA deterministic `cbrt(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn cbrt_f32(x: f32) -> f32 {
+    cbrt_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `exp2(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn exp2_f32(x: f32) -> f32 {
+    exp2_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `log2(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn log2_f32(x: f32) -> f32 {
+    log2_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `log10(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn log10_f32(x: f32) -> f32 {
+    log10_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `atan(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn atan_f32(x: f32) -> f32 {
+    atan_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `asin(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn asin_f32(x: f32) -> f32 {
+    asin_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `acos(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn acos_f32(x: f32) -> f32 {
+    acos_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `sinh(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn sinh_f32(x: f32) -> f32 {
+    sinh_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `cosh(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn cosh_f32(x: f32) -> f32 {
+    cosh_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `asinh(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn asinh_f32(x: f32) -> f32 {
+    asinh_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `acosh(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn acosh_f32(x: f32) -> f32 {
+    acosh_f64(f64::from(x)) as f32
+}
+
+/// Cross-ISA deterministic `atanh(x)` for `f32` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn atanh_f32(x: f32) -> f32 {
+    atanh_f64(f64::from(x)) as f32
+}
+
+/// Overflow-safe two-argument `ln(exp(a) + exp(b))` for `f64`.
+#[inline]
+#[must_use]
+pub fn log_add_exp_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        return f64::NAN;
+    }
+
+    let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+
+    if hi.is_infinite() {
+        return hi;
+    }
+
+    if lo == f64::NEG_INFINITY {
+        return hi;
+    }
+
+    hi + ln_1p_f64(exp_f64(lo - hi))
+}
+
+/// Overflow-safe two-argument `ln(exp(a) + exp(b))` for `f32`.
+#[inline]
+#[must_use]
+pub fn log_add_exp_f32(a: f32, b: f32) -> f32 {
+    log_add_exp_f64(f64::from(a), f64::from(b)) as f32
+}
+
+/// Layer-0 overflow- and underflow-safe `ln(sum_i exp(values[i]))` with Neumaier
+/// compensation and zero heap allocations.
+///
+/// Edge cases:
+/// - Empty slice -> `-∞`.
+/// - Any `NaN` -> `NaN`.
+/// - Any `+∞` (and no `NaN`) -> `+∞`.
+/// - All `-∞` -> `-∞`.
+#[must_use]
+pub fn log_sum_exp<F: Float>(values: &[F]) -> F {
+    if values.is_empty() {
+        return F::NEG_INFINITY;
+    }
+
+    let mut max_val = F::NEG_INFINITY;
+    let mut max_idx = 0usize;
+
+    for (i, &v) in values.iter().enumerate() {
+        if v.is_nan() {
+            return F::NAN;
+        }
+
+        if v > max_val {
+            max_val = v;
+            max_idx = i;
+        }
+    }
+
+    if max_val.is_infinite() {
+        return max_val;
+    }
+
+    // Accumulate sum_{i != max_idx} exp(x_i - max) in f64 with Neumaier compensation,
+    // then add max + ln_1p(sum_other) to avoid exp(0) cancellation when one entry dominates.
+    let max_d = max_val.to_f64();
+    let mut sum = 0.0_f64;
+    let mut comp = 0.0_f64;
+
+    for (i, &v) in values.iter().enumerate() {
+        if i == max_idx {
+            continue;
+        }
+
+        let d = v.to_f64() - max_d;
+
+        if d == f64::NEG_INFINITY {
+            continue;
+        }
+
+        let term = exp_f64(d);
+        let t = sum + term;
+
+        if sum.abs() >= term.abs() {
+            comp += (sum - t) + term;
+        } else {
+            comp += (term - t) + sum;
+        }
+
+        sum = t;
+    }
+
+    let total_other = (sum + comp).max(0.0);
+
+    F::from_f64(max_d + ln_1p_f64(total_other))
+}
+
+/// Layer-0 overflow-safe `ln(exp(a) + exp(b))` for `f32` and `f64`.
+#[inline]
+#[must_use]
+pub fn log_add_exp<F: DeterministicFloat>(a: F, b: F) -> F {
+    a.det_log_add_exp(b)
 }
 
 // ============================================================================
@@ -985,6 +1626,34 @@ pub trait DeterministicFloat: sealed::Sealed + Copy {
     fn det_limexp(self, x_max: Self) -> Self;
     /// Deterministic `softplus(self)`.
     fn det_softplus(self) -> Self;
+    /// Deterministic `hypot(self, other)`.
+    fn det_hypot(self, other: Self) -> Self;
+    /// Deterministic `cbrt(self)`.
+    fn det_cbrt(self) -> Self;
+    /// Deterministic `exp2(self)`.
+    fn det_exp2(self) -> Self;
+    /// Deterministic `log2(self)`.
+    fn det_log2(self) -> Self;
+    /// Deterministic `log10(self)`.
+    fn det_log10(self) -> Self;
+    /// Deterministic `atan(self)`.
+    fn det_atan(self) -> Self;
+    /// Deterministic `asin(self)`.
+    fn det_asin(self) -> Self;
+    /// Deterministic `acos(self)`.
+    fn det_acos(self) -> Self;
+    /// Deterministic `sinh(self)`.
+    fn det_sinh(self) -> Self;
+    /// Deterministic `cosh(self)`.
+    fn det_cosh(self) -> Self;
+    /// Deterministic `asinh(self)`.
+    fn det_asinh(self) -> Self;
+    /// Deterministic `acosh(self)`.
+    fn det_acosh(self) -> Self;
+    /// Deterministic `atanh(self)`.
+    fn det_atanh(self) -> Self;
+    /// Deterministic `ln(exp(self) + exp(other))`.
+    fn det_log_add_exp(self, other: Self) -> Self;
 }
 
 impl DeterministicFloat for f64 {
@@ -1047,6 +1716,76 @@ impl DeterministicFloat for f64 {
     fn det_softplus(self) -> Self {
         softplus_f64(self)
     }
+
+    #[inline]
+    fn det_hypot(self, other: Self) -> Self {
+        hypot_f64(self, other)
+    }
+
+    #[inline]
+    fn det_cbrt(self) -> Self {
+        cbrt_f64(self)
+    }
+
+    #[inline]
+    fn det_exp2(self) -> Self {
+        exp2_f64(self)
+    }
+
+    #[inline]
+    fn det_log2(self) -> Self {
+        log2_f64(self)
+    }
+
+    #[inline]
+    fn det_log10(self) -> Self {
+        log10_f64(self)
+    }
+
+    #[inline]
+    fn det_atan(self) -> Self {
+        atan_f64(self)
+    }
+
+    #[inline]
+    fn det_asin(self) -> Self {
+        asin_f64(self)
+    }
+
+    #[inline]
+    fn det_acos(self) -> Self {
+        acos_f64(self)
+    }
+
+    #[inline]
+    fn det_sinh(self) -> Self {
+        sinh_f64(self)
+    }
+
+    #[inline]
+    fn det_cosh(self) -> Self {
+        cosh_f64(self)
+    }
+
+    #[inline]
+    fn det_asinh(self) -> Self {
+        asinh_f64(self)
+    }
+
+    #[inline]
+    fn det_acosh(self) -> Self {
+        acosh_f64(self)
+    }
+
+    #[inline]
+    fn det_atanh(self) -> Self {
+        atanh_f64(self)
+    }
+
+    #[inline]
+    fn det_log_add_exp(self, other: Self) -> Self {
+        log_add_exp_f64(self, other)
+    }
 }
 
 impl DeterministicFloat for f32 {
@@ -1108,6 +1847,76 @@ impl DeterministicFloat for f32 {
     #[inline]
     fn det_softplus(self) -> Self {
         softplus_f32(self)
+    }
+
+    #[inline]
+    fn det_hypot(self, other: Self) -> Self {
+        hypot_f32(self, other)
+    }
+
+    #[inline]
+    fn det_cbrt(self) -> Self {
+        cbrt_f32(self)
+    }
+
+    #[inline]
+    fn det_exp2(self) -> Self {
+        exp2_f32(self)
+    }
+
+    #[inline]
+    fn det_log2(self) -> Self {
+        log2_f32(self)
+    }
+
+    #[inline]
+    fn det_log10(self) -> Self {
+        log10_f32(self)
+    }
+
+    #[inline]
+    fn det_atan(self) -> Self {
+        atan_f32(self)
+    }
+
+    #[inline]
+    fn det_asin(self) -> Self {
+        asin_f32(self)
+    }
+
+    #[inline]
+    fn det_acos(self) -> Self {
+        acos_f32(self)
+    }
+
+    #[inline]
+    fn det_sinh(self) -> Self {
+        sinh_f32(self)
+    }
+
+    #[inline]
+    fn det_cosh(self) -> Self {
+        cosh_f32(self)
+    }
+
+    #[inline]
+    fn det_asinh(self) -> Self {
+        asinh_f32(self)
+    }
+
+    #[inline]
+    fn det_acosh(self) -> Self {
+        acosh_f32(self)
+    }
+
+    #[inline]
+    fn det_atanh(self) -> Self {
+        atanh_f32(self)
+    }
+
+    #[inline]
+    fn det_log_add_exp(self, other: Self) -> Self {
+        log_add_exp_f32(self, other)
     }
 }
 
@@ -1207,4 +2016,95 @@ pub fn limexp<F: DeterministicFloat>(x: F, x_max: F) -> F {
 #[must_use]
 pub fn softplus<F: DeterministicFloat>(x: F) -> F {
     x.det_softplus()
+}
+
+/// Cross-ISA deterministic `hypot(x, y)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn hypot<F: DeterministicFloat>(x: F, y: F) -> F {
+    x.det_hypot(y)
+}
+
+/// Cross-ISA deterministic `cbrt(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn cbrt<F: DeterministicFloat>(x: F) -> F {
+    x.det_cbrt()
+}
+
+/// Cross-ISA deterministic `exp2(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn exp2<F: DeterministicFloat>(x: F) -> F {
+    x.det_exp2()
+}
+
+/// Cross-ISA deterministic `log2(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn log2<F: DeterministicFloat>(x: F) -> F {
+    x.det_log2()
+}
+
+/// Cross-ISA deterministic `log10(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn log10<F: DeterministicFloat>(x: F) -> F {
+    x.det_log10()
+}
+
+/// Cross-ISA deterministic `atan(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn atan<F: DeterministicFloat>(x: F) -> F {
+    x.det_atan()
+}
+
+/// Cross-ISA deterministic `asin(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn asin<F: DeterministicFloat>(x: F) -> F {
+    x.det_asin()
+}
+
+/// Cross-ISA deterministic `acos(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn acos<F: DeterministicFloat>(x: F) -> F {
+    x.det_acos()
+}
+
+/// Cross-ISA deterministic `sinh(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn sinh<F: DeterministicFloat>(x: F) -> F {
+    x.det_sinh()
+}
+
+/// Cross-ISA deterministic `cosh(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn cosh<F: DeterministicFloat>(x: F) -> F {
+    x.det_cosh()
+}
+
+/// Cross-ISA deterministic `asinh(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn asinh<F: DeterministicFloat>(x: F) -> F {
+    x.det_asinh()
+}
+
+/// Cross-ISA deterministic `acosh(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn acosh<F: DeterministicFloat>(x: F) -> F {
+    x.det_acosh()
+}
+
+/// Cross-ISA deterministic `atanh(x)` (`<= 1 ULP`).
+#[inline]
+#[must_use]
+pub fn atanh<F: DeterministicFloat>(x: F) -> F {
+    x.det_atanh()
 }

@@ -30,8 +30,10 @@ mod dot;
 mod iterator;
 mod normalize;
 mod online;
+pub mod ozaki;
 mod product;
 mod reduction;
+pub mod repro;
 mod scaled;
 mod stats;
 
@@ -44,8 +46,14 @@ pub use dot::{DotWithNorms, ScaledDot, adaptive_dot, dot2, scaled_dot_with_norms
 pub use iterator::SumExt;
 pub use normalize::{NormalizeError, normalization_factors, normalize};
 pub use online::{OnlineCovariance, OnlineStats};
+pub use ozaki::{
+    MAX_CRT_MODULI, OZAKI_II_MODULI, OzakiCrtMeta, OzakiCrtPlan, OzakiError, OzakiHalfMeta,
+    OzakiI8Meta, ozaki_crt_split_i8_into, ozaki_reconstruct_bf16_into, ozaki_reconstruct_f16_into,
+    ozaki_reconstruct_i8_into, ozaki_split_bf16_into, ozaki_split_f16_into, ozaki_split_i8_into,
+};
 pub use product::{ProductAccumulator, ProductElement};
 pub use reduction::{Accuracy, dot, hermitian_sum, norm, norm2, sum};
+pub use repro::{BinnedAccumulator, acc_dot, acc_sum, acc_sum_f32};
 pub use scaled::{ScaledSum, scaled_mean, sum_products};
 pub use stats::{rms, scaled_norm, sum_mapped};
 

@@ -1147,3 +1147,234 @@ pub(crate) fn norm_l2_f32(values: &[f32]) -> f32 {
 
     inv_scale * sum_sq_scaled_f32(values, scale).sqrt()
 }
+
+/// Hardware-FMA branchless NEON `TwoProd` + `TwoSum` step on `float64x2_t`.
+#[inline(always)]
+unsafe fn dot2_step_f64x2(
+    p: &mut float64x2_t,
+    s: &mut float64x2_t,
+    a: float64x2_t,
+    b: float64x2_t,
+) {
+    // SAFETY: NEON FMA is mandatory on AArch64.
+    unsafe {
+        let h = vmulq_f64(a, b);
+        let r = vfmaq_f64(vnegq_f64(h), a, b);
+        let np = vaddq_f64(*p, h);
+        let v = vsubq_f64(np, *p);
+        let q = vaddq_f64(vsubq_f64(*p, vsubq_f64(np, v)), vsubq_f64(h, v));
+
+        *p = np;
+        *s = vaddq_f64(*s, vaddq_f64(q, r));
+    }
+}
+
+/// Hardware-FMA branchless NEON `TwoProd` + `TwoSum` step on `float32x4_t`.
+#[inline(always)]
+unsafe fn dot2_step_f32x4(
+    p: &mut float32x4_t,
+    s: &mut float32x4_t,
+    a: float32x4_t,
+    b: float32x4_t,
+) {
+    // SAFETY: NEON FMA is mandatory on AArch64.
+    unsafe {
+        let h = vmulq_f32(a, b);
+        let r = vfmaq_f32(vnegq_f32(h), a, b);
+        let np = vaddq_f32(*p, h);
+        let v = vsubq_f32(np, *p);
+        let q = vaddq_f32(vsubq_f32(*p, vsubq_f32(np, v)), vsubq_f32(h, v));
+
+        *p = np;
+        *s = vaddq_f32(*s, vaddq_f32(q, r));
+    }
+}
+
+#[inline]
+pub(crate) fn dot2_f64(left: &[f64], right: &[f64]) -> f64 {
+    use broomstick_core::compensated::{two_prod, two_sum};
+
+    assert_eq!(left.len(), right.len());
+
+    if left.len() < 16 {
+        return super::portable::dot2_f64(left, right);
+    }
+
+    let (l_chunks, l_rem) = left.as_chunks::<8>();
+    let (r_chunks, r_rem) = right.as_chunks::<8>();
+    let mut ps = [0.0_f64; 8];
+    let mut ss = [0.0_f64; 8];
+
+    // SAFETY: NEON is mandatory on AArch64; each chunk holds 8 `f64` elements.
+    unsafe {
+        let a0_init = vld1q_f64(l_chunks[0].as_ptr());
+        let b0_init = vld1q_f64(r_chunks[0].as_ptr());
+        let a1_init = vld1q_f64(l_chunks[0].as_ptr().add(2));
+        let b1_init = vld1q_f64(r_chunks[0].as_ptr().add(2));
+        let a2_init = vld1q_f64(l_chunks[0].as_ptr().add(4));
+        let b2_init = vld1q_f64(r_chunks[0].as_ptr().add(4));
+        let a3_init = vld1q_f64(l_chunks[0].as_ptr().add(6));
+        let b3_init = vld1q_f64(r_chunks[0].as_ptr().add(6));
+
+        let mut p0 = vmulq_f64(a0_init, b0_init);
+        let mut s0 = vfmaq_f64(vnegq_f64(p0), a0_init, b0_init);
+        let mut p1 = vmulq_f64(a1_init, b1_init);
+        let mut s1 = vfmaq_f64(vnegq_f64(p1), a1_init, b1_init);
+        let mut p2 = vmulq_f64(a2_init, b2_init);
+        let mut s2 = vfmaq_f64(vnegq_f64(p2), a2_init, b2_init);
+        let mut p3 = vmulq_f64(a3_init, b3_init);
+        let mut s3 = vfmaq_f64(vnegq_f64(p3), a3_init, b3_init);
+
+        for (ac, bc) in l_chunks[1..].iter().zip(&r_chunks[1..]) {
+            let pa = ac.as_ptr();
+            let pb = bc.as_ptr();
+
+            dot2_step_f64x2(&mut p0, &mut s0, vld1q_f64(pa), vld1q_f64(pb));
+            dot2_step_f64x2(&mut p1, &mut s1, vld1q_f64(pa.add(2)), vld1q_f64(pb.add(2)));
+            dot2_step_f64x2(&mut p2, &mut s2, vld1q_f64(pa.add(4)), vld1q_f64(pb.add(4)));
+            dot2_step_f64x2(&mut p3, &mut s3, vld1q_f64(pa.add(6)), vld1q_f64(pb.add(6)));
+        }
+
+        vst1q_f64(ps.as_mut_ptr(), p0);
+        vst1q_f64(ps.as_mut_ptr().add(2), p1);
+        vst1q_f64(ps.as_mut_ptr().add(4), p2);
+        vst1q_f64(ps.as_mut_ptr().add(6), p3);
+        vst1q_f64(ss.as_mut_ptr(), s0);
+        vst1q_f64(ss.as_mut_ptr().add(2), s1);
+        vst1q_f64(ss.as_mut_ptr().add(4), s2);
+        vst1q_f64(ss.as_mut_ptr().add(6), s3);
+    }
+
+    for k in 0..8 {
+        if !ps[k].is_finite() || !ss[k].is_finite() {
+            return super::portable::dot2_f64(left, right);
+        }
+    }
+
+    let (p01, q01) = two_sum(ps[0], ps[1]);
+    let (p23, q23) = two_sum(ps[2], ps[3]);
+    let (p45, q45) = two_sum(ps[4], ps[5]);
+    let (p67, q67) = two_sum(ps[6], ps[7]);
+
+    let (p03, q03) = two_sum(p01, p23);
+    let (p47, q47) = two_sum(p45, p67);
+    let (mut p_acc, q_all) = two_sum(p03, p47);
+
+    let s_lanes = ((ss[0] + ss[1]) + (ss[2] + ss[3])) + ((ss[4] + ss[5]) + (ss[6] + ss[7]));
+    let q_lanes = ((q01 + q23) + (q45 + q67)) + ((q03 + q47) + q_all);
+    let mut s_acc = s_lanes + q_lanes;
+
+    for (&x, &y) in l_rem.iter().zip(r_rem) {
+        let (h, r) = two_prod(x, y);
+        let (p_next, q) = two_sum(p_acc, h);
+
+        if p_next.is_finite() {
+            s_acc += q + r;
+        } else {
+            return super::portable::dot2_f64(left, right);
+        }
+
+        p_acc = p_next;
+    }
+
+    if !p_acc.is_finite() || !s_acc.is_finite() {
+        return super::portable::dot2_f64(left, right);
+    }
+
+    p_acc + s_acc
+}
+
+#[inline]
+pub(crate) fn dot2_f32(left: &[f32], right: &[f32]) -> f32 {
+    use broomstick_core::compensated::{two_prod, two_sum};
+
+    assert_eq!(left.len(), right.len());
+
+    if left.len() < 32 {
+        return super::portable::dot2_f32(left, right);
+    }
+
+    let (l_chunks, l_rem) = left.as_chunks::<16>();
+    let (r_chunks, r_rem) = right.as_chunks::<16>();
+    let mut ps = [0.0_f32; 16];
+    let mut ss = [0.0_f32; 16];
+
+    // SAFETY: NEON is mandatory on AArch64; each chunk holds 16 `f32` elements.
+    unsafe {
+        let a0_init = vld1q_f32(l_chunks[0].as_ptr());
+        let b0_init = vld1q_f32(r_chunks[0].as_ptr());
+        let a1_init = vld1q_f32(l_chunks[0].as_ptr().add(4));
+        let b1_init = vld1q_f32(r_chunks[0].as_ptr().add(4));
+        let a2_init = vld1q_f32(l_chunks[0].as_ptr().add(8));
+        let b2_init = vld1q_f32(r_chunks[0].as_ptr().add(8));
+        let a3_init = vld1q_f32(l_chunks[0].as_ptr().add(12));
+        let b3_init = vld1q_f32(r_chunks[0].as_ptr().add(12));
+
+        let mut p0 = vmulq_f32(a0_init, b0_init);
+        let mut s0 = vfmaq_f32(vnegq_f32(p0), a0_init, b0_init);
+        let mut p1 = vmulq_f32(a1_init, b1_init);
+        let mut s1 = vfmaq_f32(vnegq_f32(p1), a1_init, b1_init);
+        let mut p2 = vmulq_f32(a2_init, b2_init);
+        let mut s2 = vfmaq_f32(vnegq_f32(p2), a2_init, b2_init);
+        let mut p3 = vmulq_f32(a3_init, b3_init);
+        let mut s3 = vfmaq_f32(vnegq_f32(p3), a3_init, b3_init);
+
+        for (ac, bc) in l_chunks[1..].iter().zip(&r_chunks[1..]) {
+            let pa = ac.as_ptr();
+            let pb = bc.as_ptr();
+
+            dot2_step_f32x4(&mut p0, &mut s0, vld1q_f32(pa), vld1q_f32(pb));
+            dot2_step_f32x4(&mut p1, &mut s1, vld1q_f32(pa.add(4)), vld1q_f32(pb.add(4)));
+            dot2_step_f32x4(&mut p2, &mut s2, vld1q_f32(pa.add(8)), vld1q_f32(pb.add(8)));
+            dot2_step_f32x4(
+                &mut p3,
+                &mut s3,
+                vld1q_f32(pa.add(12)),
+                vld1q_f32(pb.add(12)),
+            );
+        }
+
+        vst1q_f32(ps.as_mut_ptr(), p0);
+        vst1q_f32(ps.as_mut_ptr().add(4), p1);
+        vst1q_f32(ps.as_mut_ptr().add(8), p2);
+        vst1q_f32(ps.as_mut_ptr().add(12), p3);
+        vst1q_f32(ss.as_mut_ptr(), s0);
+        vst1q_f32(ss.as_mut_ptr().add(4), s1);
+        vst1q_f32(ss.as_mut_ptr().add(8), s2);
+        vst1q_f32(ss.as_mut_ptr().add(12), s3);
+    }
+
+    for k in 0..16 {
+        if !ps[k].is_finite() || !ss[k].is_finite() {
+            return super::portable::dot2_f32(left, right);
+        }
+    }
+
+    let mut p_acc = ps[0];
+    let mut s_acc = ss[0];
+
+    for k in 1..16 {
+        let (np, q) = two_sum(p_acc, ps[k]);
+        p_acc = np;
+        s_acc += q + ss[k];
+    }
+
+    for (&x, &y) in l_rem.iter().zip(r_rem) {
+        let (h, r) = two_prod(x, y);
+        let (p_next, q) = two_sum(p_acc, h);
+
+        if p_next.is_finite() {
+            s_acc += q + r;
+        } else {
+            return super::portable::dot2_f32(left, right);
+        }
+
+        p_acc = p_next;
+    }
+
+    if !p_acc.is_finite() || !s_acc.is_finite() {
+        return super::portable::dot2_f32(left, right);
+    }
+
+    p_acc + s_acc
+}

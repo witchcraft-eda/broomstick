@@ -266,10 +266,18 @@ fn dot2_scalar<F: Float>(a: &[F], b: &[F]) -> F {
     if p.is_finite() { p + s } else { p }
 }
 
+#[inline(always)]
+fn two_prod_fast<F: Float>(a: F, b: F) -> (F, F) {
+    let p = a * b;
+    let r = Arithmetic::mul_add(a, b, -p);
+
+    (p, r)
+}
+
 /// Compensated real dot product using the Ogita–Rump–Oishi `Dot2` algorithm.
 ///
-/// Applies error-free [`two_prod`] and [`two_sum`] transforms across 4-way
-/// unrolled independent compensated accumulators with zero heap allocations,
+/// Applies branchless error-free `TwoProd` (hardware FMA) and `TwoSum` transforms
+/// across 8-way unrolled independent compensated lanes with zero heap allocations,
 /// achieving effectively double working precision (`~106` bits for `f64`,
 /// `~48` bits for `f32`) and recovering full scalar accuracy on
 /// ill-conditioned inner products up to condition numbers `κ ≈ 10^16` (in `f64`).
@@ -284,73 +292,67 @@ fn dot2_scalar<F: Float>(a: &[F], b: &[F]) -> F {
 pub fn dot2<F: Float>(a: &[F], b: &[F]) -> Result<F, LengthMismatch> {
     LengthMismatch::check(a.len(), b.len())?;
 
-    if a.len() < 8 {
+    if a.len() < 16 {
         return Ok(dot2_scalar(a, b));
     }
 
-    let (a_chunks, a_rem) = a.as_chunks::<4>();
-    let (b_chunks, b_rem) = b.as_chunks::<4>();
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
 
-    let (mut p0, mut s0) = two_prod(a_chunks[0][0], b_chunks[0][0]);
-    let (mut p1, mut s1) = two_prod(a_chunks[0][1], b_chunks[0][1]);
-    let (mut p2, mut s2) = two_prod(a_chunks[0][2], b_chunks[0][2]);
-    let (mut p3, mut s3) = two_prod(a_chunks[0][3], b_chunks[0][3]);
+    let mut p = [F::ZERO; 8];
+    let mut s = [F::ZERO; 8];
+
+    for lane in 0..8 {
+        let (h, r) = two_prod_fast(a_chunks[0][lane], b_chunks[0][lane]);
+        p[lane] = h;
+        s[lane] = r;
+    }
 
     for (ac, bc) in a_chunks[1..].iter().zip(&b_chunks[1..]) {
-        let (h0, r0) = two_prod(ac[0], bc[0]);
-        let (h1, r1) = two_prod(ac[1], bc[1]);
-        let (h2, r2) = two_prod(ac[2], bc[2]);
-        let (h3, r3) = two_prod(ac[3], bc[3]);
+        for lane in 0..8 {
+            let (h, r) = two_prod_fast(ac[lane], bc[lane]);
+            let (np, q) = two_sum(p[lane], h);
 
-        let (np0, q0) = two_sum(p0, h0);
-        let (np1, q1) = two_sum(p1, h1);
-        let (np2, q2) = two_sum(p2, h2);
-        let (np3, q3) = two_sum(p3, h3);
-
-        p0 = np0;
-        p1 = np1;
-        p2 = np2;
-        p3 = np3;
-
-        s0 += q0 + r0;
-        s1 += q1 + r1;
-        s2 += q2 + r2;
-        s3 += q3 + r3;
+            p[lane] = np;
+            s[lane] += q + r;
+        }
     }
 
-    if !(p0.is_finite()
-        && p1.is_finite()
-        && p2.is_finite()
-        && p3.is_finite()
-        && s0.is_finite()
-        && s1.is_finite()
-        && s2.is_finite()
-        && s3.is_finite())
-    {
-        return Ok(dot2_scalar(a, b));
+    for lane in 0..8 {
+        if !p[lane].is_finite() || !s[lane].is_finite() {
+            return Ok(dot2_scalar(a, b));
+        }
     }
 
-    let (p01, q01) = two_sum(p0, p1);
-    let (p23, q23) = two_sum(p2, p3);
-    let (mut p, q_all) = two_sum(p01, p23);
-    let mut s = ((s0 + s1) + (s2 + s3)) + ((q01 + q23) + q_all);
+    let (p01, q01) = two_sum(p[0], p[1]);
+    let (p23, q23) = two_sum(p[2], p[3]);
+    let (p45, q45) = two_sum(p[4], p[5]);
+    let (p67, q67) = two_sum(p[6], p[7]);
+
+    let (p03, q03) = two_sum(p01, p23);
+    let (p47, q47) = two_sum(p45, p67);
+    let (mut p_acc, q_all) = two_sum(p03, p47);
+
+    let s_lanes = ((s[0] + s[1]) + (s[2] + s[3])) + ((s[4] + s[5]) + (s[6] + s[7]));
+    let q_lanes = ((q01 + q23) + (q45 + q67)) + ((q03 + q47) + q_all);
+    let mut s_acc = s_lanes + q_lanes;
 
     for (&x, &y) in a_rem.iter().zip(b_rem) {
         let (h, r) = two_prod(x, y);
-        let (p_next, q) = two_sum(p, h);
+        let (p_next, q) = two_sum(p_acc, h);
 
         if p_next.is_finite() {
-            s += q + r;
+            s_acc += q + r;
         } else {
             return Ok(dot2_scalar(a, b));
         }
 
-        p = p_next;
+        p_acc = p_next;
     }
 
-    if !p.is_finite() || !s.is_finite() {
+    if !p_acc.is_finite() || !s_acc.is_finite() {
         return Ok(dot2_scalar(a, b));
     }
 
-    Ok(p + s)
+    Ok(p_acc + s_acc)
 }

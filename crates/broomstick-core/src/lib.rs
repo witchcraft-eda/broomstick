@@ -21,6 +21,7 @@ extern crate std;
 pub mod checked;
 pub mod compensated;
 mod field;
+pub mod givens;
 mod identity;
 #[cfg(kani)]
 mod kani_proofs;
@@ -37,7 +38,9 @@ pub mod ticks;
 
 pub use compensated::{DoubleDouble, DoubleSingle};
 pub use field::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, Real, Scalar};
+pub use givens::GivensRotation;
 pub use identity::{One, Zero};
+pub use math::{log_add_exp, log_sum_exp};
 pub use product::ProductBounds;
 pub use scaled::Scaled;
 

@@ -12,7 +12,12 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
-use crate::math::{atan2_f64, exp_f64, ln_f64, sin_cos_f64, sqrt_f64};
+use crate::compensated::two_prod;
+use crate::math::{
+    atan2_f64, cosh_f64, exp_f64, hypot_f64, ln_1p_f64, ln_f64, sin_cos_f64, sinh_f64, sqrt_f64,
+};
+use crate::scaled::scale_pow2;
+use crate::{Arithmetic, DoubleDouble, One};
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
 use crate::{Elementary as _, Float as _};
@@ -83,18 +88,7 @@ impl ComplexF64 {
     #[inline]
     #[must_use]
     pub fn abs(self) -> f64 {
-        let a = self.re.abs();
-        let b = self.im.abs();
-        let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
-
-        if hi == 0.0 {
-            0.0
-        } else if !hi.is_finite() {
-            hi
-        } else {
-            let r = lo / hi;
-            hi * sqrt_f64(1.0 + r * r)
-        }
+        hypot_f64(self.re, self.im)
     }
 
     /// Principal argument $\arg(z) \in (-\pi, \pi]$.
@@ -104,41 +98,201 @@ impl ComplexF64 {
         atan2_f64(self.im, self.re)
     }
 
-    /// Complex exponential $e^z$.
+    /// Overflow-safe complex exponential $e^z$ preserving C99 Annex G special values
+    /// and avoiding spurious `∞ * 0 = NaN` or premature overflow when `Re(z) > 709`.
     #[inline]
     #[must_use]
     pub fn exp(self) -> Self {
-        let er = exp_f64(self.re);
-        let (s, c) = sin_cos_f64(self.im);
-        Self::new(er * c, er * s)
+        let (x, y) = (self.re, self.im);
+
+        if y == 0.0 {
+            return Self::new(exp_f64(x), y);
+        }
+
+        if x.is_nan() || y.is_nan() {
+            if x == f64::NEG_INFINITY {
+                return Self::ZERO;
+            }
+
+            if x == f64::INFINITY {
+                return Self::new(f64::INFINITY, f64::NAN);
+            }
+
+            return Self::NAN;
+        }
+
+        if !y.is_finite() {
+            if x == f64::NEG_INFINITY {
+                return Self::ZERO;
+            }
+
+            return Self::NAN;
+        }
+
+        let (s, c) = sin_cos_f64(y);
+
+        if !x.is_finite() {
+            return if x > 0.0 {
+                let re = if c == 0.0 {
+                    0.0_f64.copysign(c)
+                } else {
+                    f64::INFINITY.copysign(c)
+                };
+                let im = if s == 0.0 {
+                    0.0_f64.copysign(s)
+                } else {
+                    f64::INFINITY.copysign(s)
+                };
+                Self::new(re, im)
+            } else {
+                Self::new(0.0_f64.copysign(c), 0.0_f64.copysign(s))
+            };
+        }
+
+        if (-708.0..=708.0).contains(&x) {
+            let er = exp_f64(x);
+            return Self::new(er * c, er * s);
+        }
+
+        // Exact power-of-two binary scaling prevents premature overflow for 708 < x < 1455
+        // and avoids double rounding in the subnormal tail for x < -708.
+        let (mant, k) = exp_split_pow2(x);
+        let re = if c == 0.0 {
+            0.0_f64.copysign(c)
+        } else {
+            scale_pow2(mant * c, k)
+        };
+        let im = if s == 0.0 {
+            0.0_f64.copysign(s)
+        } else {
+            scale_pow2(mant * s, k)
+        };
+
+        Self::new(re, im)
     }
 
     /// Principal complex logarithm $\ln(z) = \ln|z| + i \arg(z)$.
+    ///
+    /// Hardened against overflow when $|z| > \text{f64::MAX}$ and catastrophic
+    /// cancellation near the unit circle $|z| \approx 1$ using `DoubleDouble` + `ln_1p`.
     #[inline]
     #[must_use]
     pub fn ln(self) -> Self {
-        Self::new(ln_f64(self.abs()), self.arg())
+        let a = self.re.abs();
+        let b = self.im.abs();
+        let arg = self.arg();
+
+        if a.is_infinite() || b.is_infinite() {
+            return Self::new(f64::INFINITY, arg);
+        }
+
+        if a.is_nan() || b.is_nan() {
+            return Self::new(f64::NAN, arg);
+        }
+
+        let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+
+        if hi == 0.0 {
+            return Self::new(f64::NEG_INFINITY, arg);
+        }
+
+        // Near the unit circle |z| ≈ 1: compute |z|^2 - 1 without cancellation via DoubleDouble.
+        if (0.5..=1.5).contains(&hi) {
+            let (h2_hi, h2_lo) = two_prod(hi, hi);
+            let (l2_hi, l2_lo) = two_prod(lo, lo);
+            let norm_m1 = (DoubleDouble::new(h2_hi, h2_lo) - DoubleDouble::ONE)
+                + DoubleDouble::new(l2_hi, l2_lo);
+            let d = norm_m1.rounded();
+
+            if d.abs() < 0.75 {
+                let ln_abs = 0.5 * ln_1p_f64(d) + 0.5 * norm_m1.lo() / (1.0 + d);
+                return Self::new(ln_abs, arg);
+            }
+        }
+
+        // Extreme magnitudes: avoid overflow in hypot(a, b) when hi > f64::MAX / sqrt(2)
+        // and avoid underflow when hi is subnormal.
+        if hi > 1.0e150 || hi < 1.0e-150 {
+            let r = lo / hi;
+            let ln_abs = ln_f64(hi) + 0.5 * ln_1p_f64(r * r);
+            return Self::new(ln_abs, arg);
+        }
+
+        Self::new(ln_f64(hypot_f64(hi, lo)), arg)
     }
 
     /// Principal complex square root $\sqrt{z}$ with $\operatorname{Re}(\sqrt{z}) \ge 0$.
+    ///
+    /// Hardened against overflow for `Re(z) < -f64::MAX / 2` and `|z| > f64::MAX`,
+    /// as well as subnormal precision loss near zero.
     #[inline]
     #[must_use]
     pub fn sqrt(self) -> Self {
-        let r = self.abs();
+        let (x, y) = (self.re, self.im);
 
-        if r == 0.0 {
-            return Self::ZERO;
+        if y.is_infinite() {
+            return Self::new(f64::INFINITY, y);
         }
 
-        if self.re >= 0.0 {
-            let u = sqrt_f64(f64::midpoint(r, self.re));
-            let v = self.im / (2.0 * u);
+        if x.is_infinite() {
+            if x.is_sign_negative() {
+                let re = if y.is_nan() { f64::NAN } else { 0.0 };
+                let im = if y.is_nan() {
+                    f64::INFINITY
+                } else {
+                    f64::INFINITY.copysign(y)
+                };
+                return Self::new(re, im);
+            }
+
+            return Self::new(
+                f64::INFINITY,
+                if y.is_nan() {
+                    f64::NAN
+                } else {
+                    0.0_f64.copysign(y)
+                },
+            );
+        }
+
+        if x.is_nan() || y.is_nan() {
+            return Self::NAN;
+        }
+
+        if x == 0.0 && y == 0.0 {
+            return Self::new(0.0, y);
+        }
+
+        let ax = x.abs();
+        let ay = y.abs();
+        let peak = ax.max(ay);
+
+        // Exact power-of-two prescaling keeps hypot(xs, ys) + |xs| strictly in normal range.
+        let (xs, ys, post_exp) = if peak >= f64::from_bits((1023 + 500) << 52) {
+            (scale_pow2(x, -4), scale_pow2(y, -4), 2)
+        } else if peak < f64::from_bits((1023 - 500) << 52) {
+            (scale_pow2(x, 600), scale_pow2(y, 600), -300)
+        } else {
+            (x, y, 0)
+        };
+
+        let r = hypot_f64(xs, ys);
+
+        let (u, v) = if xs >= 0.0 {
+            let u = sqrt_f64(f64::midpoint(r, xs));
+            let v = ys / (2.0 * u);
+            (u, v)
+        } else {
+            let v_mag = sqrt_f64(f64::midpoint(r, -xs));
+            let v = v_mag.copysign(ys);
+            let u = (ys / (2.0 * v)).abs();
+            (u, v)
+        };
+
+        if post_exp == 0 {
             Self::new(u, v)
         } else {
-            let v_mag = sqrt_f64(0.5 * (r - self.re));
-            let v = if self.im < 0.0 { -v_mag } else { v_mag };
-            let u = self.im / (2.0 * v);
-            Self::new(u.abs(), v)
+            Self::new(scale_pow2(u, post_exp), scale_pow2(v, post_exp))
         }
     }
 
@@ -186,45 +340,187 @@ impl ComplexF64 {
         Self::new(c, s)
     }
 
-    /// Complex sine $\sin(z)$.
+    /// Overflow- and cancellation-safe complex sine $\sin(z)$.
     #[inline]
     #[must_use]
     pub fn sin(self) -> Self {
-        let (sr, cr) = sin_cos_f64(self.re);
-        let ep = exp_f64(self.im);
-        let em = exp_f64(-self.im);
-        Self::new(sr * 0.5 * (ep + em), cr * 0.5 * (ep - em))
+        // sin(x + i y) = -i * sinh(-y + i x) = (sin(x)*cosh(y), cos(x)*sinh(y))
+        let h = Self::new(self.im, self.re).sinh();
+        Self::new(h.im, h.re)
     }
 
-    /// Complex cosine $\cos(z)$.
+    /// Overflow- and cancellation-safe complex cosine $\cos(z)$.
     #[inline]
     #[must_use]
     pub fn cos(self) -> Self {
-        let (sr, cr) = sin_cos_f64(self.re);
-        let ep = exp_f64(self.im);
-        let em = exp_f64(-self.im);
-        Self::new(cr * 0.5 * (ep + em), -sr * 0.5 * (ep - em))
+        // cos(x + i y) = cosh(-y + i x) = (cos(x)*cosh(y), -sin(x)*sinh(y))
+        Self::new(-self.im, self.re).cosh()
     }
 
-    /// Complex hyperbolic sine $\sinh(z)$.
+    /// Overflow- and cancellation-safe complex hyperbolic sine $\sinh(z)$.
     #[inline]
     #[must_use]
     pub fn sinh(self) -> Self {
-        let (si, ci) = sin_cos_f64(self.im);
-        let ep = exp_f64(self.re);
-        let em = exp_f64(-self.re);
-        Self::new(0.5 * (ep - em) * ci, f64::midpoint(ep, em) * si)
+        let (x, y) = (self.re, self.im);
+
+        if x.is_nan() || y.is_nan() {
+            if x == 0.0 {
+                return Self::new(x, f64::NAN);
+            }
+
+            if x.is_infinite() {
+                return Self::new(f64::INFINITY, f64::NAN);
+            }
+
+            return Self::NAN;
+        }
+
+        if y == 0.0 {
+            return Self::new(sinh_f64(x), y);
+        }
+
+        if !y.is_finite() {
+            return if x == 0.0 {
+                Self::new(x, f64::NAN)
+            } else {
+                Self::NAN
+            };
+        }
+
+        let (si, ci) = sin_cos_f64(y);
+        let ax = x.abs();
+
+        if !x.is_finite() {
+            let re = if ci == 0.0 {
+                0.0_f64.copysign(x * ci)
+            } else {
+                f64::INFINITY.copysign(x * ci)
+            };
+            let im = if si == 0.0 {
+                0.0_f64.copysign(si)
+            } else {
+                f64::INFINITY.copysign(si)
+            };
+            return Self::new(re, im);
+        }
+
+        if ax <= 708.0 {
+            return Self::new(sinh_f64(x) * ci, cosh_f64(x) * si);
+        }
+
+        // For |x| > 708: |sinh(x)| == cosh(x) == 0.5 * exp(|x|) to > 53 bits.
+        let (mant, k) = exp_split_pow2(ax);
+        let half_k = k - 1;
+        let re = if ci == 0.0 {
+            0.0_f64.copysign(x * ci)
+        } else {
+            scale_pow2(mant * ci, half_k).copysign(x * ci)
+        };
+        let im = if si == 0.0 {
+            0.0_f64.copysign(si)
+        } else {
+            scale_pow2(mant * si, half_k)
+        };
+
+        Self::new(re, im)
     }
 
-    /// Complex hyperbolic cosine $\cosh(z)$.
+    /// Overflow- and cancellation-safe complex hyperbolic cosine $\cosh(z)$.
     #[inline]
     #[must_use]
     pub fn cosh(self) -> Self {
-        let (si, ci) = sin_cos_f64(self.im);
-        let ep = exp_f64(self.re);
-        let em = exp_f64(-self.re);
-        Self::new(f64::midpoint(ep, em) * ci, 0.5 * (ep - em) * si)
+        let (x, y) = (self.re, self.im);
+
+        if x.is_nan() || y.is_nan() {
+            if x == 0.0 {
+                return Self::new(f64::NAN, 0.0_f64.copysign(x));
+            }
+
+            if x.is_infinite() {
+                return Self::new(f64::INFINITY, f64::NAN);
+            }
+
+            return Self::NAN;
+        }
+
+        if y == 0.0 {
+            return Self::new(
+                cosh_f64(x),
+                if x == 0.0 {
+                    0.0_f64.copysign(x * y)
+                } else {
+                    y.copysign(x * y)
+                },
+            );
+        }
+
+        if !y.is_finite() {
+            return if x == 0.0 {
+                Self::new(f64::NAN, 0.0)
+            } else {
+                Self::NAN
+            };
+        }
+
+        let (si, ci) = sin_cos_f64(y);
+        let ax = x.abs();
+
+        if !x.is_finite() {
+            let re = if ci == 0.0 {
+                0.0_f64.copysign(ci)
+            } else {
+                f64::INFINITY.copysign(ci)
+            };
+            let im = if si == 0.0 {
+                0.0_f64.copysign(x * si)
+            } else {
+                f64::INFINITY.copysign(x * si)
+            };
+            return Self::new(re, im);
+        }
+
+        if ax <= 708.0 {
+            return Self::new(cosh_f64(x) * ci, sinh_f64(x) * si);
+        }
+
+        // For |x| > 708: cosh(x) == |sinh(x)| == 0.5 * exp(|x|) to > 53 bits.
+        let (mant, k) = exp_split_pow2(ax);
+        let half_k = k - 1;
+        let re = if ci == 0.0 {
+            0.0_f64.copysign(ci)
+        } else {
+            scale_pow2(mant * ci, half_k)
+        };
+        let im = if si == 0.0 {
+            0.0_f64.copysign(x * si)
+        } else {
+            scale_pow2(mant * si, half_k).copysign(x * si)
+        };
+
+        Self::new(re, im)
     }
+}
+
+/// Decompose `exp(x) = mant * 2^k` with `mant ∈ [1/sqrt(2), sqrt(2)]` for arbitrary finite `x`.
+#[inline]
+fn exp_split_pow2(x: f64) -> (f64, i32) {
+    const LN2_HI: f64 = f64::from_bits(0x3fe6_2e42_fefa_3800);
+    const LN2_LO: f64 = f64::from_bits(0x3d2e_f357_93c7_6730);
+    const LOG2_E: f64 = core::f64::consts::LOG2_E;
+
+    if x > 1_000_000.0 {
+        return (1.0, 200_000);
+    }
+
+    if x < -1_000_000.0 {
+        return (1.0, -200_000);
+    }
+
+    let k = crate::no_std_math::f64_round(x * LOG2_E) as i32;
+    let kf = f64::from(k);
+    let r = Arithmetic::mul_add(-kf, LN2_LO, Arithmetic::mul_add(-kf, LN2_HI, x));
+
+    (exp_f64(r), k)
 }
 
 impl From<(f64, f64)> for ComplexF64 {

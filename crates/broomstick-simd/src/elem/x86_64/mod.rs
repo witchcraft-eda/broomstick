@@ -123,6 +123,46 @@ pub(super) fn softplus_f64(src: &[f64], dst: &mut [f64]) {
 }
 
 #[inline]
+pub(super) fn exp_expm1_f64(src: &[f64], exp_dst: &mut [f64], expm1_dst: &mut [f64]) {
+    dispatch_elem_f64!(exp_expm1_f64(src, exp_dst, expm1_dst))
+}
+
+#[inline]
+pub(super) fn softplus_sigmoid_f64(src: &[f64], softplus_dst: &mut [f64], sigmoid_dst: &mut [f64]) {
+    dispatch_elem_f64!(softplus_sigmoid_f64(src, softplus_dst, sigmoid_dst))
+}
+
+#[inline]
+pub(super) fn tanh_sech2_f64(src: &[f64], tanh_dst: &mut [f64], sech2_dst: &mut [f64]) {
+    dispatch_elem_f64!(tanh_sech2_f64(src, tanh_dst, sech2_dst))
+}
+
+#[inline]
+pub(super) fn hypot_f64(x: &[f64], y: &[f64], dst: &mut [f64]) {
+    dispatch_elem_f64!(hypot_f64(x, y, dst))
+}
+
+#[inline]
+pub(super) fn atan2_f64(y: &[f64], x: &[f64], dst: &mut [f64]) {
+    dispatch_elem_f64!(atan2_f64(y, x, dst))
+}
+
+#[inline]
+pub(super) fn erf_f64(src: &[f64], dst: &mut [f64]) {
+    dispatch_elem_f64!(erf_f64(src, dst))
+}
+
+#[inline]
+pub(super) fn normal_cdf_f64(src: &[f64], dst: &mut [f64]) {
+    dispatch_elem_f64!(normal_cdf_f64(src, dst))
+}
+
+#[inline]
+pub(super) fn normal_inv_cdf_f64(src: &[f64], dst: &mut [f64]) {
+    dispatch_elem_f64!(normal_inv_cdf_f64(src, dst))
+}
+
+#[inline]
 pub(super) fn exp_f32(src: &[f32], dst: &mut [f32]) {
     dispatch_elem_f32!(exp_f32(src, dst))
 }
@@ -170,6 +210,46 @@ pub(super) fn limexp_f32(src: &[f32], dst: &mut [f32], x_max: f32) {
 #[inline]
 pub(super) fn softplus_f32(src: &[f32], dst: &mut [f32]) {
     dispatch_elem_f32!(softplus_f32(src, dst))
+}
+
+#[inline]
+pub(super) fn exp_expm1_f32(src: &[f32], exp_dst: &mut [f32], expm1_dst: &mut [f32]) {
+    dispatch_elem_f32!(exp_expm1_f32(src, exp_dst, expm1_dst))
+}
+
+#[inline]
+pub(super) fn softplus_sigmoid_f32(src: &[f32], softplus_dst: &mut [f32], sigmoid_dst: &mut [f32]) {
+    dispatch_elem_f32!(softplus_sigmoid_f32(src, softplus_dst, sigmoid_dst))
+}
+
+#[inline]
+pub(super) fn tanh_sech2_f32(src: &[f32], tanh_dst: &mut [f32], sech2_dst: &mut [f32]) {
+    dispatch_elem_f32!(tanh_sech2_f32(src, tanh_dst, sech2_dst))
+}
+
+#[inline]
+pub(super) fn hypot_f32(x: &[f32], y: &[f32], dst: &mut [f32]) {
+    dispatch_elem_f32!(hypot_f32(x, y, dst))
+}
+
+#[inline]
+pub(super) fn atan2_f32(y: &[f32], x: &[f32], dst: &mut [f32]) {
+    dispatch_elem_f32!(atan2_f32(y, x, dst))
+}
+
+#[inline]
+pub(super) fn erf_f32(src: &[f32], dst: &mut [f32]) {
+    dispatch_elem_f32!(erf_f32(src, dst))
+}
+
+#[inline]
+pub(super) fn normal_cdf_f32(src: &[f32], dst: &mut [f32]) {
+    dispatch_elem_f32!(normal_cdf_f32(src, dst))
+}
+
+#[inline]
+pub(super) fn normal_inv_cdf_f32(src: &[f32], dst: &mut [f32]) {
+    dispatch_elem_f32!(normal_inv_cdf_f32(src, dst))
 }
 
 pub(super) mod avx2 {

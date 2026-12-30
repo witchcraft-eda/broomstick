@@ -1046,3 +1046,13 @@ pub(crate) fn norm_l2_f32(values: &[f32]) -> f32 {
 
     inv_scale * sum_sq_scaled_f32(values, scale).sqrt()
 }
+
+#[inline]
+pub(crate) fn dot2_f64(left: &[f64], right: &[f64]) -> f64 {
+    portable::dot2_f64(left, right)
+}
+
+#[inline]
+pub(crate) fn dot2_f32(left: &[f32], right: &[f32]) -> f32 {
+    portable::dot2_f32(left, right)
+}

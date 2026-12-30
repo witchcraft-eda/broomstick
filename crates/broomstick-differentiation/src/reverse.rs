@@ -18,16 +18,110 @@ use core::cell::Cell;
 #[cfg(feature = "alloc")]
 use core::cell::RefCell;
 use core::fmt;
-use core::ops::{Add, Div, Mul, Neg, Sub};
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-use broomstick_core::Float;
 use broomstick_core::special::{erf as core_erf, erfc as core_erfc};
+use broomstick_core::{Elementary, Float, Magnitude, One, Zero};
+
+use crate::{Dual, DualBatch, HyperDual, Jet};
 
 /// Sentinel parent index denoting an unused parent slot in [`TapeNode`].
 const NO_PARENT: u32 = u32::MAX;
 
 /// Maximum number of nodes addressable by `u32` parent indices (`u32::MAX` is reserved as sentinel).
 const MAX_TAPE_NODES: usize = u32::MAX as usize;
+
+/// Small/medium/large stack-buffer tiers for zero-heap-allocation `hvp_into`.
+const HVP_STACK_SMALL: usize = 64;
+const HVP_STACK_MEDIUM: usize = 256;
+const HVP_STACK_LARGE: usize = 1024;
+
+/// Scalar element supporting special functions (`erf`, `erfc`) on a [`ReverseTape`].
+///
+/// Core [`ReverseTape`] and [`RevVar`] operations work for any [`Elementary`]
+/// scalar (including primitive floats `f32`/`f64`, [`Dual<F>`], [`DualBatch<F, W>`],
+/// [`Jet<F, N>`], and [`HyperDual<F>`]), preserving full compatibility with
+/// generic `F: Float` callers while enabling forward-over-reverse composition
+/// via `ReverseTape<Dual<F>>`.
+pub trait TapeScalar: Elementary {
+    /// Evaluate the error function `erf(self)`.
+    fn tape_erf(self) -> Self;
+
+    /// Evaluate the complementary error function `erfc(self)`.
+    fn tape_erfc(self) -> Self;
+}
+
+impl TapeScalar for f32 {
+    #[inline]
+    fn tape_erf(self) -> Self {
+        core_erf(self)
+    }
+
+    #[inline]
+    fn tape_erfc(self) -> Self {
+        core_erfc(self)
+    }
+}
+
+impl TapeScalar for f64 {
+    #[inline]
+    fn tape_erf(self) -> Self {
+        core_erf(self)
+    }
+
+    #[inline]
+    fn tape_erfc(self) -> Self {
+        core_erfc(self)
+    }
+}
+
+impl<F: Float> TapeScalar for Dual<F> {
+    #[inline]
+    fn tape_erf(self) -> Self {
+        self.erf()
+    }
+
+    #[inline]
+    fn tape_erfc(self) -> Self {
+        self.erfc()
+    }
+}
+
+impl<F: Float, const W: usize> TapeScalar for DualBatch<F, W> {
+    #[inline]
+    fn tape_erf(self) -> Self {
+        self.erf()
+    }
+
+    #[inline]
+    fn tape_erfc(self) -> Self {
+        self.erfc()
+    }
+}
+
+impl<F: Float, const N: usize> TapeScalar for Jet<F, N> {
+    #[inline]
+    fn tape_erf(self) -> Self {
+        self.erf()
+    }
+
+    #[inline]
+    fn tape_erfc(self) -> Self {
+        self.erfc()
+    }
+}
+
+impl<F: Float> TapeScalar for HyperDual<F> {
+    #[inline]
+    fn tape_erf(self) -> Self {
+        self.erf()
+    }
+
+    #[inline]
+    fn tape_erfc(self) -> Self {
+        self.erfc()
+    }
+}
 
 /// Errors produced by reverse-mode tape execution and adjoint sweeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -67,7 +161,7 @@ pub struct TapeNode<F> {
     parents: [u32; 2],
 }
 
-impl<F: Float> TapeNode<F> {
+impl<F: Zero> TapeNode<F> {
     /// Empty placeholder node for initializing caller-owned scratch slices.
     #[inline]
     #[must_use]
@@ -79,7 +173,7 @@ impl<F: Float> TapeNode<F> {
     }
 }
 
-impl<F: Float> Default for TapeNode<F> {
+impl<F: Zero> Default for TapeNode<F> {
     #[inline]
     fn default() -> Self {
         Self::empty()
@@ -121,7 +215,7 @@ enum TapeStorage<'a, F> {
     },
 }
 
-impl<F: Float> TapeStorage<'_, F> {
+impl<F: Elementary> TapeStorage<'_, F> {
     #[inline]
     fn len(&self) -> usize {
         match self {
@@ -283,7 +377,7 @@ impl<F: Float> TapeStorage<'_, F> {
 }
 
 #[inline(always)]
-fn propagate_node<F: Float>(node: TapeNode<F>, adj: F, adjoints: &mut [F]) {
+fn propagate_node<F: Elementary>(node: TapeNode<F>, adj: F, adjoints: &mut [F]) {
     let p0 = node.parents[0];
 
     if p0 != NO_PARENT {
@@ -301,12 +395,14 @@ fn propagate_node<F: Float>(node: TapeNode<F>, adj: F, adjoints: &mut [F]) {
 ///
 /// Use [`ReverseTape::from_scratch`] for pure `#![no_std]` zero-allocation
 /// operation, or [`ReverseTape::with_capacity`] (under `alloc`) for reusable
-/// zero-warm-allocation gradient evaluation.
+/// zero-warm-allocation gradient evaluation. Parameterizing over [`Dual<F>`]
+/// (`ReverseTape<Dual<F>>`) enables single-pass forward-over-reverse
+/// Hessian-vector products via [`hvp_into`].
 pub struct ReverseTape<'a, F> {
     storage: TapeStorage<'a, F>,
 }
 
-impl<'a, F: Float> ReverseTape<'a, F> {
+impl<'a, F: Elementary> ReverseTape<'a, F> {
     /// Construct a zero-allocation tape backed by caller-provided node scratch.
     #[inline]
     #[must_use]
@@ -569,7 +665,7 @@ impl<'a, F: Float> ReverseTape<'a, F> {
 }
 
 #[cfg(feature = "alloc")]
-impl<F: Float> ReverseTape<'static, F> {
+impl<F: Elementary> ReverseTape<'static, F> {
     /// Construct an empty heap-backed tape.
     #[inline]
     #[must_use]
@@ -631,7 +727,7 @@ impl<F: Float> ReverseTape<'static, F> {
 }
 
 #[cfg(feature = "alloc")]
-impl<F: Float> Default for ReverseTape<'static, F> {
+impl<F: Elementary> Default for ReverseTape<'static, F> {
     #[inline]
     fn default() -> Self {
         Self::new()
@@ -666,7 +762,7 @@ impl<F: fmt::Debug> fmt::Debug for RevVar<'_, '_, F> {
     }
 }
 
-impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> RevVar<'t, 'a, F> {
     /// Node index on the owning [`ReverseTape`].
     #[inline]
     #[must_use]
@@ -689,19 +785,32 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
         self.tape.push_unary(self.id, -(inv * inv), inv)
     }
 
+    /// Fused multiply-add `self * a + b`.
+    #[inline]
+    #[must_use]
+    pub fn mul_add(self, a: Self, b: Self) -> Self {
+        self * a + b
+    }
+
     /// Absolute value `|self|` (subgradient `signum(self)` for nonzero values, `0` at `0`).
     #[inline]
     #[must_use]
     pub fn abs(self) -> Self {
-        let d = if self.value > F::ZERO {
-            F::ONE
-        } else if self.value < F::ZERO {
-            -F::ONE
-        } else {
-            F::ZERO
-        };
+        let r = self.value.real();
 
-        self.tape.push_unary(self.id, d, self.value.abs())
+        if r > F::Real::ZERO {
+            self.tape.push_unary(self.id, F::ONE, self.value)
+        } else if r < F::Real::ZERO {
+            self.tape.push_unary(self.id, -F::ONE, -self.value)
+        } else if r == F::Real::ZERO {
+            self.tape.push_unary(self.id, F::ZERO, F::ZERO)
+        } else {
+            self.tape.push_unary(
+                self.id,
+                F::from_real(F::Real::NAN),
+                F::from_real(F::Real::NAN),
+            )
+        }
     }
 
     /// Square root `sqrt(self)`.
@@ -719,7 +828,7 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[must_use]
     pub fn cbrt(self) -> Self {
         let c = self.value.cbrt();
-        let d = F::ONE / (F::from_f64(3.0) * c * c);
+        let d = F::ONE / (c * c).scale(F::Real::from_f64(3.0));
 
         self.tape.push_unary(self.id, d, c)
     }
@@ -741,13 +850,13 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
             n if n > 0 => {
                 let p_nm1 = self.value.powi(n - 1);
                 let v = p_nm1 * self.value;
-                let d = F::from_f64(f64::from(n)) * p_nm1;
+                let d = p_nm1.scale(F::Real::from_f64(f64::from(n)));
 
                 self.tape.push_unary(self.id, d, v)
             }
             _ => {
                 let v = self.value.powi(n);
-                let d = F::from_f64(f64::from(n)) * (v / self.value);
+                let d = (v / self.value).scale(F::Real::from_f64(f64::from(n)));
 
                 self.tape.push_unary(self.id, d, v)
             }
@@ -757,20 +866,20 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     /// Real power `self^p`.
     #[inline]
     #[must_use]
-    pub fn powf(self, p: F) -> Self {
-        if p == F::ZERO {
+    pub fn powf(self, p: F::Real) -> Self {
+        if p == F::Real::ZERO {
             return self.tape.constant(F::ONE);
         }
 
-        if p == F::ONE {
+        if p == F::Real::ONE {
             return self;
         }
 
         let v = self.value.powf(p);
-        let d = if self.value != F::ZERO {
-            p * (v / self.value)
+        let d = if self.value.real() != F::Real::ZERO {
+            (v / self.value).scale(p)
         } else {
-            p * self.value.powf(p - F::ONE)
+            self.value.powf(p - F::Real::ONE).scale(p)
         };
 
         self.tape.push_unary(self.id, d, v)
@@ -780,12 +889,22 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[inline]
     #[must_use]
     pub fn pow_var(self, exp: Self) -> Self {
-        let v = self.value.powf(exp.value);
-        let d_base = if self.value != F::ZERO {
-            exp.value * (v / self.value)
+        let exp_real = exp.value.real();
+        let exp_is_real = exp.value == F::from_real(exp_real);
+        let v = if exp_is_real {
+            self.value.powf(exp_real)
         } else {
-            exp.value * self.value.powf(exp.value - F::ONE)
+            (exp.value * self.value.ln()).exp()
         };
+
+        let d_base = if self.value.real() != F::Real::ZERO {
+            exp.value * (v / self.value)
+        } else if exp_is_real {
+            exp.value * self.value.powf(exp_real - F::Real::ONE)
+        } else {
+            exp.value * ((exp.value - F::ONE) * self.value.ln()).exp()
+        };
+
         let d_exp = v * self.value.ln();
 
         self.tape.push_binary(self.id, d_base, exp.id, d_exp, v)
@@ -804,7 +923,7 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[must_use]
     pub fn exp2(self) -> Self {
         let e = self.value.exp2();
-        self.tape.push_unary(self.id, e * F::LN_2, e)
+        self.tape.push_unary(self.id, e.scale(F::Real::LN_2), e)
     }
 
     /// `exp(self) - 1`.
@@ -835,8 +954,11 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[inline]
     #[must_use]
     pub fn log2(self) -> Self {
-        self.tape
-            .push_unary(self.id, F::ONE / (self.value * F::LN_2), self.value.log2())
+        self.tape.push_unary(
+            self.id,
+            F::ONE / self.value.scale(F::Real::LN_2),
+            self.value.log2(),
+        )
     }
 
     /// Base-10 logarithm `log10(self)`.
@@ -845,7 +967,7 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     pub fn log10(self) -> Self {
         self.tape.push_unary(
             self.id,
-            F::ONE / (self.value * F::LN_10),
+            F::ONE / self.value.scale(F::Real::LN_10),
             self.value.log10(),
         )
     }
@@ -911,28 +1033,72 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[inline]
     #[must_use]
     pub fn atan2(self, x: Self) -> Self {
-        let r = self.value.hypot(x.value);
-        let y_s = self.value / r;
-        let x_s = x.value / r;
+        let y_r = self.value.real();
+        let x_r = x.value.real();
 
-        self.tape
-            .push_binary(self.id, x_s / r, x.id, -y_s / r, self.value.atan2(x.value))
+        if x_r == F::Real::ZERO && y_r == F::Real::ZERO {
+            return self.tape.push_binary(
+                self.id,
+                F::ZERO,
+                x.id,
+                F::ZERO,
+                F::from_real(y_r.atan2(x_r)),
+            );
+        }
+
+        let m = x_r.abs().max(y_r.abs());
+        let inv_m = F::Real::ONE / m;
+        let y_s = self.value.scale(inv_m);
+        let x_s = x.value.scale(inv_m);
+        let r_sq_s = x_s * x_s + y_s * y_s;
+        let d_y = (x_s / r_sq_s).scale(inv_m);
+        let d_x = (-y_s / r_sq_s).scale(inv_m);
+
+        let val = if x_r.abs() >= y_r.abs() {
+            let base = (self.value / x.value).atan();
+
+            if x_r > F::Real::ZERO {
+                base
+            } else if y_r.is_sign_negative() {
+                base - F::from_real(F::Real::PI)
+            } else {
+                base + F::from_real(F::Real::PI)
+            }
+        } else {
+            let base = (x.value / self.value).atan();
+
+            if y_r > F::Real::ZERO {
+                F::from_real(F::Real::FRAC_PI_2) - base
+            } else {
+                -F::from_real(F::Real::FRAC_PI_2) - base
+            }
+        };
+
+        self.tape.push_binary(self.id, d_y, x.id, d_x, val)
     }
 
     /// Hyperbolic sine `sinh(self)`.
     #[inline]
     #[must_use]
     pub fn sinh(self) -> Self {
-        self.tape
-            .push_unary(self.id, self.value.cosh(), self.value.sinh())
+        let (s, c) = self.value.sinh_cosh();
+        self.tape.push_unary(self.id, c, s)
     }
 
     /// Hyperbolic cosine `cosh(self)`.
     #[inline]
     #[must_use]
     pub fn cosh(self) -> Self {
-        self.tape
-            .push_unary(self.id, self.value.sinh(), self.value.cosh())
+        let (s, c) = self.value.sinh_cosh();
+        self.tape.push_unary(self.id, s, c)
+    }
+
+    /// Simultaneous `(sinh(self), cosh(self))`.
+    #[inline]
+    #[must_use]
+    pub fn sinh_cosh(self) -> (Self, Self) {
+        let (s, c) = self.value.sinh_cosh();
+        self.tape.push_unary_pair(self.id, c, s, s, c)
     }
 
     /// Hyperbolic tangent `tanh(self)`.
@@ -947,8 +1113,14 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[inline]
     #[must_use]
     pub fn asinh(self) -> Self {
-        let d = F::ONE / self.value.hypot(F::ONE);
-        self.tape.push_unary(self.id, d, self.value.asinh())
+        let m = self.value.real().abs().max(F::Real::ONE);
+        let inv_m = F::Real::ONE / m;
+        let xs = self.value.scale(inv_m);
+        let os = F::from_real(inv_m);
+        let denom = (xs * xs + os * os).sqrt().scale(m);
+
+        self.tape
+            .push_unary(self.id, F::ONE / denom, self.value.asinh())
     }
 
     /// Inverse hyperbolic cosine `acosh(self)`.
@@ -971,35 +1143,50 @@ impl<'t, 'a, F: Float> RevVar<'t, 'a, F> {
     #[inline]
     #[must_use]
     pub fn hypot(self, other: Self) -> Self {
-        let h = self.value.hypot(other.value);
-        let (dx, dy) = if h == F::ZERO {
-            (F::ZERO, F::ZERO)
-        } else {
-            (self.value / h, other.value / h)
-        };
+        let m = self.value.real().abs().max(other.value.real().abs());
 
-        self.tape.push_binary(self.id, dx, other.id, dy, h)
+        if m == F::Real::ZERO {
+            return self
+                .tape
+                .push_binary(self.id, F::ZERO, other.id, F::ZERO, F::ZERO);
+        }
+
+        let inv_m = F::Real::ONE / m;
+        let xs = self.value.scale(inv_m);
+        let ys = other.value.scale(inv_m);
+        let hs = (xs * xs + ys * ys).sqrt();
+        let h = hs.scale(m);
+
+        self.tape
+            .push_binary(self.id, xs / hs, other.id, ys / hs, h)
     }
+}
 
+impl<'t, 'a, F: TapeScalar> RevVar<'t, 'a, F> {
     /// Error function `erf(self)`.
     #[inline]
     #[must_use]
     pub fn erf(self) -> Self {
-        let d = F::from_f64(core::f64::consts::FRAC_2_SQRT_PI) * (-(self.value * self.value)).exp();
-        self.tape.push_unary(self.id, d, core_erf(self.value))
+        let d = (-(self.value * self.value))
+            .exp()
+            .scale(F::Real::FRAC_2_SQRT_PI);
+
+        self.tape.push_unary(self.id, d, self.value.tape_erf())
     }
 
     /// Complementary error function `erfc(self)`.
     #[inline]
     #[must_use]
     pub fn erfc(self) -> Self {
-        let d =
-            -F::from_f64(core::f64::consts::FRAC_2_SQRT_PI) * (-(self.value * self.value)).exp();
-        self.tape.push_unary(self.id, d, core_erfc(self.value))
+        let d = (-(self.value * self.value))
+            .exp()
+            .scale(-F::Real::FRAC_2_SQRT_PI);
+
+        self.tape.push_unary(self.id, d, self.value.tape_erfc())
     }
 }
 
-impl<'t, 'a, F: Float> Neg for RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> Neg for RevVar<'t, 'a, F> {
     type Output = Self;
 
     #[inline]
@@ -1008,7 +1195,7 @@ impl<'t, 'a, F: Float> Neg for RevVar<'t, 'a, F> {
     }
 }
 
-impl<'t, 'a, F: Float> Add for RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> Add for RevVar<'t, 'a, F> {
     type Output = Self;
 
     #[inline]
@@ -1018,7 +1205,7 @@ impl<'t, 'a, F: Float> Add for RevVar<'t, 'a, F> {
     }
 }
 
-impl<'t, 'a, F: Float> Sub for RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> Sub for RevVar<'t, 'a, F> {
     type Output = Self;
 
     #[inline]
@@ -1028,7 +1215,7 @@ impl<'t, 'a, F: Float> Sub for RevVar<'t, 'a, F> {
     }
 }
 
-impl<'t, 'a, F: Float> Mul for RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> Mul for RevVar<'t, 'a, F> {
     type Output = Self;
 
     #[inline]
@@ -1043,7 +1230,7 @@ impl<'t, 'a, F: Float> Mul for RevVar<'t, 'a, F> {
     }
 }
 
-impl<'t, 'a, F: Float> Div for RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> Div for RevVar<'t, 'a, F> {
     type Output = Self;
 
     #[inline]
@@ -1055,7 +1242,35 @@ impl<'t, 'a, F: Float> Div for RevVar<'t, 'a, F> {
     }
 }
 
-impl<'t, 'a, F: Float> Add<F> for RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> AddAssign for RevVar<'t, 'a, F> {
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
+
+impl<'t, 'a, F: Elementary> SubAssign for RevVar<'t, 'a, F> {
+    #[inline]
+    fn sub_assign(&mut self, rhs: Self) {
+        *self = *self - rhs;
+    }
+}
+
+impl<'t, 'a, F: Elementary> MulAssign for RevVar<'t, 'a, F> {
+    #[inline]
+    fn mul_assign(&mut self, rhs: Self) {
+        *self = *self * rhs;
+    }
+}
+
+impl<'t, 'a, F: Elementary> DivAssign for RevVar<'t, 'a, F> {
+    #[inline]
+    fn div_assign(&mut self, rhs: Self) {
+        *self = *self / rhs;
+    }
+}
+
+impl<'t, 'a, F: Elementary> Add<F> for RevVar<'t, 'a, F> {
     type Output = Self;
 
     #[inline]
@@ -1068,7 +1283,7 @@ impl<'t, 'a, F: Float> Add<F> for RevVar<'t, 'a, F> {
     }
 }
 
-impl<'t, 'a, F: Float> Sub<F> for RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> Sub<F> for RevVar<'t, 'a, F> {
     type Output = Self;
 
     #[inline]
@@ -1081,7 +1296,7 @@ impl<'t, 'a, F: Float> Sub<F> for RevVar<'t, 'a, F> {
     }
 }
 
-impl<'t, 'a, F: Float> Mul<F> for RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> Mul<F> for RevVar<'t, 'a, F> {
     type Output = Self;
 
     #[inline]
@@ -1090,13 +1305,60 @@ impl<'t, 'a, F: Float> Mul<F> for RevVar<'t, 'a, F> {
     }
 }
 
-impl<'t, 'a, F: Float> Div<F> for RevVar<'t, 'a, F> {
+impl<'t, 'a, F: Elementary> Div<F> for RevVar<'t, 'a, F> {
     type Output = Self;
 
     #[inline]
     fn div(self, rhs: F) -> Self {
         let inv = F::ONE / rhs;
         self.tape.push_unary(self.id, inv, self.value * inv)
+    }
+}
+
+impl<'t, 'a, F: Float> Add<F> for RevVar<'t, 'a, Dual<F>> {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, rhs: F) -> Self {
+        Self {
+            id: self.id,
+            value: self.value + rhs,
+            tape: self.tape,
+        }
+    }
+}
+
+impl<'t, 'a, F: Float> Sub<F> for RevVar<'t, 'a, Dual<F>> {
+    type Output = Self;
+
+    #[inline]
+    fn sub(self, rhs: F) -> Self {
+        Self {
+            id: self.id,
+            value: self.value - rhs,
+            tape: self.tape,
+        }
+    }
+}
+
+impl<'t, 'a, F: Float> Mul<F> for RevVar<'t, 'a, Dual<F>> {
+    type Output = Self;
+
+    #[inline]
+    fn mul(self, rhs: F) -> Self {
+        self.tape
+            .push_unary(self.id, Dual::constant(rhs), self.value * rhs)
+    }
+}
+
+impl<'t, 'a, F: Float> Div<F> for RevVar<'t, 'a, Dual<F>> {
+    type Output = Self;
+
+    #[inline]
+    fn div(self, rhs: F) -> Self {
+        let inv = F::ONE / rhs;
+        self.tape
+            .push_unary(self.id, Dual::constant(inv), self.value * inv)
     }
 }
 
@@ -1143,11 +1405,729 @@ macro_rules! impl_left_scalar_rev {
                 rhs.tape.push_unary(rhs.id, -q * inv, q)
             }
         }
+
+        impl<'t, 'a> Add<RevVar<'t, 'a, Dual<$f>>> for $f {
+            type Output = RevVar<'t, 'a, Dual<$f>>;
+
+            #[inline]
+            fn add(self, rhs: RevVar<'t, 'a, Dual<$f>>) -> Self::Output {
+                RevVar {
+                    id: rhs.id,
+                    value: self + rhs.value,
+                    tape: rhs.tape,
+                }
+            }
+        }
+
+        impl<'t, 'a> Sub<RevVar<'t, 'a, Dual<$f>>> for $f {
+            type Output = RevVar<'t, 'a, Dual<$f>>;
+
+            #[inline]
+            fn sub(self, rhs: RevVar<'t, 'a, Dual<$f>>) -> Self::Output {
+                rhs.tape
+                    .push_unary(rhs.id, Dual::constant(-1.0), self - rhs.value)
+            }
+        }
+
+        impl<'t, 'a> Mul<RevVar<'t, 'a, Dual<$f>>> for $f {
+            type Output = RevVar<'t, 'a, Dual<$f>>;
+
+            #[inline]
+            fn mul(self, rhs: RevVar<'t, 'a, Dual<$f>>) -> Self::Output {
+                rhs.tape
+                    .push_unary(rhs.id, Dual::constant(self), self * rhs.value)
+            }
+        }
+
+        impl<'t, 'a> Div<RevVar<'t, 'a, Dual<$f>>> for $f {
+            type Output = RevVar<'t, 'a, Dual<$f>>;
+
+            #[inline]
+            fn div(self, rhs: RevVar<'t, 'a, Dual<$f>>) -> Self::Output {
+                let inv = Dual::<$f>::ONE / rhs.value;
+                let q = inv * self;
+                rhs.tape.push_unary(rhs.id, -q * inv, q)
+            }
+        }
+
+        impl<'t, 'a> Add<RevVar<'t, 'a, Dual<$f>>> for Dual<$f> {
+            type Output = RevVar<'t, 'a, Dual<$f>>;
+
+            #[inline]
+            fn add(self, rhs: RevVar<'t, 'a, Dual<$f>>) -> Self::Output {
+                RevVar {
+                    id: rhs.id,
+                    value: self + rhs.value,
+                    tape: rhs.tape,
+                }
+            }
+        }
+
+        impl<'t, 'a> Sub<RevVar<'t, 'a, Dual<$f>>> for Dual<$f> {
+            type Output = RevVar<'t, 'a, Dual<$f>>;
+
+            #[inline]
+            fn sub(self, rhs: RevVar<'t, 'a, Dual<$f>>) -> Self::Output {
+                rhs.tape
+                    .push_unary(rhs.id, -Dual::<$f>::ONE, self - rhs.value)
+            }
+        }
+
+        impl<'t, 'a> Mul<RevVar<'t, 'a, Dual<$f>>> for Dual<$f> {
+            type Output = RevVar<'t, 'a, Dual<$f>>;
+
+            #[inline]
+            fn mul(self, rhs: RevVar<'t, 'a, Dual<$f>>) -> Self::Output {
+                rhs.tape.push_unary(rhs.id, self, self * rhs.value)
+            }
+        }
+
+        impl<'t, 'a> Div<RevVar<'t, 'a, Dual<$f>>> for Dual<$f> {
+            type Output = RevVar<'t, 'a, Dual<$f>>;
+
+            #[inline]
+            fn div(self, rhs: RevVar<'t, 'a, Dual<$f>>) -> Self::Output {
+                let inv = Dual::<$f>::ONE / rhs.value;
+                let q = self * inv;
+                rhs.tape.push_unary(rhs.id, -q * inv, q)
+            }
+        }
     };
 }
 
 impl_left_scalar_rev!(f32);
 impl_left_scalar_rev!(f64);
+
+/// Execute a forward-over-reverse pass using a fixed-size stack `RevVar` array
+/// of capacity `K`, avoiding any heap allocation for `x.len() <= K`.
+#[inline(never)]
+fn run_hvp_stack<'a, F: Float, const K: usize>(
+    tape: &ReverseTape<'a, Dual<F>>,
+    x: &[F],
+    v: &[F],
+    mut f: impl for<'t> FnMut(
+        &'t ReverseTape<'a, Dual<F>>,
+        &[RevVar<'t, 'a, Dual<F>>],
+    ) -> RevVar<'t, 'a, Dual<F>>,
+) -> (usize, Dual<F>) {
+    let placeholder = RevVar {
+        id: NO_PARENT,
+        value: Dual::ZERO,
+        tape,
+    };
+    let mut vars = [placeholder; K];
+    let n = x.len();
+
+    for i in 0..n {
+        vars[i] = tape.var(Dual::new(x[i], v[i]));
+    }
+
+    let out = f(tape, &vars[..n]);
+
+    (out.id(), out.value())
+}
+
+fn dispatch_hvp_forward<'a, F: Float>(
+    tape: &ReverseTape<'a, Dual<F>>,
+    x: &[F],
+    v: &[F],
+    mut f: impl for<'t> FnMut(
+        &'t ReverseTape<'a, Dual<F>>,
+        &[RevVar<'t, 'a, Dual<F>>],
+    ) -> RevVar<'t, 'a, Dual<F>>,
+) -> Result<(usize, Dual<F>), ReverseError> {
+    let n = x.len();
+
+    if n == 0 {
+        let out = f(tape, &[]);
+        return Ok((out.id(), out.value()));
+    }
+
+    if n <= HVP_STACK_SMALL {
+        return Ok(run_hvp_stack::<F, HVP_STACK_SMALL>(tape, x, v, f));
+    }
+
+    if n <= HVP_STACK_MEDIUM {
+        return Ok(run_hvp_stack::<F, HVP_STACK_MEDIUM>(tape, x, v, f));
+    }
+
+    if n <= HVP_STACK_LARGE {
+        return Ok(run_hvp_stack::<F, HVP_STACK_LARGE>(tape, x, v, f));
+    }
+
+    #[cfg(feature = "alloc")]
+    {
+        let mut vars = Vec::with_capacity(n);
+
+        for (&xi, &vi) in x.iter().zip(v) {
+            vars.push(tape.var(Dual::new(xi, vi)));
+        }
+
+        let out = f(tape, &vars);
+        Ok((out.id(), out.value()))
+    }
+
+    #[cfg(not(feature = "alloc"))]
+    {
+        Err(ReverseError::CapacityExceeded {
+            capacity: HVP_STACK_LARGE,
+        })
+    }
+}
+
+/// Pure `#![no_std]` single-pass forward-over-reverse Hessian-vector product
+/// `hvp_out = ∇²f(x) v` and gradient `grad_out = ∇f(x)` using caller-owned
+/// scratch buffers (`nodes`, `adjoints`) with zero heap allocation.
+///
+/// Returns `(f(x), ∇f(x) · v)`.
+///
+/// # Errors
+///
+/// Returns [`ReverseError::LengthMismatch`] if slice dimensions disagree, or
+/// propagates [`ReverseError::CapacityExceeded`] / [`ReverseError::InvalidVariable`]
+/// from the underlying scratch tape.
+pub fn hvp_and_grad_with_scratch<F: Float>(
+    nodes: &mut [TapeNode<Dual<F>>],
+    adjoints: &mut [Dual<F>],
+    x: &[F],
+    v: &[F],
+    f: impl for<'t, 'a> FnMut(
+        &'t ReverseTape<'a, Dual<F>>,
+        &[RevVar<'t, 'a, Dual<F>>],
+    ) -> RevVar<'t, 'a, Dual<F>>,
+    grad_out: &mut [F],
+    hvp_out: &mut [F],
+) -> Result<(F, F), ReverseError> {
+    let n = x.len();
+
+    if v.len() != n {
+        return Err(ReverseError::LengthMismatch {
+            expected: n,
+            actual: v.len(),
+        });
+    }
+
+    if grad_out.len() != n {
+        return Err(ReverseError::LengthMismatch {
+            expected: n,
+            actual: grad_out.len(),
+        });
+    }
+
+    if hvp_out.len() != n {
+        return Err(ReverseError::LengthMismatch {
+            expected: n,
+            actual: hvp_out.len(),
+        });
+    }
+
+    let tape = ReverseTape::from_scratch(nodes);
+    let (out_id, out_val) = dispatch_hvp_forward(&tape, x, v, f)?;
+
+    if n == 0 {
+        return Ok(out_val.into_parts());
+    }
+
+    let out_var = RevVar {
+        id: out_id as u32,
+        value: out_val,
+        tape: &tape,
+    };
+
+    tape.backward_into(out_var, adjoints)?;
+
+    for i in 0..n {
+        if i <= out_id {
+            grad_out[i] = adjoints[i].value;
+            hvp_out[i] = adjoints[i].tangent;
+        } else {
+            grad_out[i] = F::ZERO;
+            hvp_out[i] = F::ZERO;
+        }
+    }
+
+    Ok(out_val.into_parts())
+}
+
+/// Pure `#![no_std]` single-pass forward-over-reverse Hessian-vector product
+/// `hvp_out = ∇²f(x) v` using caller-owned scratch buffers (`nodes`, `adjoints`)
+/// with zero heap allocation.
+///
+/// Returns the primal value `f(x)`.
+///
+/// # Errors
+///
+/// Returns [`ReverseError::LengthMismatch`] if slice dimensions disagree, or
+/// propagates tape errors.
+pub fn hvp_with_scratch<F: Float>(
+    nodes: &mut [TapeNode<Dual<F>>],
+    adjoints: &mut [Dual<F>],
+    x: &[F],
+    v: &[F],
+    f: impl for<'t, 'a> FnMut(
+        &'t ReverseTape<'a, Dual<F>>,
+        &[RevVar<'t, 'a, Dual<F>>],
+    ) -> RevVar<'t, 'a, Dual<F>>,
+    hvp_out: &mut [F],
+) -> Result<F, ReverseError> {
+    let n = x.len();
+
+    if v.len() != n {
+        return Err(ReverseError::LengthMismatch {
+            expected: n,
+            actual: v.len(),
+        });
+    }
+
+    if hvp_out.len() != n {
+        return Err(ReverseError::LengthMismatch {
+            expected: n,
+            actual: hvp_out.len(),
+        });
+    }
+
+    let tape = ReverseTape::from_scratch(nodes);
+    let (out_id, out_val) = dispatch_hvp_forward(&tape, x, v, f)?;
+
+    if n == 0 {
+        return Ok(out_val.value);
+    }
+
+    let out_var = RevVar {
+        id: out_id as u32,
+        value: out_val,
+        tape: &tape,
+    };
+
+    tape.backward_into(out_var, adjoints)?;
+
+    for (i, slot) in hvp_out.iter_mut().enumerate() {
+        *slot = if i <= out_id {
+            adjoints[i].tangent
+        } else {
+            F::ZERO
+        };
+    }
+
+    Ok(out_val.value)
+}
+
+/// Reusable zero-warm-allocation workspace for exact forward-over-reverse
+/// Hessian-vector products `∇²f(x) v` via `ReverseTape<Dual<F>>`.
+///
+/// Compatible with Newton–CG (`minimancer`), trust-region Krylov methods, and
+/// Riemannian Hamiltonian Monte Carlo.
+#[cfg(feature = "alloc")]
+pub struct HvpWorkspace<F: 'static> {
+    tape: ReverseTape<'static, Dual<F>>,
+    adjoints: Vec<Dual<F>>,
+}
+
+#[cfg(feature = "alloc")]
+impl<F: Float> HvpWorkspace<F> {
+    /// Create an empty workspace that grows on its first evaluation.
+    #[inline]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            tape: ReverseTape::new(),
+            adjoints: Vec::new(),
+        }
+    }
+
+    /// Create a workspace pre-allocated for `tape_capacity` tape nodes so even
+    /// the first evaluation performs zero heap allocations.
+    #[inline]
+    #[must_use]
+    pub fn with_capacity(tape_capacity: usize) -> Self {
+        Self {
+            tape: ReverseTape::with_capacity(tape_capacity),
+            adjoints: Vec::with_capacity(tape_capacity),
+        }
+    }
+
+    /// Current allocated capacity of the internal forward-over-reverse tape.
+    #[inline]
+    #[must_use]
+    pub fn tape_capacity(&self) -> usize {
+        self.tape.capacity()
+    }
+
+    /// Current allocated capacity of the internal adjoint scratch vector.
+    #[inline]
+    #[must_use]
+    pub fn adjoint_capacity(&self) -> usize {
+        self.adjoints.capacity()
+    }
+
+    /// Create a borrowed [`HvpSession`] with pre-allocated input variable storage
+    /// for zero warm allocations at arbitrary problem dimension `n` (including
+    /// `n > 1024`).
+    #[inline]
+    #[must_use]
+    pub fn session(&mut self, dim_capacity: usize) -> HvpSession<'_, F> {
+        HvpSession {
+            tape: &self.tape,
+            adjoints: &mut self.adjoints,
+            vars: Vec::with_capacity(dim_capacity),
+        }
+    }
+
+    /// Compute both `grad_out = ∇f(x)` and `hvp_out = ∇²f(x) v` in a single
+    /// forward-over-reverse pass, returning `(f(x), ∇f(x) · v)`.
+    ///
+    /// Warm calls perform zero heap allocations for `x.len() <= 1024` (use
+    /// [`Self::session`] for zero warm allocations at larger dimensions).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReverseError::LengthMismatch`] if slice dimensions disagree, or
+    /// propagates tape errors.
+    pub fn hvp_and_grad_into(
+        &mut self,
+        x: &[F],
+        v: &[F],
+        f: impl for<'t> FnMut(
+            &'t ReverseTape<'static, Dual<F>>,
+            &[RevVar<'t, 'static, Dual<F>>],
+        ) -> RevVar<'t, 'static, Dual<F>>,
+        grad_out: &mut [F],
+        hvp_out: &mut [F],
+    ) -> Result<(F, F), ReverseError> {
+        let n = x.len();
+
+        if v.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: v.len(),
+            });
+        }
+
+        if grad_out.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: grad_out.len(),
+            });
+        }
+
+        if hvp_out.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: hvp_out.len(),
+            });
+        }
+
+        self.tape.reset();
+
+        let (out_id, out_val) = dispatch_hvp_forward(&self.tape, x, v, f)?;
+
+        if n == 0 {
+            return Ok(out_val.into_parts());
+        }
+
+        let needed = out_id + 1;
+
+        if self.adjoints.len() < needed {
+            self.adjoints.resize(needed, Dual::ZERO);
+        }
+
+        let out_var = RevVar {
+            id: out_id as u32,
+            value: out_val,
+            tape: &self.tape,
+        };
+
+        self.tape.backward_into(out_var, &mut self.adjoints)?;
+
+        for i in 0..n {
+            if i <= out_id {
+                grad_out[i] = self.adjoints[i].value;
+                hvp_out[i] = self.adjoints[i].tangent;
+            } else {
+                grad_out[i] = F::ZERO;
+                hvp_out[i] = F::ZERO;
+            }
+        }
+
+        Ok(out_val.into_parts())
+    }
+
+    /// Compute the exact Hessian-vector product `hvp_out = ∇²f(x) v` in a single
+    /// forward-over-reverse pass, returning `f(x)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReverseError::LengthMismatch`] if slice dimensions disagree, or
+    /// propagates tape errors.
+    pub fn hvp_into(
+        &mut self,
+        x: &[F],
+        v: &[F],
+        f: impl for<'t> FnMut(
+            &'t ReverseTape<'static, Dual<F>>,
+            &[RevVar<'t, 'static, Dual<F>>],
+        ) -> RevVar<'t, 'static, Dual<F>>,
+        hvp_out: &mut [F],
+    ) -> Result<F, ReverseError> {
+        let n = x.len();
+
+        if v.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: v.len(),
+            });
+        }
+
+        if hvp_out.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: hvp_out.len(),
+            });
+        }
+
+        self.tape.reset();
+
+        let (out_id, out_val) = dispatch_hvp_forward(&self.tape, x, v, f)?;
+
+        if n == 0 {
+            return Ok(out_val.value);
+        }
+
+        let needed = out_id + 1;
+
+        if self.adjoints.len() < needed {
+            self.adjoints.resize(needed, Dual::ZERO);
+        }
+
+        let out_var = RevVar {
+            id: out_id as u32,
+            value: out_val,
+            tape: &self.tape,
+        };
+
+        self.tape.backward_into(out_var, &mut self.adjoints)?;
+
+        for (i, slot) in hvp_out.iter_mut().enumerate() {
+            *slot = if i <= out_id {
+                self.adjoints[i].tangent
+            } else {
+                F::ZERO
+            };
+        }
+
+        Ok(out_val.value)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<F: Float> Default for HvpWorkspace<F> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Borrowed HVP execution session with pre-allocated input variable storage,
+/// guaranteeing zero warm heap allocations for arbitrarily large dimension `n`.
+#[cfg(feature = "alloc")]
+pub struct HvpSession<'t, F: 'static> {
+    tape: &'t ReverseTape<'static, Dual<F>>,
+    adjoints: &'t mut Vec<Dual<F>>,
+    vars: Vec<RevVar<'t, 'static, Dual<F>>>,
+}
+
+#[cfg(feature = "alloc")]
+impl<'t, F: Float> HvpSession<'t, F> {
+    /// Compute both `grad_out = ∇f(x)` and `hvp_out = ∇²f(x) v`, returning
+    /// `(f(x), ∇f(x) · v)` with zero warm heap allocations at any dimension.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReverseError::LengthMismatch`] if slice dimensions disagree, or
+    /// propagates tape errors.
+    pub fn hvp_and_grad_into(
+        &mut self,
+        x: &[F],
+        v: &[F],
+        mut f: impl FnMut(
+            &'t ReverseTape<'static, Dual<F>>,
+            &[RevVar<'t, 'static, Dual<F>>],
+        ) -> RevVar<'t, 'static, Dual<F>>,
+        grad_out: &mut [F],
+        hvp_out: &mut [F],
+    ) -> Result<(F, F), ReverseError> {
+        let n = x.len();
+
+        if v.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: v.len(),
+            });
+        }
+
+        if grad_out.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: grad_out.len(),
+            });
+        }
+
+        if hvp_out.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: hvp_out.len(),
+            });
+        }
+
+        self.tape.reset();
+        self.vars.clear();
+
+        for (&xi, &vi) in x.iter().zip(v) {
+            self.vars.push(self.tape.var(Dual::new(xi, vi)));
+        }
+
+        let out = f(self.tape, &self.vars);
+
+        if n == 0 {
+            return Ok(out.value().into_parts());
+        }
+
+        let out_id = out.id();
+        let needed = out_id + 1;
+
+        if self.adjoints.len() < needed {
+            self.adjoints.resize(needed, Dual::ZERO);
+        }
+
+        self.tape.backward_into(out, self.adjoints)?;
+
+        for i in 0..n {
+            if i <= out_id {
+                grad_out[i] = self.adjoints[i].value;
+                hvp_out[i] = self.adjoints[i].tangent;
+            } else {
+                grad_out[i] = F::ZERO;
+                hvp_out[i] = F::ZERO;
+            }
+        }
+
+        Ok(out.value().into_parts())
+    }
+
+    /// Compute `hvp_out = ∇²f(x) v`, returning `f(x)` with zero warm heap
+    /// allocations at any dimension.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReverseError::LengthMismatch`] if slice dimensions disagree, or
+    /// propagates tape errors.
+    pub fn hvp_into(
+        &mut self,
+        x: &[F],
+        v: &[F],
+        mut f: impl FnMut(
+            &'t ReverseTape<'static, Dual<F>>,
+            &[RevVar<'t, 'static, Dual<F>>],
+        ) -> RevVar<'t, 'static, Dual<F>>,
+        hvp_out: &mut [F],
+    ) -> Result<F, ReverseError> {
+        let n = x.len();
+
+        if v.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: v.len(),
+            });
+        }
+
+        if hvp_out.len() != n {
+            return Err(ReverseError::LengthMismatch {
+                expected: n,
+                actual: hvp_out.len(),
+            });
+        }
+
+        self.tape.reset();
+        self.vars.clear();
+
+        for (&xi, &vi) in x.iter().zip(v) {
+            self.vars.push(self.tape.var(Dual::new(xi, vi)));
+        }
+
+        let out = f(self.tape, &self.vars);
+
+        if n == 0 {
+            return Ok(out.value().value);
+        }
+
+        let out_id = out.id();
+        let needed = out_id + 1;
+
+        if self.adjoints.len() < needed {
+            self.adjoints.resize(needed, Dual::ZERO);
+        }
+
+        self.tape.backward_into(out, self.adjoints)?;
+
+        for (i, slot) in hvp_out.iter_mut().enumerate() {
+            *slot = if i <= out_id {
+                self.adjoints[i].tangent
+            } else {
+                F::ZERO
+            };
+        }
+
+        Ok(out.value().value)
+    }
+}
+
+/// Compute the exact Hessian-vector product `hvp_out = ∇²f(x) v` in a single
+/// forward-over-reverse pass using a reusable [`HvpWorkspace`].
+///
+/// Returns `f(x)`. Warm calls perform zero heap allocations for `x.len() <= 1024`.
+///
+/// # Errors
+///
+/// Returns [`ReverseError::LengthMismatch`] if `x.len() != v.len()` or
+/// `hvp_out.len() != x.len()`, or propagates tape errors.
+#[cfg(feature = "alloc")]
+pub fn hvp_into<F: Float>(
+    workspace: &mut HvpWorkspace<F>,
+    x: &[F],
+    v: &[F],
+    f: impl for<'t> FnMut(
+        &'t ReverseTape<'static, Dual<F>>,
+        &[RevVar<'t, 'static, Dual<F>>],
+    ) -> RevVar<'t, 'static, Dual<F>>,
+    hvp_out: &mut [F],
+) -> Result<F, ReverseError> {
+    workspace.hvp_into(x, v, f, hvp_out)
+}
+
+/// Compute both the exact gradient `grad_out = ∇f(x)` and Hessian-vector
+/// product `hvp_out = ∇²f(x) v` in a single forward-over-reverse pass using a
+/// reusable [`HvpWorkspace`].
+///
+/// Returns `(f(x), ∇f(x) · v)`.
+///
+/// # Errors
+///
+/// Returns [`ReverseError::LengthMismatch`] if slice dimensions disagree, or
+/// propagates tape errors.
+#[cfg(feature = "alloc")]
+pub fn hvp_and_grad_into<F: Float>(
+    workspace: &mut HvpWorkspace<F>,
+    x: &[F],
+    v: &[F],
+    f: impl for<'t> FnMut(
+        &'t ReverseTape<'static, Dual<F>>,
+        &[RevVar<'t, 'static, Dual<F>>],
+    ) -> RevVar<'t, 'static, Dual<F>>,
+    grad_out: &mut [F],
+    hvp_out: &mut [F],
+) -> Result<(F, F), ReverseError> {
+    workspace.hvp_and_grad_into(x, v, f, grad_out, hvp_out)
+}
 
 #[cfg(test)]
 mod tests {

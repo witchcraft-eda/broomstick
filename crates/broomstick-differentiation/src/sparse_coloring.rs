@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use broomstick_core::Float;
 
-use crate::{Dual, Error, HyperDual, RevVar, ReverseTape};
+use crate::{Dual, DualBatch, Error, HyperDual, RevVar, ReverseTape};
 
 /// Compressed Sparse Row (CSR) structural sparsity pattern of a `rows × cols` matrix.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,6 +303,173 @@ pub fn color_hessian_symmetric(pattern: &SparsityPattern) -> Result<Coloring, Er
     }
 
     Ok(greedy_color(&d2))
+}
+
+/// Reusable zero-warm-allocation workspace for SIMD-batched forward sparse
+/// Jacobian and sparse Hessian evaluations via [`DualBatch`].
+#[derive(Clone, Debug)]
+pub struct SparseJacobianWorkspace<F, const W: usize = 8> {
+    x_batch: Vec<DualBatch<F, W>>,
+    y_batch: Vec<DualBatch<F, W>>,
+}
+
+impl<F: Float, const W: usize> SparseJacobianWorkspace<F, W> {
+    /// Create an empty workspace that sizes itself on the first call.
+    #[inline]
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            x_batch: Vec::new(),
+            y_batch: Vec::new(),
+        }
+    }
+
+    /// Create a pre-sized workspace for a `rows × cols` Jacobian so even the
+    /// first batched evaluation performs zero heap allocations.
+    #[inline]
+    #[must_use]
+    pub fn new(rows: usize, cols: usize) -> Self {
+        Self {
+            x_batch: vec![DualBatch::constant(F::ZERO); cols],
+            y_batch: vec![DualBatch::constant(F::ZERO); rows],
+        }
+    }
+
+    /// Allocated input buffer capacity.
+    #[inline]
+    #[must_use]
+    pub fn cols_capacity(&self) -> usize {
+        self.x_batch.capacity()
+    }
+
+    /// Allocated output buffer capacity.
+    #[inline]
+    #[must_use]
+    pub fn rows_capacity(&self) -> usize {
+        self.y_batch.capacity()
+    }
+}
+
+impl<F: Float, const W: usize> Default for SparseJacobianWorkspace<F, W> {
+    #[inline]
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+/// Evaluate a sparse Jacobian in compressed CSR value order (`values.len() == pattern.nnz()`)
+/// by propagating `W` graph-colored directional tangents simultaneously per
+/// function call using [`DualBatch<F, W>`].
+///
+/// With `W = 8` on an 8-color Jacobian, `f` is evaluated only **once** instead
+/// of 8 times, sharing all primal transcendental evaluations and auto-vectorizing
+/// the 8 tangent lanes. Warm calls with a pre-sized [`SparseJacobianWorkspace`]
+/// perform zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`Error::Shape`] if `W == 0`, `x.len() != pattern.cols()`,
+/// `values.len() != pattern.nnz()`, or `coloring.colors().len() != pattern.cols()`.
+pub fn sparse_jacobian_forward_batched_into<F: Float, const W: usize>(
+    pattern: &SparsityPattern,
+    coloring: &Coloring,
+    x: &[F],
+    mut f: impl FnMut(&[DualBatch<F, W>], &mut [DualBatch<F, W>]),
+    workspace: &mut SparseJacobianWorkspace<F, W>,
+    values: &mut [F],
+) -> Result<(), Error> {
+    let rows = pattern.rows();
+    let cols = pattern.cols();
+
+    if W == 0 || x.len() != cols || values.len() != pattern.nnz() || coloring.colors().len() != cols
+    {
+        return Err(Error::Shape);
+    }
+
+    if workspace.x_batch.len() != cols {
+        workspace.x_batch.resize(cols, DualBatch::constant(F::ZERO));
+    }
+
+    if workspace.y_batch.len() != rows {
+        workspace.y_batch.resize(rows, DualBatch::constant(F::ZERO));
+    }
+
+    let num_colors = coloring.num_colors();
+    let colors = coloring.colors();
+    let groups = coloring.groups();
+    let row_ptrs = pattern.row_ptrs();
+    let col_indices = pattern.col_indices();
+
+    let mut base = 0_usize;
+
+    while base < num_colors {
+        let chunk_len = (num_colors - base).min(W);
+
+        for (slot, &xj) in workspace.x_batch.iter_mut().zip(x) {
+            *slot = DualBatch::constant(xj);
+        }
+
+        for lane in 0..chunk_len {
+            for &col in &groups[base + lane] {
+                workspace.x_batch[col].tangents[lane] = F::ONE;
+            }
+        }
+
+        f(&workspace.x_batch, &mut workspace.y_batch);
+
+        if base == 0 && chunk_len == num_colors {
+            for (r, yr) in workspace.y_batch.iter().enumerate() {
+                let start = row_ptrs[r];
+                let end = row_ptrs[r + 1];
+
+                for (&c, slot) in col_indices[start..end].iter().zip(&mut values[start..end]) {
+                    *slot = yr.tangents[colors[c]];
+                }
+            }
+        } else {
+            for (r, yr) in workspace.y_batch.iter().enumerate() {
+                let start = row_ptrs[r];
+                let end = row_ptrs[r + 1];
+
+                for (&c, slot) in col_indices[start..end].iter().zip(&mut values[start..end]) {
+                    let lane = colors[c].wrapping_sub(base);
+
+                    if lane < chunk_len {
+                        *slot = yr.tangents[lane];
+                    }
+                }
+            }
+        }
+
+        base += chunk_len;
+    }
+
+    Ok(())
+}
+
+/// Evaluate a sparse symmetric Hessian in compressed CSR value order using
+/// `ceil(coloring.num_colors() / W)` SIMD-batched gradient evaluations via
+/// [`DualBatch<F, W>`] and a reusable [`SparseJacobianWorkspace`].
+///
+/// Warm calls perform zero heap allocations.
+///
+/// # Errors
+///
+/// Returns [`Error::Shape`] if `W == 0`, `pattern` is not square, or slice and
+/// coloring lengths disagree.
+pub fn sparse_hessian_from_gradient_batched_into<F: Float, const W: usize>(
+    pattern: &SparsityPattern,
+    coloring: &Coloring,
+    x: &[F],
+    grad: impl FnMut(&[DualBatch<F, W>], &mut [DualBatch<F, W>]),
+    workspace: &mut SparseJacobianWorkspace<F, W>,
+    values: &mut [F],
+) -> Result<(), Error> {
+    if pattern.rows() != pattern.cols() {
+        return Err(Error::Shape);
+    }
+
+    sparse_jacobian_forward_batched_into(pattern, coloring, x, grad, workspace, values)
 }
 
 /// Evaluate a sparse Jacobian in compressed CSR value order (`values.len() == pattern.nnz()`)
@@ -627,11 +794,11 @@ mod tests {
                     let mut v = xv[i] * xv[i] * 2.0;
 
                     if i > 0 {
-                        v = v - xv[i - 1].sin();
+                        v -= xv[i - 1].sin();
                     }
 
                     if i + 1 < n {
-                        v = v + (xv[i + 1] * 0.5).exp();
+                        v += (xv[i + 1] * 0.5).exp();
                     }
 
                     yv[i] = v;

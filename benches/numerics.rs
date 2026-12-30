@@ -4,9 +4,13 @@ use std::cell::RefCell;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use broomstick::core::poly;
 use broomstick::core::smooth::smooth_exp_lim;
-use broomstick::differentiation::{Dual, HyperDual, Jet, gradient, hessian_forward};
+use broomstick::core::{Elementary, poly};
+use broomstick::differentiation::{
+    Dual, DualBatch, HvpWorkspace, HyperDual, Jet, SparseJacobianWorkspace, SparsityPattern,
+    color_jacobian_columns, gradient, hessian_forward, hvp_into,
+    sparse_jacobian_forward_batched_into, sparse_jacobian_forward_into,
+};
 use broomstick::interpolation::{
     Axis, BicubicGrid, Boundary, Cursor, Curve, GaussianProcess, GpKernel, GradientEnhancedGp,
     Interpolation,
@@ -683,6 +687,24 @@ fn interpolation() {
     });
 }
 
+fn bench_stencil_8<T: Elementary<Real = f64>>(x: &[T], out: &mut [T]) {
+    let n = x.len();
+
+    for (i, dst) in out.iter_mut().enumerate().take(n) {
+        let lo = i.saturating_sub(3);
+        let hi = (i + 4).min(n - 1);
+        let mut acc = T::ZERO;
+
+        for (offset, &xj) in x[lo..=hi].iter().enumerate() {
+            let w = 0.15 * (offset as f64 + 1.0);
+            let term = (xj * T::from_real(w)).sin() + (xj * xj + T::from_real(1.0)).sqrt().ln();
+            acc += term / (T::from_real(2.0) + xj.tanh());
+        }
+
+        *dst = acc;
+    }
+}
+
 fn polynomials_and_ad() {
     measure("core/cubic_roots", 1, || {
         poly::cubic_roots(
@@ -710,6 +732,77 @@ fn polynomials_and_ad() {
             |[a, b, c]: [HyperDual<f64>; 3]| (a * b).exp() * c.sin() + (a * a + c * c + 1.0).ln(),
             black_box([1.1_f64, -0.5, 0.7]),
         )
+    });
+
+    // BS31: Forward-over-reverse HVP (`hvp_into`) on 64-D Rosenbrock.
+    let n_hvp = 64_usize;
+    let x_hvp: Vec<f64> = (0..n_hvp).map(|i| -0.6 + 0.03 * (i as f64)).collect();
+    let v_hvp: Vec<f64> = (0..n_hvp).map(|i| ((i as f64) * 0.37).sin()).collect();
+    let mut hvp_ws = HvpWorkspace::<f64>::with_capacity(n_hvp * 24);
+    let mut hvp_out = vec![0.0_f64; n_hvp];
+
+    measure("diff/hvp_rosenbrock_64", n_hvp, || {
+        hvp_into(
+            &mut hvp_ws,
+            black_box(&x_hvp),
+            black_box(&v_hvp),
+            |tape, vars| {
+                let mut sum = tape.constant(Dual::constant(0.0));
+
+                for i in 0..(vars.len() - 1) {
+                    let d = vars[i + 1] - vars[i] * vars[i];
+                    let o = 1.0 - vars[i];
+                    sum += d * d * 100.0 + o * o;
+                }
+
+                sum
+            },
+            black_box(&mut hvp_out),
+        )
+        .unwrap()
+    });
+
+    // BS31: 8-color nonlinear sparse Jacobian (N = 256) scalar Dual vs DualBatch<f64, 8>.
+    let n_jac = 256_usize;
+    let mut triplets = Vec::with_capacity(n_jac * 8);
+
+    for i in 0..n_jac {
+        let lo = i.saturating_sub(3);
+        let hi = (i + 4).min(n_jac - 1);
+
+        for j in lo..=hi {
+            triplets.push((i, j));
+        }
+    }
+
+    let jac_pat = SparsityPattern::from_triplets(n_jac, n_jac, &triplets).unwrap();
+    let jac_col = color_jacobian_columns(&jac_pat);
+    let x_jac: Vec<f64> = (0..n_jac).map(|i| -0.8 + 0.006 * (i as f64)).collect();
+    let mut jac_vals_scalar = vec![0.0_f64; jac_pat.nnz()];
+    let mut jac_vals_batch = vec![0.0_f64; jac_pat.nnz()];
+    let mut jac_ws = SparseJacobianWorkspace::<f64, 8>::new(n_jac, n_jac);
+
+    measure("diff/sparse_jac_8color_scalar", jac_pat.nnz(), || {
+        sparse_jacobian_forward_into(
+            &jac_pat,
+            &jac_col,
+            black_box(&x_jac),
+            bench_stencil_8,
+            black_box(&mut jac_vals_scalar),
+        )
+        .unwrap();
+    });
+
+    measure("diff/sparse_jac_8color_batch8", jac_pat.nnz(), || {
+        sparse_jacobian_forward_batched_into(
+            &jac_pat,
+            &jac_col,
+            black_box(&x_jac),
+            bench_stencil_8::<DualBatch<f64, 8>>,
+            &mut jac_ws,
+            black_box(&mut jac_vals_batch),
+        )
+        .unwrap();
     });
 }
 

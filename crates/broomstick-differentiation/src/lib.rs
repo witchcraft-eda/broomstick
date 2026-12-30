@@ -17,9 +17,11 @@ mod richardson;
 pub mod sparse_coloring;
 
 pub mod dual;
+pub mod dual_batch;
 pub mod hyper_dual;
 pub mod jet;
 pub mod reverse;
+pub mod revolve;
 pub mod taylor;
 
 #[cfg(feature = "alloc")]
@@ -37,20 +39,32 @@ pub use complex_step::{complex_step, complex_step_with, try_complex_step, try_co
 pub use dual::{Dual, derivative};
 #[cfg(feature = "alloc")]
 pub use dual::{gradient_into, jacobian_forward_into};
+pub use dual_batch::DualBatch;
 #[cfg(feature = "alloc")]
 pub use hyper_dual::hessian_forward_into;
 pub use hyper_dual::{HyperDual, hessian_forward, second_derivative};
 pub use jet::{Jet, gradient, jacobian_forward};
-pub use reverse::{RevVar, ReverseError, ReverseTape, TapeCheckpoint, TapeNode};
+#[cfg(feature = "alloc")]
+pub use reverse::{HvpSession, HvpWorkspace, hvp_and_grad_into, hvp_into};
+pub use reverse::{
+    RevVar, ReverseError, ReverseTape, TapeCheckpoint, TapeNode, TapeScalar,
+    hvp_and_grad_with_scratch, hvp_with_scratch,
+};
+pub use revolve::{
+    OnlineForwardAction, OnlineReverseSchedule, OnlineRevolve, RevolveAction, RevolveSchedule,
+    revolve_max_steps, revolve_min_advances, revolve_min_reps,
+};
 pub use richardson::{
     RichardsonOptions, RichardsonReport, richardson, richardson_with, try_richardson,
     try_richardson_with,
 };
 #[cfg(feature = "alloc")]
 pub use sparse_coloring::{
-    Coloring, SparsityPattern, color_hessian_symmetric, color_jacobian_columns,
-    color_jacobian_rows, sparse_hessian_forward_into, sparse_hessian_from_gradient_into,
-    sparse_jacobian_forward_into, sparse_jacobian_reverse_into,
+    Coloring, SparseJacobianWorkspace, SparsityPattern, color_hessian_symmetric,
+    color_jacobian_columns, color_jacobian_rows, sparse_hessian_forward_into,
+    sparse_hessian_from_gradient_batched_into, sparse_hessian_from_gradient_into,
+    sparse_jacobian_forward_batched_into, sparse_jacobian_forward_into,
+    sparse_jacobian_reverse_into,
 };
 pub use taylor::{Taylor, taylor_derivatives};
 

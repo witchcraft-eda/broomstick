@@ -65,25 +65,31 @@ impl OnlineHigherMoments {
             m2: 0.0,
             m3: 0.0,
             m4: 0.0,
-            min: f64::INFINITY,
-            max: f64::NEG_INFINITY,
+            min: 0.0,
+            max: 0.0,
         }
+    }
+
+    /// Reset the accumulator to its empty initial state.
+    #[inline]
+    pub fn reset(&mut self) {
+        *self = Self::new();
     }
 
     /// Push a single finite observation `x` into the running moments in $O(1)$.
     #[inline]
     pub fn push(&mut self, x: f64) {
+        if self.count == 0 {
+            self.min = x;
+            self.max = x;
+        } else {
+            self.min = self.min.min(x);
+            self.max = self.max.max(x);
+        }
+
         let n1 = self.count as f64;
         self.count += 1;
         let n = self.count as f64;
-
-        if x < self.min {
-            self.min = x;
-        }
-
-        if x > self.max {
-            self.max = x;
-        }
 
         let delta = x - self.mean;
         let delta_n = delta / n;
@@ -1150,22 +1156,103 @@ struct Centroid {
 /// streaming quantile and extreme-tail estimation ($q = 10^{-3}, 10^{-4}, \dots$).
 ///
 /// Pre-allocates fixed-capacity centroid, staging, and sort-scratch buffers at
-/// construction so that warm [`Self::add`], [`Self::add_weighted`],
-/// [`Self::compress`], [`Self::quantile`], and [`Self::cdf`] loops perform
-/// **strictly zero heap allocations** (`alloc_count == 0`).
+/// construction (and restores them on `serde` deserialization) so that warm
+/// [`Self::add`], [`Self::add_weighted`], [`Self::compress`], [`Self::quantile`],
+/// and [`Self::cdf`] loops perform **strictly zero heap allocations** (`alloc_count == 0`).
 #[cfg(feature = "alloc")]
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct TDigest {
     compression: f64,
+    buffer_capacity: usize,
     centroids: Vec<Centroid>,
     unmerged: Vec<Centroid>,
+    #[cfg_attr(feature = "serde", serde(skip_serializing))]
     scratch: Vec<Centroid>,
     total_weight: f64,
     unmerged_weight: f64,
     min: f64,
     max: f64,
     reverse_merge: bool,
+}
+
+#[cfg(all(feature = "alloc", feature = "serde"))]
+#[derive(serde::Deserialize)]
+struct TDigestRepr {
+    compression: f64,
+    #[serde(default)]
+    buffer_capacity: Option<usize>,
+    centroids: Vec<Centroid>,
+    unmerged: Vec<Centroid>,
+    total_weight: f64,
+    unmerged_weight: f64,
+    min: f64,
+    max: f64,
+    reverse_merge: bool,
+}
+
+#[cfg(all(feature = "alloc", feature = "serde"))]
+impl<'de> serde::Deserialize<'de> for TDigest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let repr = TDigestRepr::deserialize(deserializer)?;
+
+        if !repr.compression.is_finite() || repr.compression < 10.0 {
+            return Err(serde::de::Error::custom(
+                "TDigest compression must be finite and >= 10.0",
+            ));
+        }
+
+        if !repr.total_weight.is_finite()
+            || repr.total_weight < 0.0
+            || !repr.unmerged_weight.is_finite()
+            || repr.unmerged_weight < 0.0
+            || !repr.min.is_finite()
+            || !repr.max.is_finite()
+        {
+            return Err(serde::de::Error::custom(
+                "TDigest weights and extrema must be finite",
+            ));
+        }
+
+        let default_max_c = (repr.compression.ceil() as usize) + 16;
+        let default_buf_cap = (default_max_c * 5).max(512);
+        let buffer_capacity = repr
+            .buffer_capacity
+            .unwrap_or(default_buf_cap)
+            .max(32)
+            .max(repr.unmerged.len());
+        let max_centroids = ((repr.compression.ceil() as usize) + 32).max(repr.centroids.len());
+
+        let mut centroids = repr.centroids;
+
+        if centroids.capacity() < max_centroids {
+            centroids.reserve_exact(max_centroids - centroids.len());
+        }
+
+        let mut unmerged = repr.unmerged;
+
+        if unmerged.capacity() < buffer_capacity {
+            unmerged.reserve_exact(buffer_capacity - unmerged.len());
+        }
+
+        let scratch = Vec::with_capacity(centroids.capacity() + unmerged.capacity());
+
+        Ok(Self {
+            compression: repr.compression,
+            buffer_capacity,
+            centroids,
+            unmerged,
+            scratch,
+            total_weight: repr.total_weight,
+            unmerged_weight: repr.unmerged_weight,
+            min: repr.min,
+            max: repr.max,
+            reverse_merge: repr.reverse_merge,
+        })
+    }
 }
 
 #[cfg(feature = "alloc")]
@@ -1211,16 +1298,20 @@ impl TDigest {
         // (length delta/2). Because no two adjacent emitted centroids can have combined
         // k-span <= 1, compressed centroid count is strictly bounded by ceil(delta) + 2.
         let max_centroids = (compression.ceil() as usize) + 32;
+        let centroids = Vec::with_capacity(max_centroids);
+        let unmerged = Vec::with_capacity(buffer_capacity);
+        let scratch = Vec::with_capacity(centroids.capacity() + unmerged.capacity());
 
         Ok(Self {
             compression,
-            centroids: Vec::with_capacity(max_centroids),
-            unmerged: Vec::with_capacity(buffer_capacity),
-            scratch: Vec::with_capacity(max_centroids + buffer_capacity),
+            buffer_capacity,
+            centroids,
+            unmerged,
+            scratch,
             total_weight: 0.0,
             unmerged_weight: 0.0,
-            min: f64::INFINITY,
-            max: f64::NEG_INFINITY,
+            min: 0.0,
+            max: 0.0,
             reverse_merge: false,
         })
     }
@@ -1277,8 +1368,8 @@ impl TDigest {
         self.scratch.clear();
         self.total_weight = 0.0;
         self.unmerged_weight = 0.0;
-        self.min = f64::INFINITY;
-        self.max = f64::NEG_INFINITY;
+        self.min = 0.0;
+        self.max = 0.0;
         self.reverse_merge = false;
     }
 
@@ -1297,12 +1388,17 @@ impl TDigest {
             return;
         }
 
-        if value < self.min {
+        if self.total_weight() == 0.0 {
             self.min = value;
-        }
-
-        if value > self.max {
             self.max = value;
+        } else {
+            if value < self.min {
+                self.min = value;
+            }
+
+            if value > self.max {
+                self.max = value;
+            }
         }
 
         if self.unmerged.len() == self.unmerged.capacity() {
@@ -1391,16 +1487,27 @@ impl TDigest {
     pub fn merge(&mut self, other: &mut Self) {
         other.compress();
 
+        if other.total_weight() == 0.0 {
+            return;
+        }
+
+        let was_empty = self.total_weight() == 0.0;
+
         for &c in &other.centroids {
             self.add_weighted(c.mean, c.weight);
         }
 
-        if other.min < self.min {
+        if was_empty {
             self.min = other.min;
-        }
-
-        if other.max > self.max {
             self.max = other.max;
+        } else {
+            if other.min < self.min {
+                self.min = other.min;
+            }
+
+            if other.max > self.max {
+                self.max = other.max;
+            }
         }
     }
 

@@ -35,7 +35,6 @@ use crate::ExactError;
 /// ```
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[must_use]
 pub struct U256 {
     limbs: [u64; 4],
 }
@@ -62,6 +61,7 @@ impl U256 {
 
     /// Construct directly from little-endian `[l0, l1, l2, l3]` limbs.
     #[inline]
+    #[must_use]
     pub const fn from_limbs(limbs: [u64; 4]) -> Self {
         Self { limbs }
     }
@@ -75,6 +75,7 @@ impl U256 {
 
     /// Construct from a `u64`.
     #[inline]
+    #[must_use]
     pub const fn from_u64(v: u64) -> Self {
         Self {
             limbs: [v, 0, 0, 0],
@@ -83,6 +84,7 @@ impl U256 {
 
     /// Construct from a `u128`.
     #[inline]
+    #[must_use]
     pub const fn from_u128(v: u128) -> Self {
         Self {
             limbs: [v as u64, (v >> 64) as u64, 0, 0],
@@ -91,6 +93,7 @@ impl U256 {
 
     /// Construct directly from low and high 128-bit halves.
     #[inline]
+    #[must_use]
     pub const fn from_lo_hi(lo: u128, hi: u128) -> Self {
         Self {
             limbs: [lo as u64, (lo >> 64) as u64, hi as u64, (hi >> 64) as u64],
@@ -163,6 +166,7 @@ impl U256 {
 
     /// Construct from 32 little-endian bytes.
     #[inline]
+    #[must_use]
     pub const fn from_le_bytes(bytes: [u8; 32]) -> Self {
         let l0 = u64::from_le_bytes([
             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
@@ -256,15 +260,24 @@ impl U256 {
         ((self.limbs[limb] >> offset) & 1) != 0
     }
 
+    /// Return a copy of `self` with bit `idx` (`0 <= idx < 256`) set to `1`.
+    ///
+    /// If `idx >= 256`, returns `self` unchanged.
     #[inline]
-    fn set_bit(&mut self, idx: u32) {
-        let limb = (idx / 64) as usize;
-        let offset = idx % 64;
-        self.limbs[limb] |= 1_u64 << offset;
+    #[must_use]
+    pub const fn with_bit_set(mut self, idx: u32) -> Self {
+        if idx < 256 {
+            let limb = (idx / 64) as usize;
+            let offset = idx % 64;
+            self.limbs[limb] |= 1_u64 << offset;
+        }
+
+        self
     }
 
     /// Addition returning `(wrapped_sum, overflowed)`.
     #[inline]
+    #[must_use]
     pub const fn overflowing_add(self, rhs: Self) -> (Self, bool) {
         let (l0, c0) = self.limbs[0].overflowing_add(rhs.limbs[0]);
 
@@ -299,12 +312,14 @@ impl U256 {
 
     /// Wrapping unsigned addition modulo `2^256`.
     #[inline]
+    #[must_use]
     pub const fn wrapping_add(self, rhs: Self) -> Self {
         self.overflowing_add(rhs).0
     }
 
     /// Subtraction returning `(wrapped_diff, borrowed)`.
     #[inline]
+    #[must_use]
     pub const fn overflowing_sub(self, rhs: Self) -> (Self, bool) {
         let (l0, b0) = self.limbs[0].overflowing_sub(rhs.limbs[0]);
 
@@ -339,12 +354,14 @@ impl U256 {
 
     /// Wrapping unsigned subtraction modulo `2^256`.
     #[inline]
+    #[must_use]
     pub const fn wrapping_sub(self, rhs: Self) -> Self {
         self.overflowing_sub(rhs).0
     }
 
     /// Multiply by a single `u64`, returning `(low_256_bits, carry_u64)`.
     #[inline]
+    #[must_use]
     pub const fn overflowing_mul_u64(self, rhs: u64) -> (Self, u64) {
         let r = rhs as u128;
 
@@ -383,6 +400,7 @@ impl U256 {
 
     /// Wrapping multiplication by a `u64` (panics in debug builds on overflow).
     #[inline]
+    #[must_use]
     pub const fn mul_u64(self, rhs: u64) -> Self {
         let (prod, carry) = self.overflowing_mul_u64(rhs);
         debug_assert!(carry == 0, "U256::mul_u64 overflow");
@@ -391,6 +409,7 @@ impl U256 {
 
     /// Exact widening multiplication `u128 × u128 -> U256` (never overflows).
     #[inline]
+    #[must_use]
     pub const fn mul_wide_u128(a: u128, b: u128) -> Self {
         let a0 = a as u64 as u128;
         let a1 = (a >> 64) as u64 as u128;
@@ -419,45 +438,44 @@ impl U256 {
 
     /// Full 256×256 multiplication returning `(low_256_bits, overflowed)`.
     #[inline]
-    pub fn overflowing_mul(self, rhs: Self) -> (Self, bool) {
+    #[must_use]
+    pub const fn overflowing_mul(self, rhs: Self) -> (Self, bool) {
         let mut out = [0_u64; 4];
         let mut overflow = false;
+        let mut i = 0;
 
-        for (i, &a_limb) in self.limbs.iter().enumerate() {
-            let ai = u128::from(a_limb);
+        while i < 4 {
+            let ai = self.limbs[i] as u128;
 
-            if ai == 0 {
-                continue;
-            }
+            if ai != 0 {
+                let mut carry = 0_u128;
+                let mut j = 0;
 
-            let mut carry = 0_u128;
+                while j < 4 {
+                    let prod = ai * (rhs.limbs[j] as u128) + carry;
+                    let k = i + j;
 
-            for (j, &b_limb) in rhs.limbs.iter().enumerate() {
-                let prod = ai * u128::from(b_limb) + carry;
-                let k = i + j;
+                    if k < 4 {
+                        let sum = (out[k] as u128) + (prod & (u64::MAX as u128));
+                        out[k] = sum as u64;
+                        carry = (prod >> 64) + (sum >> 64);
+                    } else {
+                        if prod != 0 {
+                            overflow = true;
+                        }
 
-                if k < 4 {
-                    let sum = u128::from(out[k]) + (prod & u128::from(u64::MAX));
-                    out[k] = sum as u64;
-                    carry = (prod >> 64) + (sum >> 64);
-                } else {
-                    if prod != 0 {
-                        overflow = true;
+                        carry = prod >> 64;
                     }
 
-                    carry = prod >> 64;
+                    j += 1;
                 }
-            }
 
-            if carry != 0 {
-                let k = i + 4;
-
-                if k < 4 {
-                    out[k] = out[k].wrapping_add(carry as u64);
-                } else {
+                if carry != 0 {
                     overflow = true;
                 }
             }
+
+            i += 1;
         }
 
         (Self { limbs: out }, overflow)
@@ -466,7 +484,7 @@ impl U256 {
     /// Checked 256×256 unsigned multiplication, returning `None` on overflow.
     #[inline]
     #[must_use]
-    pub fn checked_mul(self, rhs: Self) -> Option<Self> {
+    pub const fn checked_mul(self, rhs: Self) -> Option<Self> {
         let (prod, overflow) = self.overflowing_mul(rhs);
 
         if overflow { None } else { Some(prod) }
@@ -474,12 +492,14 @@ impl U256 {
 
     /// Wrapping 256×256 unsigned multiplication modulo `2^256`.
     #[inline]
-    pub fn wrapping_mul(self, rhs: Self) -> Self {
+    #[must_use]
+    pub const fn wrapping_mul(self, rhs: Self) -> Self {
         self.overflowing_mul(rhs).0
     }
 
     /// Shift left by `bits` (`0..256`; shifts `>= 256` yield `ZERO`).
     #[inline]
+    #[must_use]
     pub const fn shl_bits(self, bits: u32) -> Self {
         if bits == 0 {
             return self;
@@ -531,6 +551,7 @@ impl U256 {
 
     /// Logical shift right by `bits` (`0..256`; shifts `>= 256` yield `ZERO`).
     #[inline]
+    #[must_use]
     pub const fn shr_bits(self, bits: u32) -> Self {
         if bits == 0 {
             return self;
@@ -588,6 +609,7 @@ impl U256 {
     ///
     /// Panics if `rhs == 0`.
     #[inline]
+    #[must_use]
     pub const fn div_rem_u64(self, rhs: u64) -> (Self, u64) {
         assert!(rhs != 0, "U256::div_rem_u64 division by zero");
 
@@ -621,12 +643,12 @@ impl U256 {
     /// or `None` if `rhs == 0`.
     #[inline]
     #[must_use]
-    pub fn checked_div_rem(self, rhs: Self) -> Option<(Self, Self)> {
+    pub const fn checked_div_rem(self, rhs: Self) -> Option<(Self, Self)> {
         if rhs.is_zero() {
             return None;
         }
 
-        match self.cmp(&rhs) {
+        match self.cmp_const(rhs) {
             Ordering::Less => return Some((Self::ZERO, self)),
             Ordering::Equal => return Some((Self::ONE, Self::ZERO)),
             Ordering::Greater => {}
@@ -640,8 +662,8 @@ impl U256 {
 
         // Fast path: both operands fit in 128 bits.
         if (self.limbs[2] | self.limbs[3] | rhs.limbs[2] | rhs.limbs[3]) == 0 {
-            let a = u128::from(self.limbs[0]) | (u128::from(self.limbs[1]) << 64);
-            let b = u128::from(rhs.limbs[0]) | (u128::from(rhs.limbs[1]) << 64);
+            let a = (self.limbs[0] as u128) | ((self.limbs[1] as u128) << 64);
+            let b = (rhs.limbs[0] as u128) | ((rhs.limbs[1] as u128) << 64);
 
             return Some((Self::from_u128(a / b), Self::from_u128(a % b)));
         }
@@ -651,13 +673,19 @@ impl U256 {
         let mut rem = self;
         let mut quot = Self::ZERO;
         let mut divisor = rhs.shl_bits(shift);
+        let mut bit = shift;
 
-        for bit in (0..=shift).rev() {
-            if rem >= divisor {
+        loop {
+            if !matches!(rem.cmp_const(divisor), Ordering::Less) {
                 rem = rem.wrapping_sub(divisor);
-                quot.set_bit(bit);
+                quot = quot.with_bit_set(bit);
             }
 
+            if bit == 0 {
+                break;
+            }
+
+            bit -= 1;
             divisor = divisor.shr_one();
         }
 
@@ -670,13 +698,17 @@ impl U256 {
     ///
     /// Panics if `rhs == U256::ZERO`.
     #[inline]
-    pub fn div_rem(self, rhs: Self) -> (Self, Self) {
-        self.checked_div_rem(rhs)
-            .expect("U256::div_rem division by zero")
+    #[must_use]
+    pub const fn div_rem(self, rhs: Self) -> (Self, Self) {
+        match self.checked_div_rem(rhs) {
+            Some(qr) => qr,
+            None => panic!("U256::div_rem division by zero"),
+        }
     }
 
     /// Exact full widening `256 × 256 -> 512`-bit product returning `(low, high)`.
     #[inline]
+    #[must_use]
     pub const fn widening_mul(self, rhs: Self) -> (Self, Self) {
         let mut acc = [0_u64; 8];
         let mut i = 0;
@@ -711,6 +743,7 @@ impl U256 {
     ///
     /// Returns `U256::ZERO` if both inputs are zero.
     #[inline]
+    #[must_use]
     pub const fn gcd(mut a: Self, mut b: Self) -> Self {
         if a.is_zero() {
             return b;
@@ -1091,7 +1124,6 @@ impl Debug for U256 {
 /// ```
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[must_use]
 pub struct I256 {
     limbs: [u64; 4],
 }
@@ -1125,6 +1157,7 @@ impl I256 {
 
     /// Construct directly from two's-complement little-endian limbs.
     #[inline]
+    #[must_use]
     pub const fn from_limbs(limbs: [u64; 4]) -> Self {
         Self { limbs }
     }
@@ -1138,18 +1171,21 @@ impl I256 {
 
     /// Reinterpret the raw bits of a [`U256`] as a two's-complement [`I256`].
     #[inline]
+    #[must_use]
     pub const fn from_u256_wrapping(u: U256) -> Self {
         Self { limbs: u.limbs }
     }
 
     /// Reinterpret the raw two's-complement bits of this [`I256`] as [`U256`].
     #[inline]
+    #[must_use]
     pub const fn to_u256_wrapping(self) -> U256 {
         U256 { limbs: self.limbs }
     }
 
     /// Construct from a `u64`.
     #[inline]
+    #[must_use]
     pub const fn from_u64(v: u64) -> Self {
         Self {
             limbs: [v, 0, 0, 0],
@@ -1158,6 +1194,7 @@ impl I256 {
 
     /// Construct from an `i64` with sign extension.
     #[inline]
+    #[must_use]
     pub const fn from_i64(v: i64) -> Self {
         let sign = (v >> 63) as u64;
 
@@ -1168,28 +1205,30 @@ impl I256 {
 
     /// Construct from a `u128`.
     #[inline]
+    #[must_use]
     pub const fn from_u128(v: u128) -> Self {
         Self {
             limbs: [v as u64, (v >> 64) as u64, 0, 0],
         }
     }
 
-    /// Construct directly from low and high 128-bit halves.
+    /// Construct directly from raw two's-complement low and high 128-bit bit halves.
     #[inline]
+    #[must_use]
     pub const fn from_lo_hi(lo: u128, hi: u128) -> Self {
         Self {
             limbs: [lo as u64, (lo >> 64) as u64, hi as u64, (hi >> 64) as u64],
         }
     }
 
-    /// Extract the low 128 bits.
+    /// Extract the raw two's-complement low 128-bit half.
     #[inline]
     #[must_use]
     pub const fn lo(self) -> u128 {
         (self.limbs[0] as u128) | ((self.limbs[1] as u128) << 64)
     }
 
-    /// Extract the high 128 bits.
+    /// Extract the raw two's-complement high 128-bit half.
     #[inline]
     #[must_use]
     pub const fn hi(self) -> u128 {
@@ -1203,7 +1242,7 @@ impl I256 {
         (self.limbs[0] & 1) == 0
     }
 
-    /// Return `Some(u128)` if `self <= u128::MAX`, or `None` otherwise.
+    /// Return `Some(u128)` if `0 <= self <= u128::MAX`, or `None` otherwise.
     #[inline]
     #[must_use]
     pub const fn to_u128_checked(self) -> Option<u128> {
@@ -1214,10 +1253,15 @@ impl I256 {
         }
     }
 
-    /// Convert to `u128`, clamping values above `u128::MAX` to `u128::MAX`.
+    /// Convert to `u128`, clamping negative values to `0` and values above
+    /// `u128::MAX` to `u128::MAX`.
     #[inline]
     #[must_use]
     pub const fn to_u128_saturating(self) -> u128 {
+        if self.is_negative() {
+            return 0;
+        }
+
         if (self.limbs[2] | self.limbs[3]) == 0 {
             self.lo()
         } else {
@@ -1225,11 +1269,22 @@ impl I256 {
         }
     }
 
-    /// Compare two [`U256`] values in `const` context.
+    /// Compare two [`I256`] values in `const` context.
     #[inline]
     #[must_use]
     pub const fn cmp_const(self, rhs: Self) -> Ordering {
-        let mut i = 4;
+        let lhs_hi = self.limbs[3] as i64;
+        let rhs_hi = rhs.limbs[3] as i64;
+
+        if lhs_hi < rhs_hi {
+            return Ordering::Less;
+        }
+
+        if lhs_hi > rhs_hi {
+            return Ordering::Greater;
+        }
+
+        let mut i = 3;
 
         while i > 0 {
             i -= 1;
@@ -1248,6 +1303,7 @@ impl I256 {
 
     /// Construct from an `i128` with sign extension.
     #[inline]
+    #[must_use]
     pub const fn from_i128(v: i128) -> Self {
         let sign = (v >> 127) as u64;
 
@@ -1367,6 +1423,7 @@ impl I256 {
 
     /// Exact unsigned magnitude as [`U256`] (exact even for [`Self::MIN`]).
     #[inline]
+    #[must_use]
     pub const fn abs_u256(self) -> U256 {
         if self.is_negative() {
             self.wrapping_neg().to_u256_wrapping()
@@ -1377,6 +1434,7 @@ impl I256 {
 
     /// Wrapping two's-complement negation (`wrapping_neg(MIN) == MIN`).
     #[inline]
+    #[must_use]
     pub const fn wrapping_neg(self) -> Self {
         let inv = U256::from_limbs([
             !self.limbs[0],
@@ -1405,6 +1463,7 @@ impl I256 {
 
     /// Signed addition returning `(wrapped_sum, overflowed)`.
     #[inline]
+    #[must_use]
     pub const fn overflowing_add(self, rhs: Self) -> (Self, bool) {
         let sum =
             Self::from_u256_wrapping(self.to_u256_wrapping().wrapping_add(rhs.to_u256_wrapping()));
@@ -1427,12 +1486,14 @@ impl I256 {
 
     /// Wrapping two's-complement addition.
     #[inline]
+    #[must_use]
     pub const fn wrapping_add(self, rhs: Self) -> Self {
         self.overflowing_add(rhs).0
     }
 
     /// Signed subtraction returning `(wrapped_diff, overflowed)`.
     #[inline]
+    #[must_use]
     pub const fn overflowing_sub(self, rhs: Self) -> (Self, bool) {
         let diff =
             Self::from_u256_wrapping(self.to_u256_wrapping().wrapping_sub(rhs.to_u256_wrapping()));
@@ -1455,6 +1516,7 @@ impl I256 {
 
     /// Wrapping two's-complement subtraction.
     #[inline]
+    #[must_use]
     pub const fn wrapping_sub(self, rhs: Self) -> Self {
         self.overflowing_sub(rhs).0
     }
@@ -1462,6 +1524,7 @@ impl I256 {
     /// Exact widening multiplication `i128 × i128 -> I256` (never overflows,
     /// because `|i128::MIN|^2 = 2^254 < 2^255`).
     #[inline]
+    #[must_use]
     pub const fn mul_wide_i128(a: i128, b: i128) -> Self {
         let neg = (a < 0) ^ (b < 0);
         let mag = U256::mul_wide_u128(a.unsigned_abs(), b.unsigned_abs());
@@ -1479,7 +1542,8 @@ impl I256 {
 
     /// Multiply by an unsigned `u64` (panics in debug builds on signed overflow).
     #[inline]
-    pub fn mul_u64(self, rhs: u64) -> Self {
+    #[must_use]
+    pub const fn mul_u64(self, rhs: u64) -> Self {
         let neg = self.is_negative();
         let (mag, carry) = self.abs_u256().overflowing_mul_u64(rhs);
         let max_mag = if neg {
@@ -1488,7 +1552,7 @@ impl I256 {
             Self::MAX.to_u256_wrapping()
         };
         debug_assert!(
-            carry == 0 && mag <= max_mag,
+            carry == 0 && !matches!(mag.cmp_const(max_mag), Ordering::Greater),
             "I256::mul_u64 signed overflow"
         );
         let signed = Self::from_u256_wrapping(mag);
@@ -1499,7 +1563,7 @@ impl I256 {
     /// Checked signed 256×256 multiplication.
     #[inline]
     #[must_use]
-    pub fn checked_mul(self, rhs: Self) -> Option<Self> {
+    pub const fn checked_mul(self, rhs: Self) -> Option<Self> {
         let neg = self.is_negative() ^ rhs.is_negative();
         let (mag, overflow) = self.abs_u256().overflowing_mul(rhs.abs_u256());
 
@@ -1508,13 +1572,19 @@ impl I256 {
         }
 
         if neg {
-            if mag > Self::MIN.to_u256_wrapping() {
+            if matches!(
+                mag.cmp_const(Self::MIN.to_u256_wrapping()),
+                Ordering::Greater
+            ) {
                 return None;
             }
 
             Some(Self::from_u256_wrapping(mag).wrapping_neg())
         } else {
-            if mag > Self::MAX.to_u256_wrapping() {
+            if matches!(
+                mag.cmp_const(Self::MAX.to_u256_wrapping()),
+                Ordering::Greater
+            ) {
                 return None;
             }
 
@@ -1524,7 +1594,8 @@ impl I256 {
 
     /// Wrapping two's-complement 256×256 multiplication.
     #[inline]
-    pub fn wrapping_mul(self, rhs: Self) -> Self {
+    #[must_use]
+    pub const fn wrapping_mul(self, rhs: Self) -> Self {
         Self::from_u256_wrapping(self.to_u256_wrapping().wrapping_mul(rhs.to_u256_wrapping()))
     }
 
@@ -1532,12 +1603,18 @@ impl I256 {
     /// or `None` on division by zero or `I256::MIN / -1`.
     #[inline]
     #[must_use]
-    pub fn checked_div_rem(self, rhs: Self) -> Option<(Self, Self)> {
-        if rhs.is_zero() || (self == Self::MIN && rhs == Self::NEG_ONE) {
+    pub const fn checked_div_rem(self, rhs: Self) -> Option<(Self, Self)> {
+        let is_min_div_neg_one = matches!(self.cmp_const(Self::MIN), Ordering::Equal)
+            && matches!(rhs.cmp_const(Self::NEG_ONE), Ordering::Equal);
+
+        if rhs.is_zero() || is_min_div_neg_one {
             return None;
         }
 
-        let (q_mag, r_mag) = self.abs_u256().checked_div_rem(rhs.abs_u256())?;
+        let Some((q_mag, r_mag)) = self.abs_u256().checked_div_rem(rhs.abs_u256()) else {
+            return None;
+        };
+
         let q_neg = self.is_negative() ^ rhs.is_negative();
         let r_neg = self.is_negative();
 
@@ -1561,18 +1638,63 @@ impl I256 {
     ///
     /// Panics if `rhs == 0` or `(self == I256::MIN && rhs == -1)`.
     #[inline]
-    pub fn div_rem(self, rhs: Self) -> (Self, Self) {
-        self.checked_div_rem(rhs)
-            .expect("I256::div_rem division by zero or overflow")
+    #[must_use]
+    pub const fn div_rem(self, rhs: Self) -> (Self, Self) {
+        match self.checked_div_rem(rhs) {
+            Some(qr) => qr,
+            None => panic!("I256::div_rem division by zero or overflow"),
+        }
+    }
+
+    /// Checked truncating signed division by an arbitrary unsigned [`U256`]
+    /// divisor (including `den >= 2^255`), returning `Some((quotient, remainder))`,
+    /// or `None` if `den == U256::ZERO`.
+    #[inline]
+    #[must_use]
+    pub const fn checked_div_rem_u256(self, den: U256) -> Option<(Self, Self)> {
+        let Some((q_mag, r_mag)) = self.abs_u256().checked_div_rem(den) else {
+            return None;
+        };
+
+        let neg = self.is_negative();
+
+        let Some(q) = Self::from_u256_sign(q_mag, neg) else {
+            return None;
+        };
+
+        let Some(r) = Self::from_u256_sign(r_mag, neg) else {
+            return None;
+        };
+
+        Some((q, r))
     }
 
     /// Exact mathematical floor `floor(self / rhs)` for non-zero `rhs`.
     #[inline]
     #[must_use]
-    pub fn div_floor(self, rhs: Self) -> Option<Self> {
-        let (q, r) = self.checked_div_rem(rhs)?;
+    pub const fn div_floor(self, rhs: Self) -> Option<Self> {
+        let Some((q, r)) = self.checked_div_rem(rhs) else {
+            return None;
+        };
 
         if !r.is_zero() && (self.is_negative() ^ rhs.is_negative()) {
+            q.checked_sub(Self::ONE)
+        } else {
+            Some(q)
+        }
+    }
+
+    /// Exact mathematical floor `floor(self / den)` for any non-zero unsigned
+    /// [`U256`] divisor `den` (including `den >= 2^255`), returning `None` if
+    /// `den == U256::ZERO`.
+    #[inline]
+    #[must_use]
+    pub const fn div_floor_u256(self, den: U256) -> Option<Self> {
+        let Some((q, r)) = self.checked_div_rem_u256(den) else {
+            return None;
+        };
+
+        if !r.is_zero() && self.is_negative() {
             q.checked_sub(Self::ONE)
         } else {
             Some(q)
@@ -1584,9 +1706,11 @@ impl I256 {
     /// Maps half-integers toward `+∞`: `-1/2 -> 0`, `+1/2 -> 1`, `-3/2 -> -1`, `+3/2 -> 2`.
     #[inline]
     #[must_use]
-    pub fn div_floor_half_up(self, den: U256) -> Option<Self> {
+    pub const fn div_floor_half_up(self, den: U256) -> Option<Self> {
         let neg = self.is_negative();
-        let (q_mag, r_mag) = self.abs_u256().checked_div_rem(den)?;
+        let Some((q_mag, r_mag)) = self.abs_u256().checked_div_rem(den) else {
+            return None;
+        };
 
         if r_mag.is_zero() {
             return Self::from_u256_sign(q_mag, neg);
@@ -1596,13 +1720,19 @@ impl I256 {
 
         if !neg {
             if !matches!(rem_cmp, Ordering::Less) {
-                let next = q_mag.checked_add(U256::ONE)?;
+                let Some(next) = q_mag.checked_add(U256::ONE) else {
+                    return None;
+                };
+
                 Self::from_u256_sign(next, false)
             } else {
                 Self::from_u256_sign(q_mag, false)
             }
         } else if matches!(rem_cmp, Ordering::Greater) {
-            let next = q_mag.checked_add(U256::ONE)?;
+            let Some(next) = q_mag.checked_add(U256::ONE) else {
+                return None;
+            };
+
             Self::from_u256_sign(next, true)
         } else {
             Self::from_u256_sign(q_mag, true)
@@ -1612,9 +1742,11 @@ impl I256 {
     /// Exact round-half-away-from-zero for strictly positive `den > 0` (`+1/2 -> +1`, `-1/2 -> -1`).
     #[inline]
     #[must_use]
-    pub fn div_round_half_away(self, den: U256) -> Option<Self> {
+    pub const fn div_round_half_away(self, den: U256) -> Option<Self> {
         let neg = self.is_negative();
-        let (q_mag, r_mag) = self.abs_u256().checked_div_rem(den)?;
+        let Some((q_mag, r_mag)) = self.abs_u256().checked_div_rem(den) else {
+            return None;
+        };
 
         if r_mag.is_zero() {
             return Self::from_u256_sign(q_mag, neg);
@@ -1623,7 +1755,10 @@ impl I256 {
         let rem_cmp = r_mag.cmp_const(den.wrapping_sub(r_mag));
 
         if !matches!(rem_cmp, Ordering::Less) {
-            let next = q_mag.checked_add(U256::ONE)?;
+            let Some(next) = q_mag.checked_add(U256::ONE) else {
+                return None;
+            };
+
             Self::from_u256_sign(next, neg)
         } else {
             Self::from_u256_sign(q_mag, neg)
@@ -1633,9 +1768,11 @@ impl I256 {
     /// Exact IEEE round-to-nearest-even (ties to even) for strictly positive `den > 0`.
     #[inline]
     #[must_use]
-    pub fn div_round_nearest_even(self, den: U256) -> Option<Self> {
+    pub const fn div_round_nearest_even(self, den: U256) -> Option<Self> {
         let neg = self.is_negative();
-        let (q_mag, r_mag) = self.abs_u256().checked_div_rem(den)?;
+        let Some((q_mag, r_mag)) = self.abs_u256().checked_div_rem(den) else {
+            return None;
+        };
 
         if r_mag.is_zero() {
             return Self::from_u256_sign(q_mag, neg);
@@ -1648,7 +1785,10 @@ impl I256 {
         };
 
         if round_up {
-            let next = q_mag.checked_add(U256::ONE)?;
+            let Some(next) = q_mag.checked_add(U256::ONE) else {
+                return None;
+            };
+
             Self::from_u256_sign(next, neg)
         } else {
             Self::from_u256_sign(q_mag, neg)
@@ -1674,12 +1814,14 @@ impl I256 {
 
     /// Logical left shift by `bits`.
     #[inline]
+    #[must_use]
     pub const fn shl_bits(self, bits: u32) -> Self {
         Self::from_u256_wrapping(self.to_u256_wrapping().shl_bits(bits))
     }
 
     /// Arithmetic right shift by `bits`, preserving the sign bit.
     #[inline]
+    #[must_use]
     pub const fn shr_bits(self, bits: u32) -> Self {
         if bits == 0 {
             return self;
@@ -1933,11 +2075,45 @@ pub const fn mul_wide_i64(a: i64, b: i64) -> i128 {
 /// over the entire `i64::MIN..=i64::MAX` range with zero overflow.
 #[inline]
 #[must_use]
-pub fn det2x2_sign_i64(a: i64, b: i64, c: i64, d: i64) -> i8 {
+pub const fn det2x2_sign_i64(a: i64, b: i64, c: i64, d: i64) -> i8 {
     let lhs = mul_wide_i64(a, d);
     let rhs = mul_wide_i64(b, c);
 
-    match lhs.cmp(&rhs) {
+    if lhs > rhs {
+        1
+    } else if lhs < rhs {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Exact sign (`-1`, `0`, or `+1`) of the `2 × 2` determinant `a * d - b * c`
+/// over the entire `i128::MIN..=i128::MAX` range with zero overflow.
+///
+/// Uses an overflow-free native `i128` fast path when all magnitudes satisfy
+/// `|x| < 2^63`, falling back to exact 256-bit widening products otherwise.
+#[inline]
+#[must_use]
+pub const fn det2x2_sign_i128(a: i128, b: i128, c: i128, d: i128) -> i8 {
+    if (a.unsigned_abs() | b.unsigned_abs() | c.unsigned_abs() | d.unsigned_abs()) < (1_u128 << 63)
+    {
+        let lhs = a * d;
+        let rhs = b * c;
+
+        return if lhs > rhs {
+            1
+        } else if lhs < rhs {
+            -1
+        } else {
+            0
+        };
+    }
+
+    let lhs = I256::mul_wide_i128(a, d);
+    let rhs = I256::mul_wide_i128(b, c);
+
+    match lhs.cmp_const(rhs) {
         Ordering::Greater => 1,
         Ordering::Less => -1,
         Ordering::Equal => 0,
@@ -1948,14 +2124,14 @@ pub fn det2x2_sign_i64(a: i64, b: i64, c: i64, d: i64) -> i8 {
 /// over the entire `i64::MIN..=i64::MAX` range with zero overflow.
 #[inline]
 #[must_use]
-pub fn det3x3_sign_i64(m: [[i64; 3]; 3]) -> i8 {
+pub const fn det3x3_sign_i64(m: [[i64; 3]; 3]) -> i8 {
     let c0 = mul_wide_i64(m[1][1], m[2][2]) - mul_wide_i64(m[1][2], m[2][1]);
     let c1 = mul_wide_i64(m[1][0], m[2][2]) - mul_wide_i64(m[1][2], m[2][0]);
     let c2 = mul_wide_i64(m[1][0], m[2][1]) - mul_wide_i64(m[1][1], m[2][0]);
 
-    let t0 = I256::mul_wide_i128(i128::from(m[0][0]), c0);
-    let t1 = I256::mul_wide_i128(i128::from(m[0][1]), c1);
-    let t2 = I256::mul_wide_i128(i128::from(m[0][2]), c2);
+    let t0 = I256::mul_wide_i128(m[0][0] as i128, c0);
+    let t1 = I256::mul_wide_i128(m[0][1] as i128, c1);
+    let t2 = I256::mul_wide_i128(m[0][2] as i128, c2);
 
     t0.wrapping_sub(t1).wrapping_add(t2).signum()
 }
@@ -1966,20 +2142,13 @@ pub fn det3x3_sign_i64(m: [[i64; 3]; 3]) -> i8 {
 /// Computes the sign of `(a[0] - c[0]) * (b[1] - c[1]) - (a[1] - c[1]) * (b[0] - c[0])`.
 #[inline]
 #[must_use]
-pub fn orient2d_i64(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i8 {
-    let acx = i128::from(a[0]) - i128::from(c[0]);
-    let acy = i128::from(a[1]) - i128::from(c[1]);
-    let bcx = i128::from(b[0]) - i128::from(c[0]);
-    let bcy = i128::from(b[1]) - i128::from(c[1]);
+pub const fn orient2d_i64(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i8 {
+    let acx = (a[0] as i128) - (c[0] as i128);
+    let acy = (a[1] as i128) - (c[1] as i128);
+    let bcx = (b[0] as i128) - (c[0] as i128);
+    let bcy = (b[1] as i128) - (c[1] as i128);
 
-    let lhs = I256::mul_wide_i128(acx, bcy);
-    let rhs = I256::mul_wide_i128(acy, bcx);
-
-    match lhs.cmp(&rhs) {
-        Ordering::Greater => 1,
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-    }
+    det2x2_sign_i128(acx, acy, bcx, bcy)
 }
 
 /// Exact 320-bit two's-complement accumulator (internal helper for full-range `incircle2d_i64`,
@@ -1991,66 +2160,71 @@ impl I320 {
     const ZERO: Self = Self([0; 5]);
 
     #[inline]
-    fn add_limbs(a: [u64; 5], b: [u64; 5]) -> [u64; 5] {
+    const fn add_limbs(a: [u64; 5], b: [u64; 5]) -> [u64; 5] {
         let mut out = [0_u64; 5];
         let mut carry = 0_u64;
+        let mut i = 0;
 
-        for i in 0..5 {
+        while i < 5 {
             let (s1, c1) = a[i].overflowing_add(b[i]);
             let (s2, c2) = s1.overflowing_add(carry);
             out[i] = s2;
             carry = (c1 as u64) + (c2 as u64);
+            i += 1;
         }
 
         out
     }
 
     #[inline]
-    fn neg(self) -> Self {
+    const fn neg(self) -> Self {
         let inv = [!self.0[0], !self.0[1], !self.0[2], !self.0[3], !self.0[4]];
         Self(Self::add_limbs(inv, [1, 0, 0, 0, 0]))
     }
 
     #[inline]
-    fn add(self, rhs: Self) -> Self {
+    const fn add(self, rhs: Self) -> Self {
         Self(Self::add_limbs(self.0, rhs.0))
     }
 
     /// Exact product of a `<= 129`-bit `U256` (`limbs[3] == 0`) with a signed
     /// `<= 129`-bit `I256` (`abs` has `limbs[3] == 0`), fitting in `< 2^260 << 2^319`.
     #[inline]
-    fn mul_u256_i256(a: U256, b: I256) -> Self {
+    const fn mul_u256_i256(a: U256, b: I256) -> Self {
         let neg = b.is_negative();
         let ub = b.abs_u256();
         let mut out = [0_u64; 5];
+        let mut i = 0;
 
-        for (i, &a_limb) in a.limbs.iter().enumerate().take(3) {
-            let ai = u128::from(a_limb);
+        while i < 3 {
+            let ai = a.limbs[i] as u128;
 
-            if ai == 0 {
-                continue;
-            }
+            if ai != 0 {
+                let mut carry = 0_u128;
+                let mut j = 0;
 
-            let mut carry = 0_u128;
-
-            for (j, &b_limb) in ub.limbs.iter().enumerate().take(3) {
-                let k = i + j;
-                let prod = ai * u128::from(b_limb) + carry;
-                let sum = u128::from(out[k]) + (prod & u128::from(u64::MAX));
-                out[k] = sum as u64;
-                carry = (prod >> 64) + (sum >> 64);
-            }
-
-            if carry != 0 {
-                let mut k = i + 3;
-
-                while carry != 0 && k < 5 {
-                    let sum = u128::from(out[k]) + carry;
+                while j < 3 {
+                    let k = i + j;
+                    let prod = ai * (ub.limbs[j] as u128) + carry;
+                    let sum = (out[k] as u128) + (prod & (u64::MAX as u128));
                     out[k] = sum as u64;
-                    carry = sum >> 64;
-                    k += 1;
+                    carry = (prod >> 64) + (sum >> 64);
+                    j += 1;
+                }
+
+                if carry != 0 {
+                    let mut k = i + 3;
+
+                    while carry != 0 && k < 5 {
+                        let sum = (out[k] as u128) + carry;
+                        out[k] = sum as u64;
+                        carry = sum >> 64;
+                        k += 1;
+                    }
                 }
             }
+
+            i += 1;
         }
 
         let res = Self(out);
@@ -2059,7 +2233,7 @@ impl I320 {
     }
 
     #[inline]
-    fn signum(self) -> i8 {
+    const fn signum(self) -> i8 {
         if (self.0[4] as i64) < 0 {
             -1
         } else if (self.0[0] | self.0[1] | self.0[2] | self.0[3] | self.0[4]) == 0 {
@@ -2075,13 +2249,13 @@ impl I320 {
 /// with zero overflow and zero heap allocation.
 #[inline]
 #[must_use]
-pub fn incircle2d_i64(a: [i64; 2], b: [i64; 2], c: [i64; 2], d: [i64; 2]) -> i8 {
-    let adx = i128::from(a[0]) - i128::from(d[0]);
-    let ady = i128::from(a[1]) - i128::from(d[1]);
-    let bdx = i128::from(b[0]) - i128::from(d[0]);
-    let bdy = i128::from(b[1]) - i128::from(d[1]);
-    let cdx = i128::from(c[0]) - i128::from(d[0]);
-    let cdy = i128::from(c[1]) - i128::from(d[1]);
+pub const fn incircle2d_i64(a: [i64; 2], b: [i64; 2], c: [i64; 2], d: [i64; 2]) -> i8 {
+    let adx = (a[0] as i128) - (d[0] as i128);
+    let ady = (a[1] as i128) - (d[1] as i128);
+    let bdx = (b[0] as i128) - (d[0] as i128);
+    let bdy = (b[1] as i128) - (d[1] as i128);
+    let cdx = (c[0] as i128) - (d[0] as i128);
+    let cdy = (c[1] as i128) - (d[1] as i128);
 
     // Lifted squared norms fit in <= 129 bits unsigned (`U256`).
     let alift = U256::mul_wide_u128(adx.unsigned_abs(), adx.unsigned_abs())
@@ -2105,27 +2279,46 @@ pub fn incircle2d_i64(a: [i64; 2], b: [i64; 2], c: [i64; 2], d: [i64; 2]) -> i8 
 }
 
 /// Exact comparison of two signed rationals `n1 / d1` and `n2 / d2` over the
-/// full `i128` range using exact 256-bit cross-multiplication (never overflows,
-/// even for `i128::MIN`).
+/// full `i128` range using an overflow-free native `i128` fast path when all
+/// magnitudes are `< 2^63` and exact 256-bit cross-multiplication otherwise
+/// (never overflows, even for `i128::MIN`).
 ///
 /// # Panics
 ///
 /// Panics if `d1 == 0` or `d2 == 0`.
 #[inline]
 #[must_use]
-pub fn cmp_rational_i128(n1: i128, d1: i128, n2: i128, d2: i128) -> Ordering {
+pub const fn cmp_rational_i128(n1: i128, d1: i128, n2: i128, d2: i128) -> Ordering {
     assert!(
         d1 != 0 && d2 != 0,
         "cmp_rational_i128 requires non-zero denominators"
     );
 
+    let flip = (d1 < 0) ^ (d2 < 0);
+
+    if (n1.unsigned_abs() | d1.unsigned_abs() | n2.unsigned_abs() | d2.unsigned_abs())
+        < (1_u128 << 63)
+    {
+        let lhs = n1 * d2;
+        let rhs = n2 * d1;
+        let (a, b) = if flip { (rhs, lhs) } else { (lhs, rhs) };
+
+        return if a < b {
+            Ordering::Less
+        } else if a > b {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        };
+    }
+
     let lhs = I256::mul_wide_i128(n1, d2);
     let rhs = I256::mul_wide_i128(n2, d1);
 
-    if (d1 < 0) ^ (d2 < 0) {
-        rhs.cmp(&lhs)
+    if flip {
+        rhs.cmp_const(lhs)
     } else {
-        lhs.cmp(&rhs)
+        lhs.cmp_const(rhs)
     }
 }
 
@@ -2136,7 +2329,7 @@ pub fn cmp_rational_i128(n1: i128, d1: i128, n2: i128, d2: i128) -> Ordering {
 ///
 /// Returns [`ExactError::DivisionByZero`] when `d1 == 0 || d2 == 0`.
 #[inline]
-pub fn try_cmp_rational_i128(
+pub const fn try_cmp_rational_i128(
     n1: i128,
     d1: i128,
     n2: i128,

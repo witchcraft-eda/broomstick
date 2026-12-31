@@ -1191,3 +1191,278 @@ fn int256_gcd_cmp_mul_rounding_and_vec_predicates() {
         0.0
     );
 }
+
+#[test]
+fn i256_cmp_const_to_u128_div_u256_and_const_fn_parity() {
+    use broomstick_exact::det2x2_sign_i128;
+
+    const BIT_TEST: U256 = U256::ZERO
+        .with_bit_set(0)
+        .with_bit_set(128)
+        .with_bit_set(255);
+    const POW2_255: U256 = U256::ZERO.with_bit_set(255);
+    const POW2_255_PLUS_1: U256 = POW2_255.wrapping_add(U256::ONE);
+
+    const MUL_CHECK: Option<U256> = U256::from_u64(1_000_000_007).checked_mul(U256::from_u64(42));
+    const DIV_CHECK: (U256, U256) = U256::from_u64(100).div_rem(U256::from_u64(7));
+    const IMUL_CHECK: Option<I256> = I256::from_i64(-13).checked_mul(I256::from_i64(29));
+    const IDIV_CHECK: (I256, I256) = I256::from_i64(-100).div_rem(I256::from_i64(7));
+    const IFLOOR_CHECK: Option<I256> = I256::from_i64(-1).div_floor(I256::from_i64(2));
+    const IHALF_UP: Option<I256> = I256::from_i64(-1).div_floor_half_up(U256::from_u64(2));
+    const IHALF_AWAY: Option<I256> = I256::from_i64(-1).div_round_half_away(U256::from_u64(2));
+    const IHALF_EVEN: Option<I256> = I256::from_i64(3).div_round_nearest_even(U256::from_u64(2));
+    const DET2_64: i8 = det2x2_sign_i64(3, 2, 1, 5);
+    const DET2_128: i8 = det2x2_sign_i128(i128::MAX, i128::MAX - 1, i128::MAX - 2, i128::MAX - 1);
+    const DET3_64: i8 = det3x3_sign_i64([[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
+    const ORI2_64: i8 = orient2d_i64([0, 0], [1, 0], [0, 1]);
+    const INC2_64: i8 = incircle2d_i64([1, 0], [0, 1], [-1, 0], [0, 0]);
+    const RAT_CMP: Ordering = cmp_rational_i128(-3, 4, -2, 3);
+    const RAT_TRY: Result<Ordering, broomstick_exact::ExactError> =
+        try_cmp_rational_i128(1, 0, 1, 2);
+
+    // P0 #1: I256::cmp_const must compare signed limbs[3] properly.
+    assert_eq!(I256::NEG_ONE.cmp_const(I256::ONE), Ordering::Less);
+    assert_eq!(I256::ONE.cmp_const(I256::NEG_ONE), Ordering::Greater);
+    assert_eq!(I256::MIN.cmp_const(I256::MAX), Ordering::Less);
+    assert_eq!(I256::MAX.cmp_const(I256::MIN), Ordering::Greater);
+    assert_eq!(I256::MIN.cmp_const(I256::NEG_ONE), Ordering::Less);
+    assert_eq!(I256::from_i64(-2).cmp_const(I256::NEG_ONE), Ordering::Less);
+    assert_eq!(I256::NEG_ONE.cmp_const(I256::ZERO), Ordering::Less);
+    assert_eq!(I256::ZERO.cmp_const(I256::NEG_ONE), Ordering::Greater);
+    assert_eq!(I256::MIN.cmp_const(I256::MIN), Ordering::Equal);
+
+    // P0 #2: I256::to_u128_saturating and to_u128_checked on negative values.
+    assert_eq!(I256::NEG_ONE.to_u128_saturating(), 0);
+    assert_eq!(I256::MIN.to_u128_saturating(), 0);
+    assert_eq!(I256::NEG_ONE.to_u128_checked(), None);
+    assert_eq!(I256::MIN.to_u128_checked(), None);
+    assert_eq!(I256::ZERO.to_u128_saturating(), 0);
+    assert_eq!(I256::ZERO.to_u128_checked(), Some(0));
+    assert_eq!(I256::from_u128(u128::MAX).to_u128_saturating(), u128::MAX);
+    assert_eq!(
+        I256::from_u128(u128::MAX).to_u128_checked(),
+        Some(u128::MAX)
+    );
+    assert_eq!(I256::MAX.to_u128_saturating(), u128::MAX);
+    assert_eq!(I256::MAX.to_u128_checked(), None);
+
+    // U256::with_bit_set & const evaluation across all newly constified APIs.
+    assert!(BIT_TEST.bit(0));
+    assert!(BIT_TEST.bit(128));
+    assert!(BIT_TEST.bit(255));
+    assert_eq!(BIT_TEST.with_bit_set(256), BIT_TEST);
+
+    assert_eq!(MUL_CHECK, Some(U256::from_u64(42_000_000_294)));
+    assert_eq!(DIV_CHECK, (U256::from_u64(14), U256::from_u64(2)));
+    assert_eq!(IMUL_CHECK, Some(I256::from_i64(-377)));
+    assert_eq!(IDIV_CHECK, (I256::from_i64(-14), I256::from_i64(-2)));
+    assert_eq!(IFLOOR_CHECK, Some(I256::NEG_ONE));
+    assert_eq!(IHALF_UP, Some(I256::ZERO));
+    assert_eq!(IHALF_AWAY, Some(I256::NEG_ONE));
+    assert_eq!(IHALF_EVEN, Some(I256::from_i64(2)));
+    assert_eq!(DET2_64, 1);
+    assert_eq!(DET2_128, 1);
+    assert_eq!(DET3_64, 1);
+    assert_eq!(ORI2_64, 1);
+    assert_eq!(INC2_64, 1);
+    assert_eq!(RAT_CMP, Ordering::Less);
+    assert_eq!(RAT_TRY, Err(broomstick_exact::ExactError::DivisionByZero));
+
+    // I256::checked_div_rem_u256 and div_floor_u256 including den >= 2^255.
+    assert_eq!(I256::ONE.checked_div_rem_u256(U256::ZERO), None);
+    assert_eq!(I256::ONE.div_floor_u256(U256::ZERO), None);
+
+    assert_eq!(
+        I256::MIN.checked_div_rem_u256(U256::ONE),
+        Some((I256::MIN, I256::ZERO))
+    );
+    assert_eq!(I256::MIN.div_floor_u256(U256::ONE), Some(I256::MIN));
+
+    assert_eq!(
+        I256::MIN.checked_div_rem_u256(POW2_255),
+        Some((I256::NEG_ONE, I256::ZERO))
+    );
+    assert_eq!(I256::MIN.div_floor_u256(POW2_255), Some(I256::NEG_ONE));
+
+    assert_eq!(
+        I256::MIN.checked_div_rem_u256(POW2_255_PLUS_1),
+        Some((I256::ZERO, I256::MIN))
+    );
+    assert_eq!(
+        I256::MIN.div_floor_u256(POW2_255_PLUS_1),
+        Some(I256::NEG_ONE)
+    );
+    assert_eq!(I256::MIN.div_floor_u256(U256::MAX), Some(I256::NEG_ONE));
+
+    assert_eq!(
+        I256::MAX.checked_div_rem_u256(POW2_255),
+        Some((I256::ZERO, I256::MAX))
+    );
+    assert_eq!(I256::MAX.div_floor_u256(POW2_255), Some(I256::ZERO));
+    assert_eq!(I256::NEG_ONE.div_floor_u256(U256::MAX), Some(I256::NEG_ONE));
+    assert_eq!(I256::ZERO.div_floor_u256(U256::MAX), Some(I256::ZERO));
+
+    // det2x2_sign_i128 fast path (< 2^63) and slow path (>= 2^63, i128::MIN/MAX).
+    assert_eq!(det2x2_sign_i128(10, 3, 20, 6), 0);
+    assert_eq!(det2x2_sign_i128(10, 3, 20, 7), 1);
+    assert_eq!(det2x2_sign_i128(10, 3, 20, 5), -1);
+    assert_eq!(
+        det2x2_sign_i128(1_i128 << 63, 1_i128 << 63, 1_i128 << 63, 1_i128 << 63),
+        0
+    );
+    assert_eq!(
+        det2x2_sign_i128(i128::MIN, i128::MAX, i128::MAX, i128::MIN),
+        1
+    );
+    assert_eq!(
+        det2x2_sign_i128(i128::MAX, i128::MIN, i128::MIN, i128::MAX),
+        -1
+    );
+
+    // cmp_rational_i128 fast path (< 2^63) and slow path with negative denominators.
+    assert_eq!(cmp_rational_i128(1, -2, -1, 2), Ordering::Equal);
+    assert_eq!(cmp_rational_i128(1, -3, 1, -2), Ordering::Greater);
+    assert_eq!(
+        cmp_rational_i128(i128::MAX, i128::MIN, i128::MAX - 1, i128::MIN),
+        Ordering::Less
+    );
+}
+
+#[test]
+fn solid_angle_and_vec_predicates_handle_extreme_and_mixed_scales() {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+
+    use broomstick_exact::{dot_diff_exact, orient3d_vec_exact};
+
+    // P0 solid angle accuracy at extreme scales 1e200 and 1e-200.
+    for &scale in &[1e200_f64, 1e-200_f64] {
+        let a = [scale, 0.0, 0.0];
+        let b = [0.0, scale, 0.0];
+        let c = [0.0, 0.0, scale];
+
+        let omega = triangle_solid_angle([0.0, 0.0, 0.0], a, b, c);
+        assert!(
+            (omega - FRAC_PI_2).abs() < 1e-15,
+            "scale={scale:e}: expected FRAC_PI_2, got {omega}"
+        );
+
+        let omega_rev = triangle_solid_angle([0.0, 0.0, 0.0], a, c, b);
+        assert!(
+            (omega_rev + FRAC_PI_2).abs() < 1e-15,
+            "scale={scale:e}: expected -FRAC_PI_2, got {omega_rev}"
+        );
+
+        // Coplanar observation point must be strictly 0.0.
+        assert_eq!(
+            triangle_solid_angle([0.5 * scale, 0.5 * scale, 0.0], a, b, c),
+            0.0
+        );
+
+        // Near-coplanar observation point projecting strictly inside triangle -> ±2π.
+        let eps = scale * 1e-12;
+        let p_below = [0.25 * scale, 0.25 * scale, 0.5 * scale - eps];
+        let p_above = [0.25 * scale, 0.25 * scale, 0.5 * scale + eps];
+
+        let omega_below = triangle_solid_angle(p_below, a, b, c);
+        let omega_above = triangle_solid_angle(p_above, a, b, c);
+
+        assert!(
+            omega_below > TAU - 1e-9 && omega_below <= TAU,
+            "scale={scale:e}: expected near +2pi, got {omega_below}"
+        );
+        assert!(
+            (-TAU..-TAU + 1e-9).contains(&omega_above),
+            "scale={scale:e}: expected near -2pi, got {omega_above}"
+        );
+    }
+
+    // 1-ULP near-coplanar triangle sign parity at unit scale.
+    let a = [1.0, 0.0, 0.0];
+    let b = [0.0, 1.0, 0.0];
+    let c = [0.0, 0.0, 1.0];
+    let p_in_above = [0.25, 0.25, 0.5_f64.next_up()];
+    let p_in_below = [0.25, 0.25, 0.5_f64.next_down()];
+
+    assert!(triangle_solid_angle(p_in_below, a, b, c) > TAU - 1e-12);
+    assert!(triangle_solid_angle(p_in_above, a, b, c) < -TAU + 1e-12);
+
+    // P1 mixed extreme scales (1e-200 vertices with 1e200 dir and vice versa).
+    let s_lo = 1e-200_f64;
+    let s_hi = 1e200_f64;
+
+    assert!(
+        orient3d_vec_exact(
+            [0.0, 0.0, 0.0],
+            [s_lo, 0.0, 0.0],
+            [0.0, s_lo, 0.0],
+            [0.0, 0.0, s_hi],
+        ) > 0.0
+    );
+    assert!(
+        orient3d_vec_exact(
+            [0.0, 0.0, 0.0],
+            [s_lo, 0.0, 0.0],
+            [0.0, s_lo, 0.0],
+            [0.0, 0.0, -s_hi],
+        ) < 0.0
+    );
+
+    // Adversarial mixed-scale case where naive fast filter drops underflowing `adxbdy`!
+    // (b - a) x (c - a) = (-2e-400, 1e-400, 2e-400); dot with (0, 1e200, -1e200) = -1e-200 < 0.
+    assert!(
+        orient3d_vec_exact(
+            [0.0, 0.0, 0.0],
+            [s_lo, 0.0, s_lo],
+            [s_lo, 2.0 * s_lo, 0.0],
+            [0.0, s_hi, -s_hi],
+        ) < 0.0
+    );
+
+    // Exact coplanarity and 1-ULP perturbation at mixed 1e-200 / 1e200 scales.
+    assert_eq!(
+        orient3d_vec_exact(
+            [0.0, 0.0, 0.0],
+            [s_lo, s_lo, 0.0],
+            [0.0, s_lo, s_lo],
+            [s_hi, 0.0, -s_hi],
+        ),
+        0.0
+    );
+    assert!(
+        orient3d_vec_exact(
+            [0.0, 0.0, 0.0],
+            [s_lo, s_lo, 0.0],
+            [0.0, s_lo, s_lo],
+            [s_hi, 0.0, (-s_hi).next_up()],
+        ) > 0.0
+    );
+
+    // dot_diff_exact at mixed 1e-200 / 1e200 scales including near-orthogonality.
+    assert_eq!(
+        dot_diff_exact([s_lo, s_lo, 0.0], [0.0, 0.0, 0.0], [s_hi, -s_hi, 0.0]),
+        0.0
+    );
+    assert!(
+        dot_diff_exact(
+            [s_lo.next_up(), s_lo, 0.0],
+            [0.0, 0.0, 0.0],
+            [s_hi, -s_hi, 0.0],
+        ) > 0.0
+    );
+    assert!(
+        dot_diff_exact(
+            [s_lo, s_lo.next_up(), 0.0],
+            [0.0, 0.0, 0.0],
+            [s_hi, -s_hi, 0.0],
+        ) < 0.0
+    );
+    assert!(dot_diff_exact([s_hi, 0.0, 0.0], [0.0, 0.0, 0.0], [s_lo, 0.0, 0.0]) > 0.0);
+
+    // Right-handed tetrahedron Jacobian sign convention check on orient3d_exact.
+    let tet_a = [0.0, 0.0, 0.0];
+    let tet_b = [1.0, 0.0, 0.0];
+    let tet_c = [0.0, 1.0, 0.0];
+    let tet_d = [0.0, 0.0, 1.0];
+    assert!(orient3d_exact(tet_b, tet_c, tet_d, tet_a) > 0.0);
+    assert!(orient3d_exact(tet_a, tet_b, tet_c, tet_d) < 0.0);
+}

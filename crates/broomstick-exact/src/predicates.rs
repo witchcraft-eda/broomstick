@@ -648,6 +648,14 @@ fn incircle2d_exact_full(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> 
 /// - Negative (`< 0.0`) iff `d` lies above the oriented plane `(a, b, c)`.
 /// - Zero (`0.0`) iff `a`, `b`, `c`, and `d` are strictly coplanar.
 ///
+/// # Sign Convention
+///
+/// Shewchuk's `orient3d(a, b, c, d)` evaluates `det([a - d, b - d, c - d])`,
+/// which is the negation of the right-handed tetrahedron Jacobian
+/// `det([b - a, c - a, d - a])`. To test the right-handed Jacobian sign of
+/// tetrahedron `(a, b, c, d)`, evaluate `orient3d_exact(b, c, d, a)`
+/// (equivalently `-orient3d_exact(a, b, c, d)`).
+///
 /// # Examples
 ///
 /// ```
@@ -658,7 +666,7 @@ fn incircle2d_exact_full(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> 
 /// let b = [0.0, 1.0, 0.0];
 /// let c = [0.0, 0.0, 1.0];
 /// assert!(orient3d_exact(a, b, c, [0.0, 0.0, 0.0]) > 0.0);
-/// assert_eq!(orient3d_exact(a, b, c, [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]).abs() < 1e-15, true);
+/// assert_eq!(orient3d_exact(a, b, c, [0.5, 0.5, 0.0]), 0.0);
 /// ```
 #[inline]
 #[must_use]
@@ -1243,6 +1251,15 @@ fn dd_dot3(u: [DoubleDouble; 3], v: [DoubleDouble; 3]) -> DoubleDouble {
     u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
 }
 
+#[inline]
+fn dd_cross3(u: [DoubleDouble; 3], v: [DoubleDouble; 3]) -> [DoubleDouble; 3] {
+    [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
+}
+
 /// Signed solid angle `Ω ∈ [-2π, 2π]` subtended by triangle `(a, b, c)` as seen
 /// from observation point `p`, computed via the Van Oosterom–Strackee (1983)
 /// formula with exact [`orient3d_exact`] numerator sign and `DoubleDouble`
@@ -1343,12 +1360,13 @@ pub fn triangle_solid_angle(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) 
     let den_dd = DoubleDouble::from(1.0) + dd_dot3(ua, ub) + dd_dot3(ub, uc) + dd_dot3(uc, ua);
     let den = den_dd.rounded();
 
-    // Exact-sign numerator scaled by `(norm_a * norm_b * norm_c) * 2^(ea + eb + ec)`.
-    let det_scaled = scale_pow2(det_exact, -(ea + eb + ec));
-    let num_dd = DoubleDouble::from(det_scaled) / (norm_a * norm_b * norm_c);
+    // Compute the numerator magnitude directly from the already-normalized unit
+    // rays so extreme coordinate scales (e.g. 1e200 or 1e-200) never overflow or
+    // underflow; `det_exact` enforces exact coplanarity and sign parity.
+    let num_dd = dd_dot3(ua, dd_cross3(ub, uc));
     let mut num = num_dd.rounded();
 
-    // Guarantee exact numerator sign parity with `orient3d_exact` even under extreme underflow.
+    // Guarantee exact numerator sign parity with `orient3d_exact` even near coplanarity.
     if num == 0.0 || (num > 0.0) != (det_exact > 0.0) {
         num = f64::MIN_POSITIVE.copysign(det_exact);
     }
@@ -1383,12 +1401,26 @@ pub fn orient3d_vec_exact(a: [f64; 3], b: [f64; 3], c: [f64; 3], dir: [f64; 3]) 
     let adxbdy = adx * bdy;
     let bdxady = bdx * ady;
 
+    let prod_ok =
+        |p: f64, x: f64, y: f64| p.is_finite() && (p.abs() >= 1e-290 || x == 0.0 || y == 0.0);
+    let prods_ok = prod_ok(bdxcdy, bdx, cdy)
+        && prod_ok(cdxbdy, cdx, bdy)
+        && prod_ok(cdxady, cdx, ady)
+        && prod_ok(adxcdy, adx, cdy)
+        && prod_ok(adxbdy, adx, bdy)
+        && prod_ok(bdxady, bdx, ady);
+
     let det = adz * (bdxcdy - cdxbdy) + bdz * (cdxady - adxcdy) + cdz * (adxbdy - bdxady);
     let permanent = (bdxcdy.abs() + cdxbdy.abs()) * adz.abs()
         + (cdxady.abs() + adxcdy.abs()) * bdz.abs()
         + (adxbdy.abs() + bdxady.abs()) * cdz.abs();
 
-    if det.is_finite() && permanent.is_finite() && det.abs() > O3DERRBOUND_A * permanent {
+    if prods_ok
+        && det.is_finite()
+        && permanent.is_finite()
+        && permanent > 1e-250
+        && det.abs() > O3DERRBOUND_A * permanent
+    {
         return normalize_zero(det);
     }
 
@@ -1398,36 +1430,43 @@ pub fn orient3d_vec_exact(a: [f64; 3], b: [f64; 3], c: [f64; 3], dir: [f64; 3]) 
 #[cold]
 #[inline(never)]
 fn orient3d_vec_exact_slow(a: [f64; 3], b: [f64; 3], c: [f64; 3], dir: [f64; 3]) -> f64 {
-    let mut max_abs = 0.0_f64;
-
     for v in [a, b, c, dir] {
         for coord in v {
             if !coord.is_finite() {
                 return f64::NAN;
             }
-
-            max_abs = max_abs.max(coord.abs());
         }
     }
 
-    if max_abs == 0.0 {
-        return 0.0;
-    }
+    // Scale vertex coordinates and direction vector by independent powers of two
+    // so extreme mixed scales (e.g. `1e-200` vertices with `1e200` `dir`) never
+    // underflow to zero before exact expansion evaluation.
+    let v_coords = [a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]];
 
-    let (_, exp) = decompose(max_abs);
-    let shift = -exp;
-    let sc = |v: [f64; 3]| {
-        [
-            scale_pow2(v[0], shift),
-            scale_pow2(v[1], shift),
-            scale_pow2(v[2], shift),
-        ]
+    let Some(shift_v) = compute_homogeneous_shift(&v_coords, 200) else {
+        return 0.0;
     };
 
-    let a = sc(a);
-    let b = sc(b);
-    let c = sc(c);
-    let dir = sc(dir);
+    let Some(shift_d) = compute_homogeneous_shift(&dir, 200) else {
+        return 0.0;
+    };
+
+    let scale_vec = |v: [f64; 3], shift: i32| {
+        if shift == 0 {
+            v
+        } else {
+            [
+                scale_pow2(v[0], -shift),
+                scale_pow2(v[1], -shift),
+                scale_pow2(v[2], -shift),
+            ]
+        }
+    };
+
+    let a = scale_vec(a, shift_v);
+    let b = scale_vec(b, shift_v);
+    let c = scale_vec(c, shift_v);
+    let dir = scale_vec(dir, shift_d);
 
     let (adx, adxtail) = crate::expansion::two_diff(b[0], a[0]);
     let (ady, adytail) = crate::expansion::two_diff(b[1], a[1]);
@@ -1488,7 +1527,8 @@ fn orient3d_vec_exact_slow(a: [f64; 3], b: [f64; 3], c: [f64; 3], dir: [f64; 3])
     if ntot == 0 {
         0.0
     } else {
-        normalize_zero(total[ntot - 1])
+        let exp_delta = shift_v.saturating_mul(2).saturating_add(shift_d);
+        unscale_preserving_sign(total[ntot - 1], exp_delta)
     }
 }
 
@@ -1508,10 +1548,19 @@ pub fn dot_diff_exact(p: [f64; 3], a: [f64; 3], dir: [f64; 3]) -> f64 {
     let py = dy * dir[1];
     let pz = dz * dir[2];
 
+    let prod_ok =
+        |pr: f64, x: f64, y: f64| pr.is_finite() && (pr.abs() >= 1e-290 || x == 0.0 || y == 0.0);
+    let prods_ok = prod_ok(px, dx, dir[0]) && prod_ok(py, dy, dir[1]) && prod_ok(pz, dz, dir[2]);
+
     let sum = px + py + pz;
     let abs_sum = px.abs() + py.abs() + pz.abs();
 
-    if sum.is_finite() && abs_sum.is_finite() && sum.abs() > O3DERRBOUND_A * abs_sum {
+    if prods_ok
+        && sum.is_finite()
+        && abs_sum.is_finite()
+        && abs_sum > 1e-250
+        && sum.abs() > O3DERRBOUND_A * abs_sum
+    {
         return normalize_zero(sum);
     }
 
@@ -1521,35 +1570,41 @@ pub fn dot_diff_exact(p: [f64; 3], a: [f64; 3], dir: [f64; 3]) -> f64 {
 #[cold]
 #[inline(never)]
 fn dot_diff_exact_slow(p: [f64; 3], a: [f64; 3], dir: [f64; 3]) -> f64 {
-    let mut max_abs = 0.0_f64;
-
     for v in [p, a, dir] {
         for coord in v {
             if !coord.is_finite() {
                 return f64::NAN;
             }
-
-            max_abs = max_abs.max(coord.abs());
         }
     }
 
-    if max_abs == 0.0 {
-        return 0.0;
-    }
+    // Scale point coordinates and direction vector independently so extreme
+    // mixed scales (e.g. `1e-200` points with `1e200` `dir`) never underflow.
+    let v_coords = [p[0], p[1], p[2], a[0], a[1], a[2]];
 
-    let (_, exp) = decompose(max_abs);
-    let shift = -exp;
-    let sc = |v: [f64; 3]| {
-        [
-            scale_pow2(v[0], shift),
-            scale_pow2(v[1], shift),
-            scale_pow2(v[2], shift),
-        ]
+    let Some(shift_v) = compute_homogeneous_shift(&v_coords, 250) else {
+        return 0.0;
     };
 
-    let p = sc(p);
-    let a = sc(a);
-    let dir = sc(dir);
+    let Some(shift_d) = compute_homogeneous_shift(&dir, 250) else {
+        return 0.0;
+    };
+
+    let scale_vec = |v: [f64; 3], shift: i32| {
+        if shift == 0 {
+            v
+        } else {
+            [
+                scale_pow2(v[0], -shift),
+                scale_pow2(v[1], -shift),
+                scale_pow2(v[2], -shift),
+            ]
+        }
+    };
+
+    let p = scale_vec(p, shift_v);
+    let a = scale_vec(a, shift_v);
+    let dir = scale_vec(dir, shift_d);
 
     let (dx, dxt) = crate::expansion::two_diff(p[0], a[0]);
     let (dy, dyt) = crate::expansion::two_diff(p[1], a[1]);
@@ -1574,6 +1629,6 @@ fn dot_diff_exact_slow(p: [f64; 3], a: [f64; 3], dir: [f64; 3]) -> f64 {
     if ntot == 0 {
         0.0
     } else {
-        normalize_zero(total[ntot - 1])
+        unscale_preserving_sign(total[ntot - 1], shift_v.saturating_add(shift_d))
     }
 }

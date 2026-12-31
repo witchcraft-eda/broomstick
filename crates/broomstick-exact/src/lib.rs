@@ -20,8 +20,8 @@ pub use expansion::{
     scale_expansion_zeroelim, two_diff, two_prod, two_sum,
 };
 pub use int256::{
-    I256, U256, cmp_rational_i128, det2x2_sign_i64, det3x3_sign_i64, incircle2d_i64, mul_wide_i64,
-    orient2d_i64, try_cmp_rational_i128,
+    I256, U256, cmp_rational_i128, det2x2_sign_i64, det2x2_sign_i128, det3x3_sign_i64,
+    incircle2d_i64, mul_wide_i64, orient2d_i64, try_cmp_rational_i128,
 };
 pub use predicates::{
     Orientation, dot_diff_exact, incircle2d_exact, incircle2d_sign, insphere3d_exact,

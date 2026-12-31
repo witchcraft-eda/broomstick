@@ -1171,6 +1171,65 @@ impl LosslessFloatCodec {
         self.predictor
     }
 
+    /// Inspect a compressed lossless stream header (`1D` or `2D`, `f64` or `f32`)
+    /// and return the total number of decoded floating-point samples.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompressError::TruncatedInput`] if `src` is shorter than the
+    /// required header length, [`CompressError::InvalidHeader`] or
+    /// [`CompressError::UnsupportedVersion`] if header fields are invalid, or
+    /// [`CompressError::InvalidDimensions`] if the encoded length overflows `usize`.
+    #[inline]
+    pub fn decoded_len(src: &[u8]) -> Result<usize, CompressError> {
+        if src.len() < LOSSLESS_HEADER_1D_LEN {
+            return Err(CompressError::TruncatedInput);
+        }
+
+        if src[0..4] != LOSSLESS_MAGIC {
+            return Err(CompressError::InvalidHeader);
+        }
+
+        if src[4] != LOSSLESS_VERSION {
+            return Err(CompressError::UnsupportedVersion(src[4]));
+        }
+
+        let dtype = src[5];
+        let ndims = src[6];
+
+        if dtype > DTYPE_F32 || src[7] != 0 {
+            return Err(CompressError::InvalidHeader);
+        }
+
+        match ndims {
+            1 => {
+                let n = u64::from_le_bytes([
+                    src[8], src[9], src[10], src[11], src[12], src[13], src[14], src[15],
+                ]);
+
+                usize::try_from(n).map_err(|_| CompressError::InvalidDimensions)
+            }
+            2 => {
+                if src.len() < LOSSLESS_HEADER_2D_LEN {
+                    return Err(CompressError::TruncatedInput);
+                }
+
+                let nx = u64::from_le_bytes([
+                    src[8], src[9], src[10], src[11], src[12], src[13], src[14], src[15],
+                ]);
+                let ny = u64::from_le_bytes([
+                    src[16], src[17], src[18], src[19], src[20], src[21], src[22], src[23],
+                ]);
+
+                let nx = usize::try_from(nx).map_err(|_| CompressError::InvalidDimensions)?;
+                let ny = usize::try_from(ny).map_err(|_| CompressError::InvalidDimensions)?;
+
+                nx.checked_mul(ny).ok_or(CompressError::InvalidDimensions)
+            }
+            _ => Err(CompressError::InvalidHeader),
+        }
+    }
+
     /// Worst-case compressed byte capacity needed for `len` `f64` samples.
     #[inline]
     #[must_use]
@@ -1829,6 +1888,201 @@ impl LosslessFloatCodec {
         Ok((nx, ny))
     }
 
+    /// Compress a row-major 2D `nx × ny` `f32` field bit-for-bit losslessly using
+    /// the 2D Lorenzo predictor (`m[r, c] - (m[r-1, c] + m[r, c-1] - m[r-1, c-1])`)
+    /// with zero heap allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompressError`] on dimension mismatch or insufficient output capacity.
+    pub fn compress_2d_f32_into(
+        &self,
+        src: &[f32],
+        nx: usize,
+        ny: usize,
+        dst: &mut [u8],
+        _ws: &mut CompressWorkspace,
+    ) -> Result<usize, CompressError> {
+        let total = nx.checked_mul(ny).ok_or(CompressError::InvalidDimensions)?;
+
+        if src.len() != total {
+            return Err(CompressError::InvalidDimensions);
+        }
+
+        if dst.len() < LOSSLESS_HEADER_2D_LEN {
+            return Err(CompressError::OutputBufferTooSmall {
+                required: LOSSLESS_HEADER_2D_LEN,
+                available: dst.len(),
+            });
+        }
+
+        dst[0..4].copy_from_slice(&LOSSLESS_MAGIC);
+        dst[4] = LOSSLESS_VERSION;
+        dst[5] = DTYPE_F32;
+        dst[6] = 2;
+        dst[7] = 0;
+        dst[8..16].copy_from_slice(&(nx as u64).to_le_bytes());
+        dst[16..24].copy_from_slice(&(ny as u64).to_le_bytes());
+
+        let mut pos = LOSSLESS_HEADER_2D_LEN;
+        let mut block = [0_u32; 16];
+        let mut raw_blk = [0_u32; 16];
+        let mut blk_len = 0_usize;
+
+        for r in 0..nx {
+            let row_off = r * ny;
+
+            for c in 0..ny {
+                let bits = src[row_off + c].to_bits();
+                let m = order_map_f32(bits);
+
+                let pred = lorenzo2_predict_f32(src, r, c, ny);
+
+                let res = m.wrapping_sub(pred);
+                block[blk_len] = zigzag_encode_i32(res as i32);
+                raw_blk[blk_len] = bits;
+                blk_len += 1;
+
+                if blk_len == 16 {
+                    write_lorenzo_block_16_u32(&block, &raw_blk, dst, &mut pos)?;
+                    blk_len = 0;
+                }
+            }
+        }
+
+        if blk_len > 0 {
+            let need = pos + blk_len * 4;
+
+            if dst.len() < need {
+                return Err(CompressError::OutputBufferTooSmall {
+                    required: need,
+                    available: dst.len(),
+                });
+            }
+
+            for &bits in &raw_blk[..blk_len] {
+                dst[pos..pos + 4].copy_from_slice(&bits.to_le_bytes());
+                pos += 4;
+            }
+        }
+
+        Ok(pos)
+    }
+
+    /// Decompress a 2D `f32` Lorenzo lossless stream into `dst`, returning `(nx, ny)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompressError`] on malformed, truncated, or mismatched streams.
+    pub fn decompress_2d_f32_into(
+        src: &[u8],
+        dst: &mut [f32],
+        _ws: &mut CompressWorkspace,
+    ) -> Result<(usize, usize), CompressError> {
+        if src.len() < LOSSLESS_HEADER_2D_LEN {
+            return Err(CompressError::TruncatedInput);
+        }
+
+        if src[0..4] != LOSSLESS_MAGIC || src[5] != DTYPE_F32 || src[6] != 2 || src[7] != 0 {
+            return Err(CompressError::InvalidHeader);
+        }
+
+        if src[4] != LOSSLESS_VERSION {
+            return Err(CompressError::UnsupportedVersion(src[4]));
+        }
+
+        let nx = u64::from_le_bytes([
+            src[8], src[9], src[10], src[11], src[12], src[13], src[14], src[15],
+        ]);
+        let ny = u64::from_le_bytes([
+            src[16], src[17], src[18], src[19], src[20], src[21], src[22], src[23],
+        ]);
+        let nx = usize::try_from(nx).map_err(|_| CompressError::InvalidDimensions)?;
+        let ny = usize::try_from(ny).map_err(|_| CompressError::InvalidDimensions)?;
+        let total = nx.checked_mul(ny).ok_or(CompressError::InvalidDimensions)?;
+
+        if dst.len() < total {
+            return Err(CompressError::OutputBufferTooSmall {
+                required: total,
+                available: dst.len(),
+            });
+        }
+
+        let mut pos = LOSSLESS_HEADER_2D_LEN;
+        let full_blocks = total / 16;
+        let mut idx = 0_usize;
+
+        for _ in 0..full_blocks {
+            if pos + 2 > src.len() {
+                return Err(CompressError::TruncatedInput);
+            }
+
+            let (mode, width, _tz) = unpack_block_header_f32(src[pos], src[pos + 1]);
+            pos += 2;
+
+            if mode == MODE_RAW {
+                if pos + 64 > src.len() {
+                    return Err(CompressError::TruncatedInput);
+                }
+
+                for _ in 0..16 {
+                    let bits =
+                        u32::from_le_bytes([src[pos], src[pos + 1], src[pos + 2], src[pos + 3]]);
+                    pos += 4;
+                    dst[idx] = f32::from_bits(bits);
+                    idx += 1;
+                }
+
+                continue;
+            }
+
+            if mode != MODE_DELTA2 || width > 31 {
+                return Err(CompressError::CorruptData);
+            }
+
+            let payload_bytes = (width as usize) * 2;
+
+            if pos + payload_bytes > src.len() {
+                return Err(CompressError::TruncatedInput);
+            }
+
+            let mut unpacked = [0_u32; 16];
+
+            if width > 0 {
+                unpack_16_u32(&src[pos..pos + payload_bytes], width, &mut unpacked);
+                pos += payload_bytes;
+            }
+
+            for &z in &unpacked {
+                let r = idx / ny;
+                let c = idx % ny;
+                let pred = lorenzo2_predict_f32(dst, r, c, ny);
+
+                let res = zigzag_decode_u32(z) as u32;
+                let m = pred.wrapping_add(res);
+                dst[idx] = f32::from_bits(order_unmap_f32(m));
+                idx += 1;
+            }
+        }
+
+        let rem = total - idx;
+
+        if rem > 0 {
+            if pos + rem * 4 > src.len() {
+                return Err(CompressError::TruncatedInput);
+            }
+
+            for _ in 0..rem {
+                let bits = u32::from_le_bytes([src[pos], src[pos + 1], src[pos + 2], src[pos + 3]]);
+                pos += 4;
+                dst[idx] = f32::from_bits(bits);
+                idx += 1;
+            }
+        }
+
+        Ok((nx, ny))
+    }
+
     /// Compress a 1D `f64` slice into a newly allocated `Vec<u8>`.
     ///
     /// # Errors
@@ -1895,6 +2149,62 @@ impl LosslessFloatCodec {
         let mut ws = CompressWorkspace::new();
         let _ = Self::decompress_f32_into(src, &mut out, &mut ws)?;
         Ok(out)
+    }
+
+    /// Compress a row-major 2D `nx × ny` `f32` field into a newly allocated `Vec<u8>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompressError`] on dimension mismatch or encoding errors.
+    #[cfg(feature = "alloc")]
+    pub fn compress_2d_f32(
+        &self,
+        src: &[f32],
+        nx: usize,
+        ny: usize,
+    ) -> Result<alloc::vec::Vec<u8>, CompressError> {
+        let total = nx.checked_mul(ny).ok_or(CompressError::InvalidDimensions)?;
+
+        if src.len() != total {
+            return Err(CompressError::InvalidDimensions);
+        }
+
+        let mut out = alloc::vec![0_u8; Self::max_compressed_len_2d_f32(nx, ny)];
+        let mut ws = CompressWorkspace::new();
+        let written = self.compress_2d_f32_into(src, nx, ny, &mut out, &mut ws)?;
+        out.truncate(written);
+
+        Ok(out)
+    }
+
+    /// Decompress a 2D `f32` Lorenzo lossless stream into a newly allocated
+    /// `(Vec<f32>, nx, ny)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompressError`] on malformed, truncated, or mismatched streams.
+    #[cfg(feature = "alloc")]
+    pub fn decompress_2d_f32(
+        src: &[u8],
+    ) -> Result<(alloc::vec::Vec<f32>, usize, usize), CompressError> {
+        if src.len() < LOSSLESS_HEADER_2D_LEN {
+            return Err(CompressError::TruncatedInput);
+        }
+
+        if src[0..4] != LOSSLESS_MAGIC || src[5] != DTYPE_F32 || src[6] != 2 || src[7] != 0 {
+            return Err(CompressError::InvalidHeader);
+        }
+
+        if src[4] != LOSSLESS_VERSION {
+            return Err(CompressError::UnsupportedVersion(src[4]));
+        }
+
+        let total = Self::decoded_len(src)?;
+        let mut out = alloc::vec![0.0_f32; total];
+        let mut ws = CompressWorkspace::new();
+        let (nx, ny) = Self::decompress_2d_f32_into(src, &mut out, &mut ws)?;
+
+        Ok((out, nx, ny))
     }
 }
 
@@ -1979,6 +2289,92 @@ fn write_lorenzo_block_16_u64(
 
     if w > 0 {
         pack_16_u64(zz, w, &mut dst[*pos..*pos + payload_bytes]);
+        *pos += payload_bytes;
+    }
+
+    Ok(())
+}
+
+/// 2nd-order 2D Lorenzo predictor in order-preserving `u32` bitspace (`O(h^4)` smooth error).
+#[inline(always)]
+fn lorenzo2_predict_f32(grid: &[f32], r: usize, c: usize, ny: usize) -> u32 {
+    let at = |rr: usize, cc: usize| order_map_f32(grid[rr * ny + cc].to_bits());
+
+    match (r, c) {
+        (0, 0) => 0,
+        (0, 1) => at(0, 0),
+        (0, _) => at(0, c - 1).wrapping_mul(2).wrapping_sub(at(0, c - 2)),
+        (1, 0) => at(0, 0),
+        (_, 0) => at(r - 1, 0).wrapping_mul(2).wrapping_sub(at(r - 2, 0)),
+        (1, _) | (_, 1) => at(r - 1, c)
+            .wrapping_add(at(r, c - 1))
+            .wrapping_sub(at(r - 1, c - 1)),
+        _ => {
+            let p_r = at(r - 1, c).wrapping_mul(2).wrapping_sub(at(r - 2, c));
+            let p_c = at(r, c - 1).wrapping_mul(2).wrapping_sub(at(r, c - 2));
+            let cross = at(r - 1, c - 1)
+                .wrapping_mul(4)
+                .wrapping_sub(at(r - 1, c - 2).wrapping_mul(2))
+                .wrapping_sub(at(r - 2, c - 1).wrapping_mul(2))
+                .wrapping_add(at(r - 2, c - 2));
+
+            p_r.wrapping_add(p_c).wrapping_sub(cross)
+        }
+    }
+}
+
+#[inline]
+fn write_lorenzo_block_16_u32(
+    zz: &[u32; 16],
+    raw: &[u32; 16],
+    dst: &mut [u8],
+    pos: &mut usize,
+) -> Result<(), CompressError> {
+    let mut or_all = 0_u32;
+
+    for &v in zz {
+        or_all |= v;
+    }
+
+    let w = if or_all == 0 {
+        0
+    } else {
+        32 - or_all.leading_zeros()
+    };
+
+    if w >= 31 {
+        if *pos + 2 + 64 > dst.len() {
+            return Err(CompressError::OutputBufferTooSmall {
+                required: *pos + 66,
+                available: dst.len(),
+            });
+        }
+
+        dst[*pos..*pos + 2].copy_from_slice(&pack_block_header_f32(MODE_RAW, 0, 0));
+        *pos += 2;
+
+        for &bits in raw {
+            dst[*pos..*pos + 4].copy_from_slice(&bits.to_le_bytes());
+            *pos += 4;
+        }
+
+        return Ok(());
+    }
+
+    let payload_bytes = (w as usize) * 2;
+
+    if *pos + 2 + payload_bytes > dst.len() {
+        return Err(CompressError::OutputBufferTooSmall {
+            required: *pos + 2 + payload_bytes,
+            available: dst.len(),
+        });
+    }
+
+    dst[*pos..*pos + 2].copy_from_slice(&pack_block_header_f32(MODE_DELTA2, w, 0));
+    *pos += 2;
+
+    if w > 0 {
+        pack_16_u32(zz, w, &mut dst[*pos..*pos + payload_bytes]);
         *pos += payload_bytes;
     }
 

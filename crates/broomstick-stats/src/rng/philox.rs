@@ -143,8 +143,54 @@ const fn increment_u32x4(mut ctr: [u32; 4]) -> [u32; 4] {
 }
 
 #[inline]
+const fn add_u64_to_u32x4(mut ctr: [u32; 4], delta: u64) -> [u32; 4] {
+    let lo = delta as u32;
+    let hi = (delta >> 32) as u32;
+
+    let (c0, ov0) = ctr[0].overflowing_add(lo);
+    ctr[0] = c0;
+
+    let (t1, ov1a) = ctr[1].overflowing_add(hi);
+    let (c1, ov1b) = t1.overflowing_add(ov0 as u32);
+    ctr[1] = c1;
+
+    if ov1a | ov1b {
+        let (c2, ov2) = ctr[2].overflowing_add(1);
+        ctr[2] = c2;
+
+        if ov2 {
+            ctr[3] = ctr[3].wrapping_add(1);
+        }
+    }
+
+    ctr
+}
+
+#[inline]
 const fn increment_u64x4(mut ctr: [u64; 4]) -> [u64; 4] {
     let (c0, ov0) = ctr[0].overflowing_add(1);
+    ctr[0] = c0;
+
+    if ov0 {
+        let (c1, ov1) = ctr[1].overflowing_add(1);
+        ctr[1] = c1;
+
+        if ov1 {
+            let (c2, ov2) = ctr[2].overflowing_add(1);
+            ctr[2] = c2;
+
+            if ov2 {
+                ctr[3] = ctr[3].wrapping_add(1);
+            }
+        }
+    }
+
+    ctr
+}
+
+#[inline]
+const fn add_u64_to_u64x4(mut ctr: [u64; 4], delta: u64) -> [u64; 4] {
+    let (c0, ov0) = ctr[0].overflowing_add(delta);
     ctr[0] = c0;
 
     if ov0 {
@@ -198,6 +244,14 @@ impl Philox4x32 {
         Self::new([seed as u32, (seed >> 32) as u32], [0; 4])
     }
 
+    /// Construct a `Philox4x32` stream from a 32-bit `(seed, stream_id)` key pair
+    /// and zero initial counter.
+    #[inline]
+    #[must_use]
+    pub const fn from_seed_and_stream(seed: u32, stream_id: u32) -> Self {
+        Self::new([seed, stream_id], [0; 4])
+    }
+
     /// Return the stream's 64-bit key.
     #[inline]
     #[must_use]
@@ -212,11 +266,51 @@ impl Philox4x32 {
         self.counter
     }
 
+    /// Return the current word offset (`0..4`) within the 4-word block for the
+    /// next [`Self::next_u32`] draw.
+    #[inline]
+    #[must_use]
+    pub const fn word_index(&self) -> usize {
+        if self.index >= 4 { 0 } else { self.index }
+    }
+
     /// Seek directly to `counter` in $O(1)$, discarding any buffered words.
     #[inline]
     pub const fn jump_to(&mut self, counter: [u32; 4]) {
         self.counter = counter;
         self.index = 4;
+    }
+
+    /// Advance the stream forward by `words` 32-bit output words in $O(1)$,
+    /// matching `words` calls to [`Self::next_u32`].
+    #[inline]
+    pub fn advance_words(&mut self, words: u64) {
+        if words == 0 {
+            return;
+        }
+
+        let rem = (4 - self.index) as u64;
+
+        if words <= rem {
+            self.index += words as usize;
+            return;
+        }
+
+        let after_buf = words - rem;
+        let blocks_skip = after_buf / 4;
+        let offset = (after_buf % 4) as usize;
+
+        if blocks_skip != 0 {
+            self.counter = add_u64_to_u32x4(self.counter, blocks_skip);
+        }
+
+        if offset == 0 {
+            self.index = 4;
+        } else {
+            self.buffer = philox4x32_10(self.counter, self.key);
+            self.counter = increment_u32x4(self.counter);
+            self.index = offset;
+        }
     }
 
     /// Derive a domain-separated independent child stream for `stream_id`.
@@ -297,6 +391,48 @@ impl Philox4x32 {
     pub fn fill_uniform_f64(&mut self, out: &mut [f64]) {
         RngCore::fill_uniform_f64(self, out);
     }
+
+    /// Generate a uniform `f64` in `[low, high)`.
+    #[inline]
+    pub fn next_f64_range(&mut self, low: f64, high: f64) -> f64 {
+        RngCore::next_f64_range(self, low, high)
+    }
+
+    /// Generate an unbiased uniform index in `0..bound` (returns `0` when `bound <= 1`).
+    #[inline]
+    pub fn next_usize(&mut self, bound: usize) -> usize {
+        RngCore::next_usize(self, bound)
+    }
+
+    /// Perform an unbiased in-place Fisher–Yates shuffle using this generator.
+    #[inline]
+    pub fn shuffle<T>(&mut self, slice: &mut [T]) {
+        RngCore::shuffle(self, slice);
+    }
+
+    /// Draw a standard normal $\mathcal{N}(0, 1)$ variate via the exact 256-layer Ziggurat sampler.
+    #[inline]
+    pub fn next_normal(&mut self) -> f64 {
+        RngCore::next_normal(self)
+    }
+
+    /// Draw a standard exponential $\operatorname{Exp}(1)$ variate via the exact 256-layer Ziggurat sampler.
+    #[inline]
+    pub fn next_exponential(&mut self) -> f64 {
+        RngCore::next_exponential(self)
+    }
+
+    /// Fill `out` with independent standard normal $\mathcal{N}(0, 1)$ draws.
+    #[inline]
+    pub fn fill_normal_f64(&mut self, out: &mut [f64]) {
+        RngCore::fill_normal_f64(self, out);
+    }
+
+    /// Fill `out` with independent standard exponential $\operatorname{Exp}(1)$ draws.
+    #[inline]
+    pub fn fill_exponential_f64(&mut self, out: &mut [f64]) {
+        RngCore::fill_exponential_f64(self, out);
+    }
 }
 
 impl RngCore for Philox4x32 {
@@ -345,6 +481,14 @@ impl Philox4x64 {
         Self::new([seed, 0], [0; 4])
     }
 
+    /// Construct a `Philox4x64` stream from a 64-bit `(seed, stream_id)` key pair
+    /// and zero initial counter.
+    #[inline]
+    #[must_use]
+    pub const fn from_seed_and_stream(seed: u64, stream_id: u64) -> Self {
+        Self::new([seed, stream_id], [0; 4])
+    }
+
     /// Return the stream's 128-bit key.
     #[inline]
     #[must_use]
@@ -359,11 +503,51 @@ impl Philox4x64 {
         self.counter
     }
 
+    /// Return the current word offset (`0..4`) within the 4-word block for the
+    /// next [`Self::next_u64`] draw.
+    #[inline]
+    #[must_use]
+    pub const fn word_index(&self) -> usize {
+        if self.index >= 4 { 0 } else { self.index }
+    }
+
     /// Seek directly to `counter` in $O(1)$, discarding any buffered words.
     #[inline]
     pub const fn jump_to(&mut self, counter: [u64; 4]) {
         self.counter = counter;
         self.index = 4;
+    }
+
+    /// Advance the stream forward by `words` 64-bit output words in $O(1)$,
+    /// matching `words` calls to [`Self::next_u64`].
+    #[inline]
+    pub fn advance_words(&mut self, words: u64) {
+        if words == 0 {
+            return;
+        }
+
+        let rem = (4 - self.index) as u64;
+
+        if words <= rem {
+            self.index += words as usize;
+            return;
+        }
+
+        let after_buf = words - rem;
+        let blocks_skip = after_buf / 4;
+        let offset = (after_buf % 4) as usize;
+
+        if blocks_skip != 0 {
+            self.counter = add_u64_to_u64x4(self.counter, blocks_skip);
+        }
+
+        if offset == 0 {
+            self.index = 4;
+        } else {
+            self.buffer = philox4x64_10(self.counter, self.key);
+            self.counter = increment_u64x4(self.counter);
+            self.index = offset;
+        }
     }
 
     /// Derive a domain-separated independent child stream for `stream_id`.
@@ -438,6 +622,48 @@ impl Philox4x64 {
     #[inline]
     pub fn fill_uniform_f64(&mut self, out: &mut [f64]) {
         RngCore::fill_uniform_f64(self, out);
+    }
+
+    /// Generate a uniform `f64` in `[low, high)`.
+    #[inline]
+    pub fn next_f64_range(&mut self, low: f64, high: f64) -> f64 {
+        RngCore::next_f64_range(self, low, high)
+    }
+
+    /// Generate an unbiased uniform index in `0..bound` (returns `0` when `bound <= 1`).
+    #[inline]
+    pub fn next_usize(&mut self, bound: usize) -> usize {
+        RngCore::next_usize(self, bound)
+    }
+
+    /// Perform an unbiased in-place Fisher–Yates shuffle using this generator.
+    #[inline]
+    pub fn shuffle<T>(&mut self, slice: &mut [T]) {
+        RngCore::shuffle(self, slice);
+    }
+
+    /// Draw a standard normal $\mathcal{N}(0, 1)$ variate via the exact 256-layer Ziggurat sampler.
+    #[inline]
+    pub fn next_normal(&mut self) -> f64 {
+        RngCore::next_normal(self)
+    }
+
+    /// Draw a standard exponential $\operatorname{Exp}(1)$ variate via the exact 256-layer Ziggurat sampler.
+    #[inline]
+    pub fn next_exponential(&mut self) -> f64 {
+        RngCore::next_exponential(self)
+    }
+
+    /// Fill `out` with independent standard normal $\mathcal{N}(0, 1)$ draws.
+    #[inline]
+    pub fn fill_normal_f64(&mut self, out: &mut [f64]) {
+        RngCore::fill_normal_f64(self, out);
+    }
+
+    /// Fill `out` with independent standard exponential $\operatorname{Exp}(1)$ draws.
+    #[inline]
+    pub fn fill_exponential_f64(&mut self, out: &mut [f64]) {
+        RngCore::fill_exponential_f64(self, out);
     }
 }
 

@@ -926,3 +926,256 @@ fn welch_psd_slope(signal: &[f64], seg_len: usize, k_lo: usize, k_hi: usize) -> 
     let _ = PI;
     linear_slope(&log_f, &log_p)
 }
+
+#[test]
+fn streaming_reset_empty_merge_and_rng_polish() {
+    const P64_CONST: Philox4x64 = Philox4x64::from_seed_and_stream(0xDEAD_BEEF, 7);
+    const P32_CONST: Philox4x32 = Philox4x32::from_seed_and_stream(0x1234_5678, 9);
+
+    macro_rules! check_forwarding {
+        ($make:expr) => {{
+            let mut a = $make;
+            let mut b = $make;
+
+            assert_eq!(
+                a.next_f64_range(-3.0, 5.0).to_bits(),
+                RngCore::next_f64_range(&mut b, -3.0, 5.0).to_bits()
+            );
+            assert_eq!(a.next_usize(17), RngCore::next_usize(&mut b, 17));
+
+            let mut sa = [0, 1, 2, 3, 4, 5, 6, 7];
+            let mut sb = sa;
+            a.shuffle(&mut sa);
+            RngCore::shuffle(&mut b, &mut sb);
+            assert_eq!(sa, sb);
+
+            assert_eq!(
+                a.next_normal().to_bits(),
+                RngCore::next_normal(&mut b).to_bits()
+            );
+            assert_eq!(
+                a.next_exponential().to_bits(),
+                RngCore::next_exponential(&mut b).to_bits()
+            );
+
+            let mut na = [0.0_f64; 8];
+            let mut nb = [0.0_f64; 8];
+            a.fill_normal_f64(&mut na);
+            RngCore::fill_normal_f64(&mut b, &mut nb);
+            assert_eq!(na, nb);
+
+            let mut ea = [0.0_f64; 8];
+            let mut eb = [0.0_f64; 8];
+            a.fill_exponential_f64(&mut ea);
+            RngCore::fill_exponential_f64(&mut b, &mut eb);
+            assert_eq!(ea, eb);
+        }};
+    }
+
+    // OnlineHigherMoments: negative-only push, empty merge, and reset.
+    let mut m_neg = OnlineHigherMoments::new();
+    m_neg.push(-10.0);
+    m_neg.push(-2.0);
+    assert_eq!(m_neg.min(), Some(-10.0));
+    assert_eq!(m_neg.max(), Some(-2.0));
+
+    let empty_m = OnlineHigherMoments::new();
+    assert_eq!(empty_m.merge(&m_neg), m_neg);
+    assert_eq!(m_neg.merge(&empty_m), m_neg);
+
+    m_neg.reset();
+    assert_eq!(m_neg.count(), 0);
+    assert_eq!(m_neg.min(), None);
+    assert_eq!(m_neg.max(), None);
+    assert_eq!(m_neg, OnlineHigherMoments::new());
+
+    // TDigest: positive-only merge with empty digest preserves min/max, plus reset.
+    let mut td_pos = TDigest::new(100.0).unwrap();
+
+    for i in 10..=50 {
+        td_pos.add(i as f64);
+    }
+
+    let mut td_empty = TDigest::new(100.0).unwrap();
+    td_pos.merge(&mut td_empty);
+    assert_eq!(td_pos.min(), Some(10.0));
+    assert_eq!(td_pos.max(), Some(50.0));
+
+    let mut td_into_empty = TDigest::new(100.0).unwrap();
+    td_into_empty.merge(&mut td_pos);
+    assert_eq!(td_into_empty.min(), Some(10.0));
+    assert_eq!(td_into_empty.max(), Some(50.0));
+
+    td_pos.reset();
+    assert_eq!(td_pos.total_weight(), 0.0);
+    assert_eq!(td_pos.min(), None);
+    assert_eq!(td_pos.max(), None);
+    td_pos.add(-42.0);
+    assert_eq!(td_pos.min(), Some(-42.0));
+    assert_eq!(td_pos.max(), Some(-42.0));
+
+    // Philox4x64 / Philox4x32: const from_seed_and_stream, word_index, advance_words.
+    assert_eq!(P64_CONST.key(), [0xDEAD_BEEF, 7]);
+    assert_eq!(P64_CONST.word_index(), 0);
+    assert_eq!(P32_CONST.key(), [0x1234_5678, 9]);
+    assert_eq!(P32_CONST.word_index(), 0);
+    assert_eq!(
+        Philox4x64::from_seed_and_stream(42, 0),
+        Philox4x64::from_seed(42)
+    );
+    assert_eq!(
+        Philox4x32::from_seed_and_stream(42, 0),
+        Philox4x32::from_seed(42)
+    );
+
+    // Exhaustively check advance_words for Philox4x64 from every initial offset (0..4) and step (0..25).
+    for init_draws in 0..5_usize {
+        for step in 0..25_u64 {
+            let mut ref_rng = Philox4x64::from_seed_and_stream(1234, 5678);
+            let mut adv_rng = Philox4x64::from_seed_and_stream(1234, 5678);
+
+            for _ in 0..init_draws {
+                let _ = ref_rng.next_u64();
+                let _ = adv_rng.next_u64();
+            }
+
+            assert_eq!(adv_rng.word_index(), init_draws % 4);
+
+            for _ in 0..step {
+                let _ = ref_rng.next_u64();
+            }
+
+            adv_rng.advance_words(step);
+
+            assert_eq!(
+                adv_rng.word_index(),
+                ((init_draws as u64 + step) % 4) as usize
+            );
+
+            for _ in 0..8 {
+                assert_eq!(adv_rng.next_u64(), ref_rng.next_u64());
+            }
+        }
+    }
+
+    // Exhaustively check advance_words for Philox4x32 from every initial offset (0..4) and step (0..25).
+    for init_draws in 0..5_usize {
+        for step in 0..25_u64 {
+            let mut ref_rng = Philox4x32::from_seed_and_stream(1234, 5678);
+            let mut adv_rng = Philox4x32::from_seed_and_stream(1234, 5678);
+
+            for _ in 0..init_draws {
+                let _ = ref_rng.next_u32();
+                let _ = adv_rng.next_u32();
+            }
+
+            assert_eq!(adv_rng.word_index(), init_draws % 4);
+
+            for _ in 0..step {
+                let _ = ref_rng.next_u32();
+            }
+
+            adv_rng.advance_words(step);
+
+            assert_eq!(
+                adv_rng.word_index(),
+                ((init_draws as u64 + step) % 4) as usize
+            );
+
+            for _ in 0..8 {
+                assert_eq!(adv_rng.next_u32(), ref_rng.next_u32());
+            }
+        }
+    }
+
+    // Verify large carry propagation in advance_words on Philox4x32 & Philox4x64.
+    let mut carry32 = Philox4x32::new([1, 2], [u32::MAX, 0, 0, 0]);
+    carry32.advance_words(4);
+    assert_eq!(carry32.counter(), [0, 1, 0, 0]);
+    assert_eq!(carry32.word_index(), 0);
+
+    let mut carry64 = Philox4x64::new([1, 2], [u64::MAX, 0, 0, 0]);
+    carry64.advance_words(4);
+    assert_eq!(carry64.counter(), [0, 1, 0, 0]);
+    assert_eq!(carry64.word_index(), 0);
+
+    // Inherent forwarding methods on Philox4x64, Philox4x32, Sfc64, SplitMix64 match RngCore.
+    check_forwarding!(Philox4x64::from_seed(99));
+    check_forwarding!(Philox4x32::from_seed(99));
+    check_forwarding!(Sfc64::new(99));
+    check_forwarding!(SplitMix64::new(99));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn streaming_serde_json_roundtrip_empty_populated_and_zero_alloc() {
+    // 1. OnlineHigherMoments: empty and populated serde_json round-trip.
+    let empty_m = OnlineHigherMoments::new();
+    let empty_m_json = serde_json::to_string(&empty_m).unwrap();
+    let empty_m_back: OnlineHigherMoments = serde_json::from_str(&empty_m_json).unwrap();
+    assert_eq!(empty_m_back, empty_m);
+    assert_eq!(empty_m_back.min(), None);
+    assert_eq!(empty_m_back.max(), None);
+
+    let mut pop_m = OnlineHigherMoments::new();
+
+    for i in -20..=30 {
+        pop_m.push((i as f64) * 0.25);
+    }
+
+    let pop_m_json = serde_json::to_string(&pop_m).unwrap();
+    let pop_m_back: OnlineHigherMoments = serde_json::from_str(&pop_m_json).unwrap();
+    assert_eq!(pop_m_back, pop_m);
+
+    // 2. TDigest: empty serde_json round-trip + zero-alloc warm ingestion after deserialization.
+    let empty_td = TDigest::with_buffer_capacity(100.0, 128).unwrap();
+    let empty_td_json = serde_json::to_string(&empty_td).unwrap();
+    let mut empty_td_back: TDigest = serde_json::from_str(&empty_td_json).unwrap();
+    assert_eq!(empty_td_back.total_weight(), 0.0);
+    assert_eq!(empty_td_back.min(), None);
+    assert_eq!(empty_td_back.max(), None);
+
+    let mut rng = Philox4x64::from_seed(0x5EED_0001);
+
+    assert_zero_allocs("deserialized empty TDigest warm add/quantile/cdf", || {
+        for _ in 0..2_048 {
+            empty_td_back.add(rng.next_normal());
+        }
+
+        let q50 = empty_td_back.quantile(0.5).unwrap();
+        let q95 = empty_td_back.quantile(0.95).unwrap();
+        let cdf0 = empty_td_back.cdf(0.0).unwrap();
+        black_box((q50, q95, cdf0));
+    });
+
+    assert_eq!(empty_td_back.total_weight(), 2_048.0);
+    assert!(empty_td_back.quantile(0.5).unwrap().abs() < 0.15);
+
+    // 3. TDigest: populated serde_json round-trip + exact quantile parity + zero-alloc warm loop.
+    let mut pop_td = TDigest::new(100.0).unwrap();
+
+    for _ in 0..1_000 {
+        pop_td.add(rng.next_normal());
+    }
+
+    let q50_before = pop_td.quantile(0.5).unwrap();
+    let q99_before = pop_td.quantile(0.99).unwrap();
+
+    let pop_td_json = serde_json::to_string(&pop_td).unwrap();
+    let mut pop_td_back: TDigest = serde_json::from_str(&pop_td_json).unwrap();
+
+    assert_eq!(pop_td_back.total_weight(), pop_td.total_weight());
+    assert_eq!(pop_td_back.min(), pop_td.min());
+    assert_eq!(pop_td_back.max(), pop_td.max());
+    assert_eq!(pop_td_back.quantile(0.5).unwrap(), q50_before);
+    assert_eq!(pop_td_back.quantile(0.99).unwrap(), q99_before);
+
+    assert_zero_allocs("deserialized populated TDigest warm add/quantile", || {
+        for _ in 0..2_048 {
+            pop_td_back.add(rng.next_normal());
+        }
+
+        let q = pop_td_back.quantile(0.9).unwrap();
+        black_box(q);
+    });
+}

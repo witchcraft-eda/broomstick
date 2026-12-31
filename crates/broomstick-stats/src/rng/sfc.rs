@@ -83,6 +83,48 @@ impl SplitMix64 {
     pub fn fill_uniform_f64(&mut self, out: &mut [f64]) {
         RngCore::fill_uniform_f64(self, out);
     }
+
+    /// Generate a uniform `f64` in `[low, high)`.
+    #[inline]
+    pub fn next_f64_range(&mut self, low: f64, high: f64) -> f64 {
+        RngCore::next_f64_range(self, low, high)
+    }
+
+    /// Generate an unbiased uniform index in `0..bound` (returns `0` when `bound <= 1`).
+    #[inline]
+    pub fn next_usize(&mut self, bound: usize) -> usize {
+        RngCore::next_usize(self, bound)
+    }
+
+    /// Perform an unbiased in-place Fisher–Yates shuffle using this generator.
+    #[inline]
+    pub fn shuffle<T>(&mut self, slice: &mut [T]) {
+        RngCore::shuffle(self, slice);
+    }
+
+    /// Draw a standard normal $\mathcal{N}(0, 1)$ variate via the exact 256-layer Ziggurat sampler.
+    #[inline]
+    pub fn next_normal(&mut self) -> f64 {
+        RngCore::next_normal(self)
+    }
+
+    /// Draw a standard exponential $\operatorname{Exp}(1)$ variate via the exact 256-layer Ziggurat sampler.
+    #[inline]
+    pub fn next_exponential(&mut self) -> f64 {
+        RngCore::next_exponential(self)
+    }
+
+    /// Fill `out` with independent standard normal $\mathcal{N}(0, 1)$ draws.
+    #[inline]
+    pub fn fill_normal_f64(&mut self, out: &mut [f64]) {
+        RngCore::fill_normal_f64(self, out);
+    }
+
+    /// Fill `out` with independent standard exponential $\operatorname{Exp}(1)$ draws.
+    #[inline]
+    pub fn fill_exponential_f64(&mut self, out: &mut [f64]) {
+        RngCore::fill_exponential_f64(self, out);
+    }
 }
 
 impl RngCore for SplitMix64 {
@@ -202,6 +244,48 @@ impl Sfc64 {
     #[inline]
     pub fn fill_uniform_f64(&mut self, out: &mut [f64]) {
         RngCore::fill_uniform_f64(self, out);
+    }
+
+    /// Generate a uniform `f64` in `[low, high)`.
+    #[inline]
+    pub fn next_f64_range(&mut self, low: f64, high: f64) -> f64 {
+        RngCore::next_f64_range(self, low, high)
+    }
+
+    /// Generate an unbiased uniform index in `0..bound` (returns `0` when `bound <= 1`).
+    #[inline]
+    pub fn next_usize(&mut self, bound: usize) -> usize {
+        RngCore::next_usize(self, bound)
+    }
+
+    /// Perform an unbiased in-place Fisher–Yates shuffle using this generator.
+    #[inline]
+    pub fn shuffle<T>(&mut self, slice: &mut [T]) {
+        RngCore::shuffle(self, slice);
+    }
+
+    /// Draw a standard normal $\mathcal{N}(0, 1)$ variate via the exact 256-layer Ziggurat sampler.
+    #[inline]
+    pub fn next_normal(&mut self) -> f64 {
+        RngCore::next_normal(self)
+    }
+
+    /// Draw a standard exponential $\operatorname{Exp}(1)$ variate via the exact 256-layer Ziggurat sampler.
+    #[inline]
+    pub fn next_exponential(&mut self) -> f64 {
+        RngCore::next_exponential(self)
+    }
+
+    /// Fill `out` with independent standard normal $\mathcal{N}(0, 1)$ draws.
+    #[inline]
+    pub fn fill_normal_f64(&mut self, out: &mut [f64]) {
+        RngCore::fill_normal_f64(self, out);
+    }
+
+    /// Fill `out` with independent standard exponential $\operatorname{Exp}(1)$ draws.
+    #[inline]
+    pub fn fill_exponential_f64(&mut self, out: &mut [f64]) {
+        RngCore::fill_exponential_f64(self, out);
     }
 }
 

@@ -118,4 +118,18 @@ pub trait RngCore {
     {
         sample_exponential(self)
     }
+
+    /// Fill `out` with independent standard normal $\mathcal{N}(0, 1)$ draws
+    /// via the exact 256-layer [`Ziggurat`] sampler.
+    #[inline]
+    fn fill_normal_f64(&mut self, out: &mut [f64]) {
+        fill_normal_f64(self, out);
+    }
+
+    /// Fill `out` with independent standard exponential $\operatorname{Exp}(1)$ draws
+    /// via the exact 256-layer [`Ziggurat`] sampler.
+    #[inline]
+    fn fill_exponential_f64(&mut self, out: &mut [f64]) {
+        fill_exponential_f64(self, out);
+    }
 }

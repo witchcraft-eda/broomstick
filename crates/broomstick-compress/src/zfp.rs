@@ -2742,6 +2742,29 @@ impl ZfpBlockCodec {
         self.bound
     }
 
+    /// Inspect a compressed ZFP stream header (`1D`–`4D`, `f64` or `f32`) and
+    /// return the total decoded element count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompressError::TruncatedInput`] if `src` is shorter than
+    /// [`ZFP_HEADER_LEN`], [`CompressError::InvalidHeader`] or
+    /// [`CompressError::UnsupportedVersion`] if header fields are invalid, or
+    /// [`CompressError::InvalidDimensions`] if the dimension product overflows `usize`.
+    #[inline]
+    pub fn decoded_len(src: &[u8]) -> Result<usize, CompressError> {
+        let hdr = read_zfp_header(src)?;
+        let mut total = 1_usize;
+
+        for &dim in &hdr.dims[..usize::from(hdr.ndims)] {
+            total = total
+                .checked_mul(dim)
+                .ok_or(CompressError::InvalidDimensions)?;
+        }
+
+        Ok(total)
+    }
+
     /// Tight worst-case compressed byte buffer capacity needed for `len` `f64` samples.
     #[inline]
     #[must_use]

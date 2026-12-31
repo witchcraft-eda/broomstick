@@ -31,18 +31,15 @@ pub enum StreamKind {
 #[inline]
 #[must_use]
 pub fn counter_uniform(seed: u64, sample_idx: u64, dim_idx: u64) -> f64 {
-    // 3-round SplitMix/Murmur finalizer over domain-separated 64-bit counter tuple.
-    let mut z = seed
-        .wrapping_add(sample_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        .wrapping_add(dim_idx.wrapping_mul(0xBF58_476D_1CE4_E5B9))
-        ^ 0x94D0_49BB_1331_11EB;
-
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
+    // Domain-separated 64-bit counter tuple finalized via SplitMix64::mix (Stafford Mix13).
+    let mixed = crate::rng::SplitMix64::mix(
+        seed.wrapping_add(sample_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .wrapping_add(dim_idx.wrapping_mul(0xBF58_476D_1CE4_E5B9))
+            ^ 0x94D0_49BB_1331_11EB,
+    );
 
     // Map top 53 bits to strictly open-interval uniform in (0, 1): ((u + 0.5) * 2^-53).
-    let mant = z >> 11;
+    let mant = mixed >> 11;
     ((mant as f64) + 0.5) * (1.0 / ((1_u64 << 53) as f64))
 }
 
@@ -217,6 +214,28 @@ mod tests {
                 .unwrap();
 
             assert_eq!(serial_qmc, chunked_qmc);
+        }
+    }
+
+    #[test]
+    fn counter_uniform_matches_splitmix64_mix_bit_for_bit() {
+        for &(seed, sample_idx, dim_idx) in &[
+            (0_u64, 0_u64, 0_u64),
+            (0xCAFE_BABE, 42, 7),
+            (u64::MAX, 123_456_789, 1023),
+        ] {
+            let mut z = seed
+                .wrapping_add(sample_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                .wrapping_add(dim_idx.wrapping_mul(0xBF58_476D_1CE4_E5B9))
+                ^ 0x94D0_49BB_1331_11EB;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+
+            let expected = (((z >> 11) as f64) + 0.5) * (1.0 / ((1_u64 << 53) as f64));
+            let actual = counter_uniform(seed, sample_idx, dim_idx);
+
+            assert_eq!(actual.to_bits(), expected.to_bits());
         }
     }
 }

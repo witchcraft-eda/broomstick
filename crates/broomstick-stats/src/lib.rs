@@ -76,7 +76,10 @@ pub use order_stats::{
 };
 pub use order_stats::{P2Quantile, quantile_sorted};
 #[cfg(feature = "alloc")]
-pub use pce::{PceBasis, PceModel, TruncationScheme};
+pub use pce::{
+    DistributionSpec, PceBasis, PceModel, SparsePce, SparsePceDesign, SparsePceMethod,
+    SparsePceOptions, SparsePceWorkspace, SparseTruncation, TruncationScheme, WienerAskeyFamily,
+};
 pub use qmc::OwenSobolFixed;
 #[cfg(feature = "alloc")]
 pub use qmc::{OwenSobol, RandomizedQmcEstimate, owen_sobol_integrate};

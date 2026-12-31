@@ -1025,3 +1025,90 @@ fn bs33_compression_warm_loops_perform_zero_heap_allocations() {
         assert_eq!(src64[i].to_bits(), out64[i].to_bits());
     }
 }
+
+#[test]
+fn bs34_sparse_pce_warm_loops_perform_zero_heap_allocations() {
+    use broomstick::stats::{
+        DistributionSpec, SparsePce, SparsePceDesign, SparsePceMethod, SparsePceOptions,
+        SparseTruncation,
+    };
+
+    const D: usize = 50;
+    const N_MC: usize = 8192;
+
+    let specs = [DistributionSpec::standard_normal(); D];
+    let inv_sqrt2 = core::f64::consts::FRAC_1_SQRT_2;
+
+    let pvt_model = |z: &[f64]| {
+        let h2_z0 = (z[0] * z[0] - 1.0) * inv_sqrt2;
+        let h2_z2 = (z[2] * z[2] - 1.0) * inv_sqrt2;
+        1.25 + 0.48 * z[0] - 0.35 * z[1]
+            + 0.24 * h2_z2
+            + 0.18 * z[0] * z[1]
+            + 0.14 * z[3] * (0.35 * z[4]).cos()
+            + 0.09 * h2_z0 * z[2]
+            + 0.06 * z[1] * z[2] * z[3]
+    };
+
+    let opts = SparsePceOptions::default()
+        .with_method(SparsePceMethod::AdaptiveLar)
+        .with_truncation(SparseTruncation::HyperbolicCross {
+            degree: 3,
+            q_norm: 1.0,
+            max_interaction: Some(2),
+        })
+        .with_adaptive_enrichment(6, 6, 0.85, Some(3))
+        .with_max_active_terms(48);
+
+    let pce = SparsePce::fit_sparse_model(
+        &specs,
+        &opts,
+        SparsePceDesign::Sobol64 { seed: 2026_0534 },
+        220,
+        pvt_model,
+    )
+    .unwrap();
+
+    let mut ws = pce.new_workspace();
+    let mut query = [0.0_f64; D];
+    query[0] = 0.7;
+    query[1] = -0.4;
+    query[2] = 0.9;
+    query[3] = -0.6;
+    query[4] = 0.3;
+
+    let mut grad = [0.0_f64; D];
+    let mut sample_buf = vec![0.0_f64; N_MC];
+    let probs = [0.01, 0.05, 0.50, 0.95, 0.99];
+    let mut quantiles = [0.0_f64; 5];
+
+    assert_zero_allocs(
+        "BS34 SparsePce 50D eval + gradient + surrogate MC + quantiles",
+        || {
+            for _ in 0..64 {
+                let y = pce.eval_with_workspace(&query, &mut ws).unwrap();
+                black_box(y);
+
+                pce.gradient_with_workspace(&query, &mut grad, &mut ws)
+                    .unwrap();
+                black_box(&grad);
+            }
+
+            pce.sample_surrogate_into(0xB534_0001, &mut sample_buf, &mut ws)
+                .unwrap();
+            black_box(sample_buf[0]);
+
+            pce.surrogate_quantiles_with_workspace(
+                &probs,
+                &mut quantiles,
+                0xB534_0002,
+                &mut sample_buf,
+                &mut ws,
+            )
+            .unwrap();
+            black_box(&quantiles);
+        },
+    );
+
+    assert!(quantiles[0] < quantiles[2] && quantiles[2] < quantiles[4]);
+}

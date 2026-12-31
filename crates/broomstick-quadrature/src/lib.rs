@@ -17,6 +17,7 @@ mod improper;
 mod oscillatory;
 mod power;
 mod simpson;
+mod smolyak;
 mod tanh_sinh;
 
 use alloc::vec::Vec;
@@ -26,6 +27,7 @@ use broomstick_interpolation::{Curve, Samples};
 use broomstick_sum::ScaledSum;
 
 pub use adaptive::{AdaptiveOptions, AdaptiveReport, BreakpointOptions, CallbackError};
+pub use broomstick_stats::{DistributionSpec, WienerAskeyFamily};
 pub use broomstick_sum::LengthMismatch;
 pub use cubature::{
     CubatureOptions, CubatureReport, QmcOptions, QmcReport, SMOLYAK_MAX_DIM, SparseGridReport,
@@ -57,6 +59,10 @@ pub use oscillatory::{
 };
 pub use power::{integrated_rms, power_law, power_law_segment, squared_power_law_segment};
 pub use simpson::simpson;
+pub use smolyak::{
+    GAUSS_PATTERSON_MAX_LEVEL, SMOLYAK_GRID_MAX_DIM, SMOLYAK_GRID_MAX_LEVEL, SmolyakGrid,
+    SmolyakRule1d, clenshaw_curtis_rule, gauss_patterson_rule,
+};
 pub use tanh_sinh::{tanh_sinh, tanh_sinh_with, try_tanh_sinh, try_tanh_sinh_with};
 
 /// A sample or computed area could not be integrated.

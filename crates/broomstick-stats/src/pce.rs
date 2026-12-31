@@ -16,6 +16,15 @@ use broomstick_core::{Elementary as _, Float as _};
 use crate::StatsError;
 use crate::sensitivity::{SobolSensitivityReport, solve_real_qr_ls};
 
+mod sparse;
+mod wiener_askey;
+
+pub use sparse::{
+    SparsePce, SparsePceDesign, SparsePceMethod, SparsePceOptions, SparsePceWorkspace,
+    SparseTruncation,
+};
+pub use wiener_askey::{DistributionSpec, WienerAskeyFamily};
+
 /// Univariate orthonormal polynomial chaos basis family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

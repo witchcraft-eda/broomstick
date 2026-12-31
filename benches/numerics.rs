@@ -1792,6 +1792,180 @@ fn bs33_benchmarks() {
     });
 }
 
+fn bs34_benchmarks() {
+    use broomstick::stats::{
+        DistributionSpec, SparsePce, SparsePceDesign, SparsePceMethod, SparsePceOptions,
+        SparseTruncation,
+    };
+
+    const D: usize = 50;
+    const N_FIT: usize = 220;
+    const N_MC: usize = 100_000;
+
+    let names = [
+        "bs34/pce_50d_pvt_fit_220_evals",
+        "bs34/pce_50d_eval_ws",
+        "bs34/pce_50d_grad_ws",
+        "bs34/pce_50d_100k_quantiles",
+    ];
+
+    if !names.iter().any(|n| matches_filter(n)) {
+        return;
+    }
+
+    let specs = [DistributionSpec::standard_normal(); D];
+    let alpha = 0.35_f64;
+    let inv_sqrt2 = core::f64::consts::FRAC_1_SQRT_2;
+
+    let pvt_model = |z: &[f64]| {
+        let h2_z0 = (z[0] * z[0] - 1.0) * inv_sqrt2;
+        let h2_z2 = (z[2] * z[2] - 1.0) * inv_sqrt2;
+        let mut weak = 0.0_f64;
+
+        for (k, &zk) in z.iter().enumerate().take(10).skip(5) {
+            weak += 0.002 * ((k - 4) as f64) * zk;
+        }
+
+        1.25 + 0.48 * z[0] - 0.35 * z[1]
+            + 0.24 * h2_z2
+            + 0.18 * z[0] * z[1]
+            + 0.14 * z[3] * (alpha * z[4]).cos()
+            + 0.09 * h2_z0 * z[2]
+            + 0.06 * z[1] * z[2] * z[3]
+            + weak
+    };
+
+    let opts = SparsePceOptions::default()
+        .with_method(SparsePceMethod::AdaptiveLar)
+        .with_truncation(SparseTruncation::HyperbolicCross {
+            degree: 3,
+            q_norm: 1.0,
+            max_interaction: Some(2),
+        })
+        .with_adaptive_enrichment(10, 6, 0.85, Some(3))
+        .with_max_active_terms(96)
+        .with_patience(24);
+
+    let pce = SparsePce::fit_sparse_model(
+        &specs,
+        &opts,
+        SparsePceDesign::Sobol64 { seed: 2026 },
+        N_FIT,
+        pvt_model,
+    )
+    .unwrap();
+
+    // Compute exact analytical Sobol accuracy of the 50D fit for reporting.
+    let e_cos = (-0.5 * alpha * alpha).exp();
+    let e_cos2 = f64::midpoint(1.0, (-2.0 * alpha * alpha).exp());
+    let v_z3_first = 0.14 * 0.14 * e_cos * e_cos;
+    let v_z3_z4 = 0.14 * 0.14 * (e_cos2 - e_cos * e_cos);
+    let v_weak: f64 = (5..10)
+        .map(|k| {
+            let w = 0.002 * ((k - 4) as f64);
+            w * w
+        })
+        .sum();
+    let exact_var = 0.48_f64.powi(2)
+        + 0.35_f64.powi(2)
+        + 0.24_f64.powi(2)
+        + 0.18_f64.powi(2)
+        + 0.14_f64.powi(2) * e_cos2
+        + 0.09_f64.powi(2)
+        + 0.06_f64.powi(2)
+        + v_weak;
+    let exact_s1 = [
+        0.48_f64.powi(2) / exact_var,
+        0.35_f64.powi(2) / exact_var,
+        0.24_f64.powi(2) / exact_var,
+        v_z3_first / exact_var,
+        0.0,
+    ];
+    let exact_st = [
+        (0.48_f64.powi(2) + 0.18_f64.powi(2) + 0.09_f64.powi(2)) / exact_var,
+        (0.35_f64.powi(2) + 0.18_f64.powi(2) + 0.06_f64.powi(2)) / exact_var,
+        (0.24_f64.powi(2) + 0.09_f64.powi(2) + 0.06_f64.powi(2)) / exact_var,
+        (0.14_f64.powi(2) * e_cos2 + 0.06_f64.powi(2)) / exact_var,
+        v_z3_z4 / exact_var,
+    ];
+    let sobol = pce.sobol_indices();
+    let mean_err = (pce.mean() - 1.25).abs();
+    let var_rel_err = (pce.variance() - exact_var).abs() / exact_var;
+    let mut max_sobol_err = 0.0_f64;
+
+    for i in 0..5 {
+        max_sobol_err = max_sobol_err
+            .max((sobol.first_order[i] - exact_s1[i]).abs())
+            .max((sobol.total_order[i] - exact_st[i]).abs());
+    }
+
+    assert!(mean_err < 1e-6 && var_rel_err < 1e-6 && max_sobol_err < 1e-6);
+
+    let json_mode = JSON_MODE.with(|m| *m.borrow());
+
+    if !json_mode {
+        println!(
+            "# BS34 50D PVT SparsePce: evals={N_FIT} (4545x fewer than 1M QMC), terms={}, mean_err={mean_err:.3e}, var_rel_err={var_rel_err:.3e}, max_sobol_err={max_sobol_err:.3e}",
+            pce.active_terms()
+        );
+    }
+
+    measure("bs34/pce_50d_pvt_fit_220_evals", N_FIT, || {
+        SparsePce::fit_sparse_model(
+            black_box(&specs),
+            black_box(&opts),
+            SparsePceDesign::Sobol64 { seed: 2026 },
+            N_FIT,
+            pvt_model,
+        )
+        .unwrap()
+    });
+
+    let mut ws = pce.new_workspace();
+    let mut query = [0.0_f64; D];
+    query[0] = 0.7;
+    query[1] = -0.4;
+    query[2] = 0.9;
+    query[3] = -0.6;
+    query[4] = 0.3;
+    let mut grad = [0.0_f64; D];
+
+    measure("bs34/pce_50d_eval_ws", 1024, || {
+        let mut acc = 0.0_f64;
+
+        for _ in 0..1024 {
+            acc += pce.eval_with_workspace(black_box(&query), &mut ws).unwrap();
+        }
+
+        acc
+    });
+
+    measure("bs34/pce_50d_grad_ws", 1024, || {
+        for _ in 0..1024 {
+            pce.gradient_with_workspace(black_box(&query), black_box(&mut grad), &mut ws)
+                .unwrap();
+        }
+
+        grad[0]
+    });
+
+    let probs = [0.01, 0.05, 0.50, 0.95, 0.99];
+    let mut quantiles = [0.0_f64; 5];
+    let mut sample_buf = vec![0.0_f64; N_MC];
+
+    measure("bs34/pce_50d_100k_quantiles", N_MC, || {
+        pce.surrogate_quantiles_with_workspace(
+            black_box(&probs),
+            black_box(&mut quantiles),
+            0xB534_CAFE,
+            black_box(&mut sample_buf),
+            &mut ws,
+        )
+        .unwrap();
+        quantiles
+    });
+}
+
 fn main() {
     let json_mode = std::env::args().any(|a| a == "--json");
     JSON_MODE.with(|m| *m.borrow_mut() = json_mode);
@@ -1819,6 +1993,7 @@ fn main() {
     searches();
     bs32_benchmarks();
     bs33_benchmarks();
+    bs34_benchmarks();
     if json_mode {
         let git_sha = std::process::Command::new("git")
             .args(["rev-parse", "--short", "HEAD"])

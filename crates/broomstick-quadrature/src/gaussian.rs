@@ -27,6 +27,10 @@ pub struct GaussianRule {
 }
 
 impl GaussianRule {
+    pub(crate) fn from_raw(nodes: Vec<f64>, weights: Vec<f64>) -> Self {
+        Self { nodes, weights }
+    }
+
     /// Sorted quadrature abscissas $x_0 < x_1 < \dots < x_{n-1}$.
     #[inline]
     #[must_use]

@@ -25,6 +25,9 @@ pub mod reverse;
 pub mod revolve;
 pub mod taylor;
 
+pub mod compiled;
+pub mod implicit;
+
 #[cfg(feature = "alloc")]
 use alloc::vec;
 #[cfg(feature = "alloc")]
@@ -68,6 +71,19 @@ pub use sparse_coloring::{
     sparse_jacobian_reverse_into,
 };
 pub use taylor::{Taylor, taylor_derivatives};
+
+#[cfg(feature = "alloc")]
+pub use compiled::{
+    CompiledBatchWorkspace, CompiledDualBatchWorkspace, CompiledTape, CompiledWorkspace,
+    GraphBuilder, GraphVar,
+};
+pub use compiled::{CompiledError, CompiledTapeRef, Instruction, OpCode};
+#[cfg(feature = "alloc")]
+pub use implicit::{DenseLinearSolver, ImplicitWorkspace, implicit_jacobian_into};
+pub use implicit::{
+    DenseLu, ImplicitError, implicit_jvp_dual_into, implicit_jvp_into, implicit_vjp_into,
+    implicit_vjp_tape_into,
+};
 
 /// Failure to construct a finite numerical derivative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

@@ -283,7 +283,32 @@ impl MonotoneTricubicGrid {
     /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
     #[inline]
     pub fn sample(&self, point: [f64; 3]) -> Result<f64, Error> {
-        self.sample_with_cursor(point, &mut Cursor::default())
+        self.eval_hint(point, &mut [0; 3])
+    }
+
+    /// Alias for [`Self::sample`]: interpolate the 3D table value at `[x, y, z]`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
+    #[inline]
+    pub fn eval(&self, point: [f64; 3]) -> Result<f64, Error> {
+        self.sample(point)
+    }
+
+    /// Interpolate at `[x, y, z]` using a caller-owned cached cell hint `[ix, iy, iz]`.
+    ///
+    /// Checks `hint[axis]` and adjacent cells `hint[axis] ± 1` in $O(1)$ before
+    /// falling back to binary search, updating `hint` in place with strictly
+    /// zero heap allocations and bit-identical output to [`Self::eval`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
+    #[inline]
+    pub fn eval_hint(&self, point: [f64; 3], hint: &mut [usize; 3]) -> Result<f64, Error> {
+        let (val, _) = self.evaluate::<false>(point, hint)?;
+        finite(val)
     }
 
     /// Interpolate at `[x, y, z]`, reusing a 3D cell cursor.
@@ -297,8 +322,7 @@ impl MonotoneTricubicGrid {
         point: [f64; 3],
         cursor: &mut Cursor<3>,
     ) -> Result<f64, Error> {
-        let (val, _) = self.evaluate::<false>(point, cursor)?;
-        finite(val)
+        self.eval_hint(point, &mut cursor.0)
     }
 
     /// Evaluate `(value, [∂f/∂x, ∂f/∂y, ∂f/∂z])` analytically at `[x, y, z]`.
@@ -308,7 +332,42 @@ impl MonotoneTricubicGrid {
     /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
     #[inline]
     pub fn sample_with_gradient(&self, point: [f64; 3]) -> Result<(f64, [f64; 3]), Error> {
-        self.sample_with_gradient_and_cursor(point, &mut Cursor::default())
+        self.eval_with_grad_hint(point, &mut [0; 3])
+    }
+
+    /// Alias for [`Self::sample_with_gradient`]: evaluate `(value, [∂f/∂x, ∂f/∂y, ∂f/∂z])`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
+    #[inline]
+    pub fn eval_with_grad(&self, point: [f64; 3]) -> Result<(f64, [f64; 3]), Error> {
+        self.sample_with_gradient(point)
+    }
+
+    /// Evaluate `(value, [∂f/∂x, ∂f/∂y, ∂f/∂z])` analytically using a caller-owned
+    /// cached cell hint `[ix, iy, iz]`.
+    ///
+    /// Checks `hint[axis]` and adjacent cells `hint[axis] ± 1` in $O(1)$ before
+    /// falling back to binary search, updating `hint` in place with strictly
+    /// zero heap allocations and bit-identical output to [`Self::eval_with_grad`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates or out-of-domain queries under `Boundary::Reject`.
+    #[inline]
+    pub fn eval_with_grad_hint(
+        &self,
+        point: [f64; 3],
+        hint: &mut [usize; 3],
+    ) -> Result<(f64, [f64; 3]), Error> {
+        let (val, grad) = self.evaluate::<true>(point, hint)?;
+
+        if !grad[0].is_finite() || !grad[1].is_finite() || !grad[2].is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        Ok((finite(val)?, grad))
     }
 
     /// Evaluate `(value, [∂f/∂x, ∂f/∂y, ∂f/∂z])` analytically, reusing a 3D cursor.
@@ -322,24 +381,18 @@ impl MonotoneTricubicGrid {
         point: [f64; 3],
         cursor: &mut Cursor<3>,
     ) -> Result<(f64, [f64; 3]), Error> {
-        let (val, grad) = self.evaluate::<true>(point, cursor)?;
-
-        if !grad[0].is_finite() || !grad[1].is_finite() || !grad[2].is_finite() {
-            return Err(Error::NonFinite);
-        }
-
-        Ok((finite(val)?, grad))
+        self.eval_with_grad_hint(point, &mut cursor.0)
     }
 
     #[inline]
     fn evaluate<const GRAD: bool>(
         &self,
         point: [f64; 3],
-        cursor: &mut Cursor<3>,
+        hint: &mut [usize; 3],
     ) -> Result<(f64, [f64; 3]), Error> {
-        let cx = locate(&self.data, 0, point[0], &mut cursor.0[0])?;
-        let cy = locate(&self.data, 1, point[1], &mut cursor.0[1])?;
-        let cz = locate(&self.data, 2, point[2], &mut cursor.0[2])?;
+        let cx = locate(&self.data, 0, point[0], &mut hint[0])?;
+        let cy = locate(&self.data, 1, point[1], &mut hint[1])?;
+        let cz = locate(&self.data, 2, point[2], &mut hint[2])?;
 
         let ny = self.data.count(1);
         let nz = self.data.count(2);

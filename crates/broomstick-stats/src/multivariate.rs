@@ -89,7 +89,10 @@ fn cholesky_lower(a: &[f64], n: usize) -> Result<Vec<f64>, StatsError> {
 /// Symmetric Jacobi eigendecomposition $A = V \operatorname{diag}(\lambda) V^\top$
 /// returning eigenvalues sorted descending and corresponding column-ordered eigenvectors
 /// stored row-major (`V[row * n + col]` is entry `row` of eigenvector `col`).
-fn jacobi_symmetric_eigen(a: &[f64], n: usize) -> Result<(Vec<f64>, Vec<f64>), StatsError> {
+pub(crate) fn jacobi_symmetric_eigen(
+    a: &[f64],
+    n: usize,
+) -> Result<(Vec<f64>, Vec<f64>), StatsError> {
     if n == 0 || a.len() != n * n {
         return Err(StatsError::LengthMismatch {
             expected: n * n,

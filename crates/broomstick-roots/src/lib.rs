@@ -18,6 +18,8 @@ mod coloring;
 #[cfg(feature = "alloc")]
 mod continuation;
 mod decision;
+#[cfg(feature = "alloc")]
+mod deflated;
 mod endpoints;
 mod forcing;
 mod halley;
@@ -39,6 +41,7 @@ mod poly_roots;
 #[cfg(feature = "alloc")]
 mod qr_anderson;
 mod search;
+mod step_controller;
 mod toms748;
 
 use broomstick_core::Float;
@@ -55,6 +58,8 @@ pub use continuation::{
     BorderedLinearSolver, ContinuationOptions, ContinuationStepReport, ContinuationStepper,
 };
 pub use decision::{Decision, bisect_by, try_bisect_by};
+#[cfg(feature = "alloc")]
+pub use deflated::{DeflatedNewton, DeflatedNewtonOptions, DeflatedNewtonWorkspace};
 pub use forcing::{
     EisenstatWalkerChoice, EisenstatWalkerForcing, SerStep, SwitchedEvolutionRelaxation,
 };
@@ -94,6 +99,9 @@ pub use qr_anderson::{
 pub use search::{bracket_outward, try_bracket_outward};
 #[cfg(feature = "alloc")]
 pub use search::{scan_brackets, try_scan_brackets};
+pub use step_controller::{
+    StepController, StepControllerConfig, StepControllerKind, StepDecision, soderlind_smooth_limit,
+};
 
 /// Absolute tolerances in the independent and dependent coordinates.
 /// Defaults continue until an exact zero or two adjacent floats.

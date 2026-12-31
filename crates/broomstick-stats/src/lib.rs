@@ -25,7 +25,12 @@ pub mod qmc;
 #[cfg(feature = "alloc")]
 pub mod rare_event;
 #[cfg(feature = "alloc")]
+pub mod reliability;
+pub mod rng;
+#[cfg(feature = "alloc")]
 pub mod sensitivity;
+pub mod stochastic;
+pub mod streaming;
 #[cfg(feature = "alloc")]
 pub mod transport;
 #[cfg(feature = "alloc")]
@@ -89,11 +94,26 @@ pub use rare_event::{
     adaptive_importance_sampling, importance_sampling, line_sampling, subset_simulation,
 };
 #[cfg(feature = "alloc")]
+pub use reliability::{
+    FormOptions, FormReport, SormReport, form_hlrf, form_ihlrf, form_ihlrf_independent,
+    sorm_breitung, sorm_breitung_fd, u_to_x_independent,
+};
+pub use rng::{
+    Philox4x32, Philox4x64, RngCore, Sfc64, SplitMix64, Ziggurat, fill_exponential_f64,
+    fill_normal_f64, philox4x32_10, philox4x64_10, sample_exponential, sample_normal,
+};
+#[cfg(feature = "alloc")]
 pub use sensitivity::{
     MorrisOptions, MorrisReport, ParetoEntry, RegressionSensitivityReport, SobolOptions,
     SobolSensitivityReport, morris_screening, sobol_indices, sobol_indices_from_samples,
     src_coefficients, srrc_coefficients,
 };
+pub use stochastic::{
+    BridgeNode, BrownianBridge, BrownianBridgeQueue, KasdinFilter, VossMcCartney,
+};
+#[cfg(feature = "alloc")]
+pub use streaming::TDigest;
+pub use streaming::{AllanDeviation, AllanPoint, DualDirac, OnlineHigherMoments};
 #[cfg(feature = "alloc")]
 pub use transport::{
     CusumAlarm, CusumConfig, CusumDirection, CusumResult, PeltCost, PeltOptions, PeltResult,

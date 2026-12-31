@@ -1275,6 +1275,13 @@ impl TDigest {
         Self::with_buffer_capacity(compression, buffer_capacity)
     }
 
+    /// Configured fixed unmerged staging buffer capacity (used for zero-allocation warm updates).
+    #[inline]
+    #[must_use]
+    pub const fn buffer_capacity(&self) -> usize {
+        self.buffer_capacity
+    }
+
     /// Construct a merging t-digest with an explicit fixed unmerged staging
     /// buffer capacity `buffer_capacity >= 32`.
     ///

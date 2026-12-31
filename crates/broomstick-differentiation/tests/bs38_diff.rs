@@ -10,12 +10,13 @@ use std::cell::Cell;
 
 use broomstick_core::Float;
 use broomstick_core::smooth::{smooth_abs, smooth_clamp, smooth_exp_lim, smooth_max, smooth_min};
+#[cfg(feature = "serde")]
+use broomstick_differentiation::CompiledTape;
 use broomstick_differentiation::{
-    CompiledBatchWorkspace, CompiledDualBatchWorkspace, CompiledError, CompiledTape,
-    CompiledTapeRef, CompiledWorkspace, DenseLinearSolver, DenseLu, Dual, DualBatch, GraphBuilder,
-    ImplicitError, ImplicitWorkspace, Instruction, OpCode, RevVar, ReverseTape, TapeNode,
-    implicit_jacobian_into, implicit_jvp_dual_into, implicit_jvp_into, implicit_vjp_into,
-    implicit_vjp_tape_into,
+    CompiledBatchWorkspace, CompiledDualBatchWorkspace, CompiledError, CompiledTapeRef,
+    CompiledWorkspace, DenseLinearSolver, DenseLu, Dual, DualBatch, GraphBuilder, ImplicitError,
+    ImplicitWorkspace, Instruction, OpCode, RevVar, ReverseTape, TapeNode, implicit_jacobian_into,
+    implicit_jvp_dual_into, implicit_jvp_into, implicit_vjp_into, implicit_vjp_tape_into,
 };
 
 struct CountingAlloc;

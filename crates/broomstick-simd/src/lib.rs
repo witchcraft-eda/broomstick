@@ -35,6 +35,7 @@ mod x86_64;
 mod portable;
 
 pub mod complex;
+pub mod compress;
 pub mod elem;
 pub mod half;
 

@@ -930,3 +930,98 @@ fn zero_alloc_bs27_qr_anderson_colored_jacobian_hermite_event_and_vf3() {
     assert!(vf_model.is_stable());
     assert!(vf_model.max_rel_error() < 1e-6);
 }
+
+#[test]
+fn bs33_compression_warm_loops_perform_zero_heap_allocations() {
+    use broomstick::compress::{
+        CompressWorkspace, ErrorBound, LosslessFloatStream, LosslessPredictor, ZfpCompressor,
+    };
+
+    const N: usize = 4096;
+
+    let src64: Vec<f64> = (0..N)
+        .map(|i| {
+            let t = (i as f64) * 0.001;
+            t.sin() + 0.3 * (2.5 * t).cos() + 0.1 * (-0.5 * t).exp()
+        })
+        .collect();
+    let src32: Vec<f32> = src64.iter().map(|&v| v as f32).collect();
+
+    let mut ws = CompressWorkspace::new();
+    let mut zfp_buf = vec![0_u8; ZfpCompressor::max_compressed_len_f64(N)];
+    let mut ll_buf = vec![0_u8; LosslessFloatStream::max_compressed_len_f64(N)];
+    let mut zfp_buf32 = vec![0_u8; ZfpCompressor::max_compressed_len_f32(N)];
+    let mut ll_buf32 = vec![0_u8; LosslessFloatStream::max_compressed_len_f32(N)];
+    let mut out64 = vec![0.0_f64; N];
+    let mut out32 = vec![0.0_f32; N];
+
+    let zfp = ZfpCompressor::with_abs_error(1e-6).unwrap();
+    let lossless = LosslessFloatStream::new();
+
+    assert_zero_allocs("BS33 core ZfpCompressor f64/f32 warm encode+decode", || {
+        let w64 = zfp
+            .compress_f64_into(&src64, &mut zfp_buf, &mut ws)
+            .unwrap();
+        let d64 = ZfpCompressor::decompress_f64_into(&zfp_buf[..w64], &mut out64, &mut ws).unwrap();
+        black_box(d64);
+
+        let w32 = zfp
+            .compress_f32_into(&src32, &mut zfp_buf32, &mut ws)
+            .unwrap();
+        let d32 =
+            ZfpCompressor::decompress_f32_into(&zfp_buf32[..w32], &mut out32, &mut ws).unwrap();
+        black_box(d32);
+    });
+
+    assert_zero_allocs(
+        "BS33 core LosslessFloatStream f64/f32 warm encode+decode",
+        || {
+            let w64 = lossless
+                .compress_f64_into(&src64, &mut ll_buf, &mut ws)
+                .unwrap();
+            let d64 = LosslessFloatStream::decompress_f64_into(&ll_buf[..w64], &mut out64, &mut ws)
+                .unwrap();
+            black_box(d64);
+
+            let w32 = lossless
+                .compress_f32_into(&src32, &mut ll_buf32, &mut ws)
+                .unwrap();
+            let d32 =
+                LosslessFloatStream::decompress_f32_into(&ll_buf32[..w32], &mut out32, &mut ws)
+                    .unwrap();
+            black_box(d32);
+        },
+    );
+
+    assert_zero_allocs(
+        "BS33 simd::compress ZFP + Lossless warm encode+decode",
+        || {
+            let w64 = simd::compress::zfp_compress_f64_into(
+                ErrorBound::Abs(1e-6),
+                &src64,
+                &mut zfp_buf,
+                &mut ws,
+            )
+            .unwrap();
+            let d64 = simd::compress::zfp_decompress_f64_into(&zfp_buf[..w64], &mut out64, &mut ws)
+                .unwrap();
+            black_box(d64);
+
+            let wl64 = simd::compress::lossless_compress_f64_into(
+                LosslessPredictor::Auto,
+                &src64,
+                &mut ll_buf,
+                &mut ws,
+            )
+            .unwrap();
+            let dl64 =
+                simd::compress::lossless_decompress_f64_into(&ll_buf[..wl64], &mut out64, &mut ws)
+                    .unwrap();
+            black_box(dl64);
+        },
+    );
+
+    for i in 0..N {
+        assert_eq!(src64[i].to_bits(), out64[i].to_bits());
+    }
+}

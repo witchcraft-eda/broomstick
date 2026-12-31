@@ -1674,6 +1674,124 @@ fn bs32_benchmarks() {
     }
 }
 
+fn bs33_benchmarks() {
+    use broomstick::compress::{
+        CompressWorkspace, ErrorBound, LosslessFloatCodec, LosslessPredictor, ZfpBlockCodec,
+    };
+
+    const N: usize = 1_000_000;
+
+    let names = [
+        "bs33/zfp_1m_f64_1e6_encode",
+        "bs33/zfp_1m_f64_1e6_decode",
+        "bs33/zfp_1m_f64_1e9_encode",
+        "bs33/zfp_1m_f64_1e9_decode",
+        "bs33/lossless_1m_f64_encode",
+        "bs33/lossless_1m_f64_decode",
+    ];
+
+    if !names.iter().any(|n| matches_filter(n)) {
+        return;
+    }
+
+    let raw_bytes = (N * 8) as f64;
+    let wave: Vec<f64> = (0..N)
+        .map(|i| {
+            let t = (i as f64) * 0.0005;
+            (t).sin() + 0.35 * (2.5 * t).cos() + 0.15 * (-0.01 * t).exp()
+        })
+        .collect();
+
+    let mut ws = CompressWorkspace::new();
+    let mut zfp_buf = vec![0_u8; ZfpBlockCodec::max_compressed_len_f64(N)];
+    let mut ll_buf = vec![0_u8; LosslessFloatCodec::max_compressed_len_f64(N)];
+    let mut out = vec![0.0_f64; N];
+
+    let w_1e6 =
+        simd::compress::zfp_compress_f64_into(ErrorBound::Abs(1e-6), &wave, &mut zfp_buf, &mut ws)
+            .unwrap();
+    let ratio_1e6 = raw_bytes / (w_1e6 as f64);
+
+    let mut zfp_buf_1e9 = vec![0_u8; ZfpBlockCodec::max_compressed_len_f64(N)];
+    let w_1e9 = simd::compress::zfp_compress_f64_into(
+        ErrorBound::Abs(1e-9),
+        &wave,
+        &mut zfp_buf_1e9,
+        &mut ws,
+    )
+    .unwrap();
+    let ratio_1e9 = raw_bytes / (w_1e9 as f64);
+
+    let w_ll = simd::compress::lossless_compress_f64_into(
+        LosslessPredictor::Auto,
+        &wave,
+        &mut ll_buf,
+        &mut ws,
+    )
+    .unwrap();
+    let ratio_ll = raw_bytes / (w_ll as f64);
+
+    let json_mode = JSON_MODE.with(|m| *m.borrow());
+
+    if !json_mode {
+        println!(
+            "# BS33 ratios (1M f64 = 8.00 MB): ZFP@1e-6 = {ratio_1e6:.2}x ({w_1e6} B), ZFP@1e-9 = {ratio_1e9:.2}x ({w_1e9} B), Lossless = {ratio_ll:.2}x ({w_ll} B)"
+        );
+    }
+
+    measure("bs33/zfp_1m_f64_1e6_encode", N, || {
+        simd::compress::zfp_compress_f64_into(
+            ErrorBound::Abs(1e-6),
+            black_box(&wave),
+            black_box(&mut zfp_buf),
+            &mut ws,
+        )
+        .unwrap()
+    });
+    measure("bs33/zfp_1m_f64_1e6_decode", N, || {
+        simd::compress::zfp_decompress_f64_into(
+            black_box(&zfp_buf[..w_1e6]),
+            black_box(&mut out),
+            &mut ws,
+        )
+        .unwrap()
+    });
+    measure("bs33/zfp_1m_f64_1e9_encode", N, || {
+        simd::compress::zfp_compress_f64_into(
+            ErrorBound::Abs(1e-9),
+            black_box(&wave),
+            black_box(&mut zfp_buf_1e9),
+            &mut ws,
+        )
+        .unwrap()
+    });
+    measure("bs33/zfp_1m_f64_1e9_decode", N, || {
+        simd::compress::zfp_decompress_f64_into(
+            black_box(&zfp_buf_1e9[..w_1e9]),
+            black_box(&mut out),
+            &mut ws,
+        )
+        .unwrap()
+    });
+    measure("bs33/lossless_1m_f64_encode", N, || {
+        simd::compress::lossless_compress_f64_into(
+            LosslessPredictor::Auto,
+            black_box(&wave),
+            black_box(&mut ll_buf),
+            &mut ws,
+        )
+        .unwrap()
+    });
+    measure("bs33/lossless_1m_f64_decode", N, || {
+        simd::compress::lossless_decompress_f64_into(
+            black_box(&ll_buf[..w_ll]),
+            black_box(&mut out),
+            &mut ws,
+        )
+        .unwrap()
+    });
+}
+
 fn main() {
     let json_mode = std::env::args().any(|a| a == "--json");
     JSON_MODE.with(|m| *m.borrow_mut() = json_mode);
@@ -1700,6 +1818,7 @@ fn main() {
     quadrature();
     searches();
     bs32_benchmarks();
+    bs33_benchmarks();
     if json_mode {
         let git_sha = std::process::Command::new("git")
             .args(["rev-parse", "--short", "HEAD"])

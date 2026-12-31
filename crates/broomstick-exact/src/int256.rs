@@ -89,6 +89,78 @@ impl U256 {
         }
     }
 
+    /// Construct directly from low and high 128-bit halves.
+    #[inline]
+    pub const fn from_lo_hi(lo: u128, hi: u128) -> Self {
+        Self {
+            limbs: [lo as u64, (lo >> 64) as u64, hi as u64, (hi >> 64) as u64],
+        }
+    }
+
+    /// Extract the low 128 bits.
+    #[inline]
+    #[must_use]
+    pub const fn lo(self) -> u128 {
+        (self.limbs[0] as u128) | ((self.limbs[1] as u128) << 64)
+    }
+
+    /// Extract the high 128 bits.
+    #[inline]
+    #[must_use]
+    pub const fn hi(self) -> u128 {
+        (self.limbs[2] as u128) | ((self.limbs[3] as u128) << 64)
+    }
+
+    /// Whether this integer is even (`(self & 1) == 0`).
+    #[inline]
+    #[must_use]
+    pub const fn is_even(self) -> bool {
+        (self.limbs[0] & 1) == 0
+    }
+
+    /// Return `Some(u128)` if `self <= u128::MAX`, or `None` otherwise.
+    #[inline]
+    #[must_use]
+    pub const fn to_u128_checked(self) -> Option<u128> {
+        if (self.limbs[2] | self.limbs[3]) == 0 {
+            Some(self.lo())
+        } else {
+            None
+        }
+    }
+
+    /// Convert to `u128`, clamping values above `u128::MAX` to `u128::MAX`.
+    #[inline]
+    #[must_use]
+    pub const fn to_u128_saturating(self) -> u128 {
+        if (self.limbs[2] | self.limbs[3]) == 0 {
+            self.lo()
+        } else {
+            u128::MAX
+        }
+    }
+
+    /// Compare two [`U256`] values in `const` context.
+    #[inline]
+    #[must_use]
+    pub const fn cmp_const(self, rhs: Self) -> Ordering {
+        let mut i = 4;
+
+        while i > 0 {
+            i -= 1;
+
+            if self.limbs[i] < rhs.limbs[i] {
+                return Ordering::Less;
+            }
+
+            if self.limbs[i] > rhs.limbs[i] {
+                return Ordering::Greater;
+            }
+        }
+
+        Ordering::Equal
+    }
+
     /// Construct from 32 little-endian bytes.
     #[inline]
     pub const fn from_le_bytes(bytes: [u8; 32]) -> Self {
@@ -603,6 +675,87 @@ impl U256 {
             .expect("U256::div_rem division by zero")
     }
 
+    /// Exact full widening `256 × 256 -> 512`-bit product returning `(low, high)`.
+    #[inline]
+    pub const fn widening_mul(self, rhs: Self) -> (Self, Self) {
+        let mut acc = [0_u64; 8];
+        let mut i = 0;
+
+        while i < 4 {
+            let mut carry = 0_u128;
+            let mut j = 0;
+
+            while j < 4 {
+                let prod =
+                    (self.limbs[i] as u128) * (rhs.limbs[j] as u128) + (acc[i + j] as u128) + carry;
+                acc[i + j] = prod as u64;
+                carry = prod >> 64;
+                j += 1;
+            }
+
+            acc[i + 4] = carry as u64;
+            i += 1;
+        }
+
+        (
+            Self {
+                limbs: [acc[0], acc[1], acc[2], acc[3]],
+            },
+            Self {
+                limbs: [acc[4], acc[5], acc[6], acc[7]],
+            },
+        )
+    }
+
+    /// Exact unsigned greatest common divisor (binary Stein algorithm, zero divisions).
+    ///
+    /// Returns `U256::ZERO` if both inputs are zero.
+    #[inline]
+    pub const fn gcd(mut a: Self, mut b: Self) -> Self {
+        if a.is_zero() {
+            return b;
+        }
+
+        if b.is_zero() {
+            return a;
+        }
+
+        let shift_a = a.trailing_zeros();
+        let shift_b = b.trailing_zeros();
+        let common_shift = if shift_a < shift_b { shift_a } else { shift_b };
+
+        a = a.shr_bits(shift_a);
+
+        loop {
+            b = b.shr_bits(b.trailing_zeros());
+
+            if matches!(a.cmp_const(b), Ordering::Greater) {
+                (a, b) = (b, a);
+            }
+
+            b = b.wrapping_sub(a);
+
+            if b.is_zero() {
+                break;
+            }
+        }
+
+        a.shl_bits(common_shift)
+    }
+
+    /// Compare exact 512-bit products `a * b` against `c * d` with zero overflow.
+    #[inline]
+    #[must_use]
+    pub const fn cmp_mul(a: Self, b: Self, c: Self, d: Self) -> Ordering {
+        let (lo1, hi1) = a.widening_mul(b);
+        let (lo2, hi2) = c.widening_mul(d);
+
+        match hi1.cmp_const(hi2) {
+            Ordering::Equal => lo1.cmp_const(lo2),
+            other => other,
+        }
+    }
+
     /// Convert to `f64` with round-to-nearest-even semantics (exact up to 53 bits,
     /// `<= 0.5 ULP` over the entire `[0, 2^256 - 1]` range).
     #[inline]
@@ -1021,6 +1174,78 @@ impl I256 {
         }
     }
 
+    /// Construct directly from low and high 128-bit halves.
+    #[inline]
+    pub const fn from_lo_hi(lo: u128, hi: u128) -> Self {
+        Self {
+            limbs: [lo as u64, (lo >> 64) as u64, hi as u64, (hi >> 64) as u64],
+        }
+    }
+
+    /// Extract the low 128 bits.
+    #[inline]
+    #[must_use]
+    pub const fn lo(self) -> u128 {
+        (self.limbs[0] as u128) | ((self.limbs[1] as u128) << 64)
+    }
+
+    /// Extract the high 128 bits.
+    #[inline]
+    #[must_use]
+    pub const fn hi(self) -> u128 {
+        (self.limbs[2] as u128) | ((self.limbs[3] as u128) << 64)
+    }
+
+    /// Whether this integer is even (`(self & 1) == 0`).
+    #[inline]
+    #[must_use]
+    pub const fn is_even(self) -> bool {
+        (self.limbs[0] & 1) == 0
+    }
+
+    /// Return `Some(u128)` if `self <= u128::MAX`, or `None` otherwise.
+    #[inline]
+    #[must_use]
+    pub const fn to_u128_checked(self) -> Option<u128> {
+        if (self.limbs[2] | self.limbs[3]) == 0 {
+            Some(self.lo())
+        } else {
+            None
+        }
+    }
+
+    /// Convert to `u128`, clamping values above `u128::MAX` to `u128::MAX`.
+    #[inline]
+    #[must_use]
+    pub const fn to_u128_saturating(self) -> u128 {
+        if (self.limbs[2] | self.limbs[3]) == 0 {
+            self.lo()
+        } else {
+            u128::MAX
+        }
+    }
+
+    /// Compare two [`U256`] values in `const` context.
+    #[inline]
+    #[must_use]
+    pub const fn cmp_const(self, rhs: Self) -> Ordering {
+        let mut i = 4;
+
+        while i > 0 {
+            i -= 1;
+
+            if self.limbs[i] < rhs.limbs[i] {
+                return Ordering::Less;
+            }
+
+            if self.limbs[i] > rhs.limbs[i] {
+                return Ordering::Greater;
+            }
+        }
+
+        Ordering::Equal
+    }
+
     /// Construct from an `i128` with sign extension.
     #[inline]
     pub const fn from_i128(v: i128) -> Self {
@@ -1028,6 +1253,81 @@ impl I256 {
 
         Self {
             limbs: [v as u64, (v >> 64) as u64, sign, sign],
+        }
+    }
+
+    /// Construct from an unsigned magnitude and sign flag, returning `None` if
+    /// the signed value lies outside `[I256::MIN, I256::MAX]`.
+    #[inline]
+    #[must_use]
+    pub const fn from_u256_sign(mag: U256, neg: bool) -> Option<Self> {
+        if mag.is_zero() {
+            return Some(Self::ZERO);
+        }
+
+        if neg {
+            if matches!(
+                mag.cmp_const(Self::MIN.to_u256_wrapping()),
+                Ordering::Greater
+            ) {
+                return None;
+            }
+
+            Some(Self::from_u256_wrapping(mag).wrapping_neg())
+        } else {
+            if matches!(
+                mag.cmp_const(Self::MAX.to_u256_wrapping()),
+                Ordering::Greater
+            ) {
+                return None;
+            }
+
+            Some(Self::from_u256_wrapping(mag))
+        }
+    }
+
+    /// Convert to `i128` if `self` lies within `[i128::MIN, i128::MAX]`.
+    #[inline]
+    #[must_use]
+    pub const fn to_i128_checked(self) -> Option<i128> {
+        let lo = (self.limbs[0] as u128) | ((self.limbs[1] as u128) << 64);
+        let val = lo as i128;
+        let expected_sign = (val >> 127) as u64;
+
+        if self.limbs[2] == expected_sign && self.limbs[3] == expected_sign {
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    /// Convert to `i64` if `self` lies within `[i64::MIN, i64::MAX]`.
+    #[inline]
+    #[must_use]
+    pub const fn to_i64_checked(self) -> Option<i64> {
+        let val = self.limbs[0] as i64;
+        let expected_sign = (val >> 63) as u64;
+
+        if self.limbs[1] == expected_sign
+            && self.limbs[2] == expected_sign
+            && self.limbs[3] == expected_sign
+        {
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    /// Convert to `i64`, clamping out-of-range values to `[i64::MIN, i64::MAX]`.
+    #[inline]
+    #[must_use]
+    pub const fn to_i64_saturating(self) -> i64 {
+        if let Some(v) = self.to_i64_checked() {
+            v
+        } else if self.is_negative() {
+            i64::MIN
+        } else {
+            i64::MAX
         }
     }
 
@@ -1264,6 +1564,112 @@ impl I256 {
     pub fn div_rem(self, rhs: Self) -> (Self, Self) {
         self.checked_div_rem(rhs)
             .expect("I256::div_rem division by zero or overflow")
+    }
+
+    /// Exact mathematical floor `floor(self / rhs)` for non-zero `rhs`.
+    #[inline]
+    #[must_use]
+    pub fn div_floor(self, rhs: Self) -> Option<Self> {
+        let (q, r) = self.checked_div_rem(rhs)?;
+
+        if !r.is_zero() && (self.is_negative() ^ rhs.is_negative()) {
+            q.checked_sub(Self::ONE)
+        } else {
+            Some(q)
+        }
+    }
+
+    /// Exact round-half-up `floor(self / den + 1/2)` for strictly positive `den > 0`.
+    ///
+    /// Maps half-integers toward `+∞`: `-1/2 -> 0`, `+1/2 -> 1`, `-3/2 -> -1`, `+3/2 -> 2`.
+    #[inline]
+    #[must_use]
+    pub fn div_floor_half_up(self, den: U256) -> Option<Self> {
+        let neg = self.is_negative();
+        let (q_mag, r_mag) = self.abs_u256().checked_div_rem(den)?;
+
+        if r_mag.is_zero() {
+            return Self::from_u256_sign(q_mag, neg);
+        }
+
+        let rem_cmp = r_mag.cmp_const(den.wrapping_sub(r_mag));
+
+        if !neg {
+            if !matches!(rem_cmp, Ordering::Less) {
+                let next = q_mag.checked_add(U256::ONE)?;
+                Self::from_u256_sign(next, false)
+            } else {
+                Self::from_u256_sign(q_mag, false)
+            }
+        } else if matches!(rem_cmp, Ordering::Greater) {
+            let next = q_mag.checked_add(U256::ONE)?;
+            Self::from_u256_sign(next, true)
+        } else {
+            Self::from_u256_sign(q_mag, true)
+        }
+    }
+
+    /// Exact round-half-away-from-zero for strictly positive `den > 0` (`+1/2 -> +1`, `-1/2 -> -1`).
+    #[inline]
+    #[must_use]
+    pub fn div_round_half_away(self, den: U256) -> Option<Self> {
+        let neg = self.is_negative();
+        let (q_mag, r_mag) = self.abs_u256().checked_div_rem(den)?;
+
+        if r_mag.is_zero() {
+            return Self::from_u256_sign(q_mag, neg);
+        }
+
+        let rem_cmp = r_mag.cmp_const(den.wrapping_sub(r_mag));
+
+        if !matches!(rem_cmp, Ordering::Less) {
+            let next = q_mag.checked_add(U256::ONE)?;
+            Self::from_u256_sign(next, neg)
+        } else {
+            Self::from_u256_sign(q_mag, neg)
+        }
+    }
+
+    /// Exact IEEE round-to-nearest-even (ties to even) for strictly positive `den > 0`.
+    #[inline]
+    #[must_use]
+    pub fn div_round_nearest_even(self, den: U256) -> Option<Self> {
+        let neg = self.is_negative();
+        let (q_mag, r_mag) = self.abs_u256().checked_div_rem(den)?;
+
+        if r_mag.is_zero() {
+            return Self::from_u256_sign(q_mag, neg);
+        }
+
+        let round_up = match r_mag.cmp_const(den.wrapping_sub(r_mag)) {
+            Ordering::Greater => true,
+            Ordering::Equal => !q_mag.is_even(),
+            Ordering::Less => false,
+        };
+
+        if round_up {
+            let next = q_mag.checked_add(U256::ONE)?;
+            Self::from_u256_sign(next, neg)
+        } else {
+            Self::from_u256_sign(q_mag, neg)
+        }
+    }
+
+    /// Compare exact signed 512-bit products `a * b` against `c * d` with zero overflow.
+    #[inline]
+    #[must_use]
+    pub const fn cmp_mul(a: Self, b: Self, c: Self, d: Self) -> Ordering {
+        let ab_zero = a.is_zero() || b.is_zero();
+        let cd_zero = c.is_zero() || d.is_zero();
+        let ab_neg = !ab_zero && (a.is_negative() ^ b.is_negative());
+        let cd_neg = !cd_zero && (c.is_negative() ^ d.is_negative());
+
+        match (ab_neg, cd_neg) {
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => U256::cmp_mul(a.abs_u256(), b.abs_u256(), c.abs_u256(), d.abs_u256()),
+            (true, true) => U256::cmp_mul(c.abs_u256(), d.abs_u256(), a.abs_u256(), b.abs_u256()),
+        }
     }
 
     /// Logical left shift by `bits`.

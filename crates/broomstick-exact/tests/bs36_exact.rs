@@ -1123,3 +1123,71 @@ fn quad_double_branchless_real_60_digit_and_zero_alloc() {
         ));
     });
 }
+
+#[test]
+fn int256_gcd_cmp_mul_rounding_and_vec_predicates() {
+    use core::cmp::Ordering;
+
+    use broomstick_exact::{dot_diff_exact, orient3d_vec_exact};
+
+    let a = U256::mul_wide_u128(1_000_000_007, 42);
+    let b = U256::mul_wide_u128(1_000_000_007, 98);
+    assert_eq!(U256::gcd(a, b), U256::mul_wide_u128(1_000_000_007, 14));
+    assert_eq!(U256::gcd(U256::ZERO, U256::ZERO), U256::ZERO);
+
+    // 512-bit exact product comparison near U256::MAX.
+    let m = U256::MAX;
+    let m1 = m - U256::ONE;
+    assert_eq!(U256::cmp_mul(m, m1, m1, m), Ordering::Equal);
+    assert_eq!(U256::cmp_mul(m, m, m1, m), Ordering::Greater);
+
+    let big = I256::from_i128(1_i128 << 120);
+    assert_eq!(I256::cmp_mul(-big, big, big, -big), Ordering::Equal);
+    assert_eq!(I256::cmp_mul(-big, big, big, big), Ordering::Less);
+
+    // Exact floor and half-integer rounding modes.
+    let den2 = U256::from_u64(2);
+    assert_eq!(
+        I256::from_i64(-1).div_floor(I256::from_i64(2)),
+        Some(I256::from_i64(-1))
+    );
+    assert_eq!(I256::from_i64(-1).div_floor_half_up(den2), Some(I256::ZERO));
+    assert_eq!(I256::from_i64(1).div_floor_half_up(den2), Some(I256::ONE));
+    assert_eq!(
+        I256::from_i64(-1).div_round_half_away(den2),
+        Some(I256::NEG_ONE)
+    );
+    assert_eq!(
+        I256::from_i64(1).div_round_nearest_even(den2),
+        Some(I256::ZERO)
+    );
+    assert_eq!(
+        I256::from_i64(3).div_round_nearest_even(den2),
+        Some(I256::from_i64(2))
+    );
+
+    // Exact 3D vector orientation & shifted dot product under 1-ULP perturbation.
+    let o0 = orient3d_vec_exact(
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    );
+    assert!(o0 > 0.0);
+
+    let o_coplanar = orient3d_vec_exact(
+        [1e6, 1e6, 1e6],
+        [1e6 + 1.0, 1e6 + 2.0, 1e6 + 3.0],
+        [1e6 + 2.0, 1e6 + 4.0, 1e6 + 6.0],
+        [1.0, 1.0, 1.0],
+    );
+    assert_eq!(o_coplanar, 0.0);
+
+    let eps = f64::EPSILON;
+    let d_exact = dot_diff_exact([1.0, 1.0 + eps, 0.0], [0.0, 0.0, 0.0], [1.0, -1.0, 0.0]);
+    assert!(d_exact < 0.0);
+    assert_eq!(
+        dot_diff_exact([1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, -1.0, 0.0]),
+        0.0
+    );
+}

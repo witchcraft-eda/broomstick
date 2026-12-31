@@ -1355,3 +1355,225 @@ pub fn triangle_solid_angle(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) 
 
     2.0 * Float::atan2(num, den)
 }
+
+/// Exact-sign 3D vector-direction orientation determinant `det([b - a, c - a, dir])`.
+///
+/// Useful for exact ray-triangle, facet-extrusion, and directional visibility tests
+/// without subtracting `a` from `dir`. Uses an adaptive IEEE-754 fast filter falling
+/// back to zero-allocation Shewchuk expansions on near-degenerate configurations.
+#[inline]
+#[must_use]
+pub fn orient3d_vec_exact(a: [f64; 3], b: [f64; 3], c: [f64; 3], dir: [f64; 3]) -> f64 {
+    let adx = b[0] - a[0];
+    let bdx = c[0] - a[0];
+    let cdx = dir[0];
+
+    let ady = b[1] - a[1];
+    let bdy = c[1] - a[1];
+    let cdy = dir[1];
+
+    let adz = b[2] - a[2];
+    let bdz = c[2] - a[2];
+    let cdz = dir[2];
+
+    let bdxcdy = bdx * cdy;
+    let cdxbdy = cdx * bdy;
+    let cdxady = cdx * ady;
+    let adxcdy = adx * cdy;
+    let adxbdy = adx * bdy;
+    let bdxady = bdx * ady;
+
+    let det = adz * (bdxcdy - cdxbdy) + bdz * (cdxady - adxcdy) + cdz * (adxbdy - bdxady);
+    let permanent = (bdxcdy.abs() + cdxbdy.abs()) * adz.abs()
+        + (cdxady.abs() + adxcdy.abs()) * bdz.abs()
+        + (adxbdy.abs() + bdxady.abs()) * cdz.abs();
+
+    if det.is_finite() && permanent.is_finite() && det.abs() > O3DERRBOUND_A * permanent {
+        return normalize_zero(det);
+    }
+
+    orient3d_vec_exact_slow(a, b, c, dir)
+}
+
+#[cold]
+#[inline(never)]
+fn orient3d_vec_exact_slow(a: [f64; 3], b: [f64; 3], c: [f64; 3], dir: [f64; 3]) -> f64 {
+    let mut max_abs = 0.0_f64;
+
+    for v in [a, b, c, dir] {
+        for coord in v {
+            if !coord.is_finite() {
+                return f64::NAN;
+            }
+
+            max_abs = max_abs.max(coord.abs());
+        }
+    }
+
+    if max_abs == 0.0 {
+        return 0.0;
+    }
+
+    let (_, exp) = decompose(max_abs);
+    let shift = -exp;
+    let sc = |v: [f64; 3]| {
+        [
+            scale_pow2(v[0], shift),
+            scale_pow2(v[1], shift),
+            scale_pow2(v[2], shift),
+        ]
+    };
+
+    let a = sc(a);
+    let b = sc(b);
+    let c = sc(c);
+    let dir = sc(dir);
+
+    let (adx, adxtail) = crate::expansion::two_diff(b[0], a[0]);
+    let (ady, adytail) = crate::expansion::two_diff(b[1], a[1]);
+    let (adz, adztail) = crate::expansion::two_diff(b[2], a[2]);
+
+    let (bdx, bdxtail) = crate::expansion::two_diff(c[0], a[0]);
+    let (bdy, bdytail) = crate::expansion::two_diff(c[1], a[1]);
+    let (bdz, bdztail) = crate::expansion::two_diff(c[2], a[2]);
+
+    let det2_pair = |x0: f64, x1: f64, y0: f64, y1: f64, u0: f64, u1: f64, v0: f64, v1: f64| {
+        let mut p = [0.0_f64; 16];
+        let mut np = 0;
+
+        for (xa, vb) in [(x0, v0), (x0, v1), (x1, v0), (x1, v1)] {
+            if xa != 0.0 && vb != 0.0 {
+                let (hi, lo) = two_prod(xa, vb);
+                let mut tmp = [0.0_f64; 16];
+                let n = fast_expansion_sum_zeroelim(&p[..np], &[lo, hi], &mut tmp);
+                p[..n].copy_from_slice(&tmp[..n]);
+                np = n;
+            }
+        }
+
+        for (ya, ub) in [(y0, u0), (y0, u1), (y1, u0), (y1, u1)] {
+            if ya != 0.0 && ub != 0.0 {
+                let (hi, lo) = two_prod(ya, ub);
+                let mut tmp = [0.0_f64; 16];
+                let n = fast_expansion_sum_zeroelim(&p[..np], &[-lo, -hi], &mut tmp);
+                p[..n].copy_from_slice(&tmp[..n]);
+                np = n;
+            }
+        }
+
+        np = compress_in_place(&mut p[..np]);
+        (p, np)
+    };
+
+    let (m0, n0) = det2_pair(ady, adytail, adz, adztail, bdy, bdytail, bdz, bdztail);
+    let (m1, n1) = det2_pair(adz, adztail, adx, adxtail, bdz, bdztail, bdx, bdxtail);
+    let (m2, n2) = det2_pair(adx, adxtail, ady, adytail, bdx, bdxtail, bdy, bdytail);
+
+    let mut t0 = [0.0_f64; 32];
+    let nt0 = scale_expansion_zeroelim(&m0[..n0], dir[0], &mut t0);
+
+    let mut t1 = [0.0_f64; 32];
+    let nt1 = scale_expansion_zeroelim(&m1[..n1], dir[1], &mut t1);
+
+    let mut t2 = [0.0_f64; 32];
+    let nt2 = scale_expansion_zeroelim(&m2[..n2], dir[2], &mut t2);
+
+    let mut s01 = [0.0_f64; 64];
+    let ns01 = fast_expansion_sum_zeroelim(&t0[..nt0], &t1[..nt1], &mut s01);
+
+    let mut total = [0.0_f64; 96];
+    let ntot = fast_expansion_sum_zeroelim(&s01[..ns01], &t2[..nt2], &mut total);
+    let ntot = compress_in_place(&mut total[..ntot]);
+
+    if ntot == 0 {
+        0.0
+    } else {
+        normalize_zero(total[ntot - 1])
+    }
+}
+
+/// Exact-sign 3D shifted dot product `(p - a) · dir`.
+///
+/// Uses an IEEE-754 fast filter falling back to exact Shewchuk expansions so
+/// exact half-space, Gabriel sphere, and dihedral projection tests never lose
+/// sign accuracy under near-orthogonality.
+#[inline]
+#[must_use]
+pub fn dot_diff_exact(p: [f64; 3], a: [f64; 3], dir: [f64; 3]) -> f64 {
+    let dx = p[0] - a[0];
+    let dy = p[1] - a[1];
+    let dz = p[2] - a[2];
+
+    let px = dx * dir[0];
+    let py = dy * dir[1];
+    let pz = dz * dir[2];
+
+    let sum = px + py + pz;
+    let abs_sum = px.abs() + py.abs() + pz.abs();
+
+    if sum.is_finite() && abs_sum.is_finite() && sum.abs() > O3DERRBOUND_A * abs_sum {
+        return normalize_zero(sum);
+    }
+
+    dot_diff_exact_slow(p, a, dir)
+}
+
+#[cold]
+#[inline(never)]
+fn dot_diff_exact_slow(p: [f64; 3], a: [f64; 3], dir: [f64; 3]) -> f64 {
+    let mut max_abs = 0.0_f64;
+
+    for v in [p, a, dir] {
+        for coord in v {
+            if !coord.is_finite() {
+                return f64::NAN;
+            }
+
+            max_abs = max_abs.max(coord.abs());
+        }
+    }
+
+    if max_abs == 0.0 {
+        return 0.0;
+    }
+
+    let (_, exp) = decompose(max_abs);
+    let shift = -exp;
+    let sc = |v: [f64; 3]| {
+        [
+            scale_pow2(v[0], shift),
+            scale_pow2(v[1], shift),
+            scale_pow2(v[2], shift),
+        ]
+    };
+
+    let p = sc(p);
+    let a = sc(a);
+    let dir = sc(dir);
+
+    let (dx, dxt) = crate::expansion::two_diff(p[0], a[0]);
+    let (dy, dyt) = crate::expansion::two_diff(p[1], a[1]);
+    let (dz, dzt) = crate::expansion::two_diff(p[2], a[2]);
+
+    let mut t0 = [0.0_f64; 4];
+    let nt0 = scale_expansion_zeroelim(&[dxt, dx], dir[0], &mut t0);
+
+    let mut t1 = [0.0_f64; 4];
+    let nt1 = scale_expansion_zeroelim(&[dyt, dy], dir[1], &mut t1);
+
+    let mut t2 = [0.0_f64; 4];
+    let nt2 = scale_expansion_zeroelim(&[dzt, dz], dir[2], &mut t2);
+
+    let mut s01 = [0.0_f64; 8];
+    let ns01 = fast_expansion_sum_zeroelim(&t0[..nt0], &t1[..nt1], &mut s01);
+
+    let mut total = [0.0_f64; 12];
+    let ntot = fast_expansion_sum_zeroelim(&s01[..ns01], &t2[..nt2], &mut total);
+    let ntot = compress_in_place(&mut total[..ntot]);
+
+    if ntot == 0 {
+        0.0
+    } else {
+        normalize_zero(total[ntot - 1])
+    }
+}

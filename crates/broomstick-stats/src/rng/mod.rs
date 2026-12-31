@@ -62,4 +62,60 @@ pub trait RngCore {
             *slot = self.next_f64_unit();
         }
     }
+
+    /// Generate a uniform `f64` in `[low, high)`.
+    #[inline]
+    fn next_f64_range(&mut self, low: f64, high: f64) -> f64 {
+        low + self.next_f64_unit() * (high - low)
+    }
+
+    /// Generate an unbiased uniform index in `0..bound` (returns `0` when `bound <= 1`).
+    #[inline]
+    fn next_usize(&mut self, bound: usize) -> usize {
+        if bound <= 1 {
+            return 0;
+        }
+
+        let bound_u64 = bound as u64;
+        let threshold = bound_u64.wrapping_neg() % bound_u64;
+
+        loop {
+            let r = self.next_u64();
+
+            if r >= threshold {
+                return (r % bound_u64) as usize;
+            }
+        }
+    }
+
+    /// Perform an unbiased in-place Fisher–Yates shuffle using this generator.
+    #[inline]
+    fn shuffle<T>(&mut self, slice: &mut [T]) {
+        if slice.len() <= 1 {
+            return;
+        }
+
+        for i in (1..slice.len()).rev() {
+            let j = self.next_usize(i + 1);
+            slice.swap(i, j);
+        }
+    }
+
+    /// Draw a standard normal $\mathcal{N}(0, 1)$ variate via the exact 256-layer [`Ziggurat`] sampler.
+    #[inline]
+    fn next_normal(&mut self) -> f64
+    where
+        Self: Sized,
+    {
+        sample_normal(self)
+    }
+
+    /// Draw a standard exponential $\operatorname{Exp}(1)$ variate via the exact 256-layer [`Ziggurat`] sampler.
+    #[inline]
+    fn next_exponential(&mut self) -> f64
+    where
+        Self: Sized,
+    {
+        sample_exponential(self)
+    }
 }

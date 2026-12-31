@@ -83,6 +83,15 @@ const F32_LO_INV_SCALE: f32 = f32::from_bits((127 - 96) << 23);
 trait Kernels: Sized {
     fn linear(src: &[Self], dst: &mut [Self], scale: f64, divide: bool);
     fn affine(src: &[Self], dst: &mut [Self], scale: f64, offset: f64, inverse: bool);
+    fn add_slice(a: &[Self], b: &[Self], dst: &mut [Self]);
+    fn sub_slice(a: &[Self], b: &[Self], dst: &mut [Self]);
+    fn mul_slice(a: &[Self], b: &[Self], dst: &mut [Self]);
+    fn div_slice(a: &[Self], b: &[Self], dst: &mut [Self]);
+    fn neg_slice(src: &[Self], dst: &mut [Self]);
+    fn min_slice(a: &[Self], b: &[Self], dst: &mut [Self]);
+    fn max_slice(a: &[Self], b: &[Self], dst: &mut [Self]);
+    fn add_assign_slice(dst: &mut [Self], rhs: &[Self]);
+    fn sub_assign_slice(dst: &mut [Self], rhs: &[Self]);
     fn axpy(a: Self, x: &[Self], y: &mut [Self]);
     fn axpby(a: Self, x: &[Self], b: Self, y: &[Self], dst: &mut [Self]);
     fn fma(a: &[Self], b: &[Self], c: &[Self], dst: &mut [Self]);
@@ -106,9 +115,156 @@ trait Kernels: Sized {
 )]
 pub trait SimdScalar: Kernels + scan::ScanKernels + Float {}
 
+#[derive(Clone, Copy)]
+enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Min,
+    Max,
+}
+
+struct BinarySliceKernel<'a, S> {
+    op: BinaryOp,
+    a: &'a [S],
+    b: &'a [S],
+    dst: &'a mut [S],
+}
+
+impl<S: Float> lanes::SimdKernel<S> for BinarySliceKernel<'_, S> {
+    type Output = ();
+
+    #[inline]
+    fn run<V: lanes::SimdVector<Scalar = S>>(self) {
+        let width = V::lanes();
+        let len = self.a.len();
+        let mut pos = 0;
+
+        let apply = |va: V, vb: V| match self.op {
+            BinaryOp::Add => va + vb,
+            BinaryOp::Sub => va - vb,
+            BinaryOp::Mul => va * vb,
+            BinaryOp::Div => va / vb,
+            BinaryOp::Min => va.min(vb),
+            BinaryOp::Max => va.max(vb),
+        };
+
+        while pos + 2 * width <= len {
+            let a0 = V::load_unaligned(&self.a[pos..]);
+            let b0 = V::load_unaligned(&self.b[pos..]);
+            let a1 = V::load_unaligned(&self.a[pos + width..]);
+            let b1 = V::load_unaligned(&self.b[pos + width..]);
+
+            apply(a0, b0).store_unaligned(&mut self.dst[pos..]);
+            apply(a1, b1).store_unaligned(&mut self.dst[pos + width..]);
+            pos += 2 * width;
+        }
+
+        while pos + width <= len {
+            let va = V::load_unaligned(&self.a[pos..]);
+            let vb = V::load_unaligned(&self.b[pos..]);
+
+            apply(va, vb).store_unaligned(&mut self.dst[pos..]);
+            pos += width;
+        }
+
+        let rem = len - pos;
+
+        if rem > 0 {
+            let va = V::load_masked(&self.a[pos..], rem, S::ZERO);
+            let vb = V::load_masked(&self.b[pos..], rem, S::ONE);
+
+            apply(va, vb).store_masked(&mut self.dst[pos..], rem);
+        }
+    }
+}
+
+struct InPlaceBinaryKernel<'a, S> {
+    sub: bool,
+    dst: &'a mut [S],
+    rhs: &'a [S],
+}
+
+impl<S: Float> lanes::SimdKernel<S> for InPlaceBinaryKernel<'_, S> {
+    type Output = ();
+
+    #[inline]
+    fn run<V: lanes::SimdVector<Scalar = S>>(self) {
+        let width = V::lanes();
+        let len = self.dst.len();
+        let mut pos = 0;
+
+        while pos + 2 * width <= len {
+            let d0 = V::load_unaligned(&self.dst[pos..]);
+            let r0 = V::load_unaligned(&self.rhs[pos..]);
+            let d1 = V::load_unaligned(&self.dst[pos + width..]);
+            let r1 = V::load_unaligned(&self.rhs[pos + width..]);
+
+            let (o0, o1) = if self.sub {
+                (d0 - r0, d1 - r1)
+            } else {
+                (d0 + r0, d1 + r1)
+            };
+
+            o0.store_unaligned(&mut self.dst[pos..]);
+            o1.store_unaligned(&mut self.dst[pos + width..]);
+            pos += 2 * width;
+        }
+
+        while pos + width <= len {
+            let d = V::load_unaligned(&self.dst[pos..]);
+            let r = V::load_unaligned(&self.rhs[pos..]);
+            let out = if self.sub { d - r } else { d + r };
+
+            out.store_unaligned(&mut self.dst[pos..]);
+            pos += width;
+        }
+
+        let rem = len - pos;
+
+        if rem > 0 {
+            let d = V::load_masked(&self.dst[pos..], rem, S::ZERO);
+            let r = V::load_masked(&self.rhs[pos..], rem, S::ZERO);
+            let out = if self.sub { d - r } else { d + r };
+
+            out.store_masked(&mut self.dst[pos..], rem);
+        }
+    }
+}
+
+struct NegSliceKernel<'a, S> {
+    src: &'a [S],
+    dst: &'a mut [S],
+}
+
+impl<S: Float> lanes::SimdKernel<S> for NegSliceKernel<'_, S> {
+    type Output = ();
+
+    #[inline]
+    fn run<V: lanes::SimdVector<Scalar = S>>(self) {
+        let width = V::lanes();
+        let len = self.src.len();
+        let mut pos = 0;
+
+        while pos + width <= len {
+            (-V::load_unaligned(&self.src[pos..])).store_unaligned(&mut self.dst[pos..]);
+            pos += width;
+        }
+
+        let rem = len - pos;
+
+        if rem > 0 {
+            (-V::load_masked(&self.src[pos..], rem, S::ZERO))
+                .store_masked(&mut self.dst[pos..], rem);
+        }
+    }
+}
+
 macro_rules! kernels {
     (
         $f:ty,
+        $dispatch:path,
         $scale:ident, $affine:ident,
         $axpy:ident, $axpby:ident, $fma:ident,
         $abs:ident, $clamp:ident, $prefix_sum:ident,
@@ -126,6 +282,89 @@ macro_rules! kernels {
             #[inline]
             fn affine(src: &[Self], dst: &mut [Self], scale: f64, offset: f64, inverse: bool) {
                 backend::$affine(src, dst, scale, offset, inverse);
+            }
+
+            #[inline]
+            fn add_slice(a: &[Self], b: &[Self], dst: &mut [Self]) {
+                $dispatch(BinarySliceKernel {
+                    op: BinaryOp::Add,
+                    a,
+                    b,
+                    dst,
+                });
+            }
+
+            #[inline]
+            fn sub_slice(a: &[Self], b: &[Self], dst: &mut [Self]) {
+                $dispatch(BinarySliceKernel {
+                    op: BinaryOp::Sub,
+                    a,
+                    b,
+                    dst,
+                });
+            }
+
+            #[inline]
+            fn mul_slice(a: &[Self], b: &[Self], dst: &mut [Self]) {
+                $dispatch(BinarySliceKernel {
+                    op: BinaryOp::Mul,
+                    a,
+                    b,
+                    dst,
+                });
+            }
+
+            #[inline]
+            fn div_slice(a: &[Self], b: &[Self], dst: &mut [Self]) {
+                $dispatch(BinarySliceKernel {
+                    op: BinaryOp::Div,
+                    a,
+                    b,
+                    dst,
+                });
+            }
+
+            #[inline]
+            fn neg_slice(src: &[Self], dst: &mut [Self]) {
+                $dispatch(NegSliceKernel { src, dst });
+            }
+
+            #[inline]
+            fn min_slice(a: &[Self], b: &[Self], dst: &mut [Self]) {
+                $dispatch(BinarySliceKernel {
+                    op: BinaryOp::Min,
+                    a,
+                    b,
+                    dst,
+                });
+            }
+
+            #[inline]
+            fn max_slice(a: &[Self], b: &[Self], dst: &mut [Self]) {
+                $dispatch(BinarySliceKernel {
+                    op: BinaryOp::Max,
+                    a,
+                    b,
+                    dst,
+                });
+            }
+
+            #[inline]
+            fn add_assign_slice(dst: &mut [Self], rhs: &[Self]) {
+                $dispatch(InPlaceBinaryKernel {
+                    sub: false,
+                    dst,
+                    rhs,
+                });
+            }
+
+            #[inline]
+            fn sub_assign_slice(dst: &mut [Self], rhs: &[Self]) {
+                $dispatch(InPlaceBinaryKernel {
+                    sub: true,
+                    dst,
+                    rhs,
+                });
             }
 
             #[inline]
@@ -203,6 +442,7 @@ macro_rules! kernels {
 
 kernels!(
     f32,
+    lanes::dispatch_simd_f32,
     linear_scale_f32,
     affine_f32,
     axpy_f32,
@@ -223,6 +463,7 @@ kernels!(
 
 kernels!(
     f64,
+    lanes::dispatch_simd_f64,
     linear_scale_f64,
     affine_f64,
     axpy_f64,
@@ -331,6 +572,120 @@ pub fn inverse_affine_into<F: SimdScalar>(
 ) -> Result<(), LengthMismatch> {
     LengthMismatch::check(src.len(), dst.len())?;
     F::affine(src, dst, scale, offset, true);
+    Ok(())
+}
+
+/// Compute `dst[i] = a[i] + b[i]` elementwise using the widest active SIMD backend.
+///
+/// # Errors
+///
+/// Any length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn add_into<F: SimdScalar>(a: &[F], b: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(a.len(), b.len())?;
+    LengthMismatch::check(a.len(), dst.len())?;
+    F::add_slice(a, b, dst);
+    Ok(())
+}
+
+/// Compute `dst[i] = a[i] - b[i]` elementwise using the widest active SIMD backend.
+///
+/// # Errors
+///
+/// Any length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn sub_into<F: SimdScalar>(a: &[F], b: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(a.len(), b.len())?;
+    LengthMismatch::check(a.len(), dst.len())?;
+    F::sub_slice(a, b, dst);
+    Ok(())
+}
+
+/// Compute `dst[i] = a[i] * b[i]` elementwise using the widest active SIMD backend.
+///
+/// # Errors
+///
+/// Any length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn mul_into<F: SimdScalar>(a: &[F], b: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(a.len(), b.len())?;
+    LengthMismatch::check(a.len(), dst.len())?;
+    F::mul_slice(a, b, dst);
+    Ok(())
+}
+
+/// Compute `dst[i] = a[i] / b[i]` elementwise using the widest active SIMD backend.
+///
+/// # Errors
+///
+/// Any length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn div_into<F: SimdScalar>(a: &[F], b: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(a.len(), b.len())?;
+    LengthMismatch::check(a.len(), dst.len())?;
+    F::div_slice(a, b, dst);
+    Ok(())
+}
+
+/// Compute `dst[i] = -src[i]` elementwise (flipping the IEEE sign bit) using SIMD.
+///
+/// # Errors
+///
+/// A length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn neg_into<F: SimdScalar>(src: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(src.len(), dst.len())?;
+    F::neg_slice(src, dst);
+    Ok(())
+}
+
+/// Compute `dst[i] = min(a[i], b[i])` (ignoring single `NaN`, preferring `-0.0`) using SIMD.
+///
+/// # Errors
+///
+/// Any length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn min_into<F: SimdScalar>(a: &[F], b: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(a.len(), b.len())?;
+    LengthMismatch::check(a.len(), dst.len())?;
+    F::min_slice(a, b, dst);
+    Ok(())
+}
+
+/// Compute `dst[i] = max(a[i], b[i])` (ignoring single `NaN`, preferring `+0.0`) using SIMD.
+///
+/// # Errors
+///
+/// Any length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn max_into<F: SimdScalar>(a: &[F], b: &[F], dst: &mut [F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(a.len(), b.len())?;
+    LengthMismatch::check(a.len(), dst.len())?;
+    F::max_slice(a, b, dst);
+    Ok(())
+}
+
+/// Update `dst[i] += rhs[i]` in place using the widest active SIMD backend.
+///
+/// # Errors
+///
+/// A length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn add_assign_into<F: SimdScalar>(dst: &mut [F], rhs: &[F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(dst.len(), rhs.len())?;
+    F::add_assign_slice(dst, rhs);
+    Ok(())
+}
+
+/// Update `dst[i] -= rhs[i]` in place using the widest active SIMD backend.
+///
+/// # Errors
+///
+/// A length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn sub_assign_into<F: SimdScalar>(dst: &mut [F], rhs: &[F]) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(dst.len(), rhs.len())?;
+    F::sub_assign_slice(dst, rhs);
     Ok(())
 }
 
@@ -579,6 +934,43 @@ mod tests {
         assert!((norm_l2(&[3.0e35_f32, 4.0e35]) / 5.0e35 - 1.0).abs() <= 2.0 * f32::EPSILON);
         assert!(norm_l2(&[f64::INFINITY, f64::NAN]).is_nan());
         assert_eq!(norm_l2(&[1.0_f64, f64::NEG_INFINITY]), f64::INFINITY);
+
+        // Elementwise binary and unary slice ops across odd lengths.
+        let a = [-2.0_f64, -0.0, 1.5, 4.0, f64::NAN, 7.0, -3.5];
+        let b = [1.0_f64, 0.0, -0.5, 2.0, 3.0, -2.0, 3.5];
+        let mut out = [0.0_f64; 7];
+
+        add_into(&a, &b, &mut out).unwrap();
+        assert_eq!(out[0], -1.0);
+        assert_eq!(out[6], 0.0);
+
+        sub_into(&a, &b, &mut out).unwrap();
+        assert_eq!(out[0], -3.0);
+
+        mul_into(&a, &b, &mut out).unwrap();
+        assert_eq!(out[3], 8.0);
+
+        div_into(&a, &b, &mut out).unwrap();
+        assert_eq!(out[3], 2.0);
+
+        neg_into(&b, &mut out).unwrap();
+        assert_eq!(out[0], -1.0);
+        assert_eq!(out[1].to_bits(), (-0.0_f64).to_bits());
+
+        min_into(&a, &b, &mut out).unwrap();
+        assert_eq!(out[1].to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(out[4], 3.0);
+
+        max_into(&a, &b, &mut out).unwrap();
+        assert_eq!(out[1].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(out[4], 3.0);
+
+        let mut acc_ip = [1.0_f64, 2.0, 3.0, 4.0, 5.0];
+        add_assign_into(&mut acc_ip, &[10.0, 20.0, 30.0, 40.0, 50.0]).unwrap();
+        assert_eq!(acc_ip, [11.0, 22.0, 33.0, 44.0, 55.0]);
+
+        sub_assign_into(&mut acc_ip, &[1.0, 2.0, 3.0, 4.0, 5.0]).unwrap();
+        assert_eq!(acc_ip, [10.0, 20.0, 30.0, 40.0, 50.0]);
     }
 }
 

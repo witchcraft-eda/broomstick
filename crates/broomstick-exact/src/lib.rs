@@ -24,9 +24,9 @@ pub use int256::{
     orient2d_i64, try_cmp_rational_i128,
 };
 pub use predicates::{
-    Orientation, incircle2d_exact, incircle2d_sign, insphere3d_exact, insphere3d_sign,
-    orient2d_exact, orient2d_orientation, orient2d_sign, orient3d_exact, orient3d_sign,
-    triangle_solid_angle,
+    Orientation, dot_diff_exact, incircle2d_exact, incircle2d_sign, insphere3d_exact,
+    insphere3d_sign, orient2d_exact, orient2d_orientation, orient2d_sign, orient3d_exact,
+    orient3d_sign, orient3d_vec_exact, triangle_solid_angle,
 };
 pub use quad_double::QuadDouble;
 

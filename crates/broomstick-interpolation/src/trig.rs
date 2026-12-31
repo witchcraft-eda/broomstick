@@ -25,9 +25,9 @@ use super::Error;
 ///   \left(c_k \cos(k \omega_0 (t - t_0)) + s_k \sin(k \omega_0 (t - t_0))\right)
 ///   + \mathbf{1}_{N\text{ even}}\, c_{N/2} \cos\!\left(\frac{N}{2}\omega_0 (t - t_0)\right)$$
 ///
-/// where $\omega_0 = 2\pi / T$. Evaluation and arbitrary-order derivatives
-/// execute with **zero heap allocations**.
-#[derive(Clone, Debug, PartialEq)]
+/// where $\omega_0 = 2\pi / T$. Evaluation, arbitrary-order derivatives, and
+/// in-place [`Self::update_samples`] execute with **zero heap allocations**.
+#[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TrigCurve {
     t0: f64,
@@ -35,6 +35,90 @@ pub struct TrigCurve {
     omega0: f64,
     n: usize,
     coeffs: Vec<(f64, f64)>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    fft_re: Vec<f64>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    fft_im: Vec<f64>,
+}
+
+impl PartialEq for TrigCurve {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.t0 == other.t0
+            && self.period == other.period
+            && self.omega0 == other.omega0
+            && self.n == other.n
+            && self.coeffs == other.coeffs
+    }
+}
+
+fn compute_coeffs_into(
+    samples: &[f64],
+    coeffs: &mut [(f64, f64)],
+    fft_re: &mut Vec<f64>,
+    fft_im: &mut Vec<f64>,
+) {
+    let n = samples.len();
+    let max_k = n / 2;
+
+    if n.is_power_of_two() && n >= 2 {
+        if fft_re.len() != n {
+            fft_re.resize(n, 0.0);
+        }
+
+        if fft_im.len() != n {
+            fft_im.resize(n, 0.0);
+        }
+
+        fft_re.copy_from_slice(samples);
+        fft_im.fill(0.0);
+        fft_radix2(fft_re, fft_im, false);
+
+        let inv_n = 1.0 / (n as f64);
+        coeffs[0] = (fft_re[0] * inv_n, 0.0);
+
+        for (k, slot) in coeffs.iter_mut().enumerate().take(max_k).skip(1) {
+            *slot = (2.0 * inv_n * fft_re[k], -2.0 * inv_n * fft_im[k]);
+        }
+
+        coeffs[max_k] = (fft_re[max_k] * inv_n, 0.0);
+    } else {
+        let inv_n = 1.0 / (n as f64);
+        let step = TAU * inv_n;
+
+        let mean: f64 = samples.iter().copied().sum::<f64>() * inv_n;
+        coeffs[0] = (mean, 0.0);
+
+        let interior_max = (n - 1) / 2;
+
+        for (k, slot) in coeffs.iter_mut().enumerate().take(interior_max + 1).skip(1) {
+            let mut ck = 0.0_f64;
+            let mut sk = 0.0_f64;
+            let kf = k as f64;
+
+            for (j, &yj) in samples.iter().enumerate() {
+                let (sin_v, cos_v) = (step * kf * (j as f64)).sin_cos();
+                ck = yj.mul_add(cos_v, ck);
+                sk = yj.mul_add(sin_v, sk);
+            }
+
+            *slot = (2.0 * inv_n * ck, 2.0 * inv_n * sk);
+        }
+
+        if n.is_multiple_of(2) {
+            let mut nyq = 0.0_f64;
+
+            for (j, &yj) in samples.iter().enumerate() {
+                if j.is_multiple_of(2) {
+                    nyq += yj;
+                } else {
+                    nyq -= yj;
+                }
+            }
+
+            coeffs[max_k] = (nyq * inv_n, 0.0);
+        }
+    }
 }
 
 impl TrigCurve {
@@ -86,57 +170,13 @@ impl TrigCurve {
 
         let max_k = n / 2;
         let mut coeffs = vec![(0.0_f64, 0.0_f64); max_k + 1];
-
-        if n.is_power_of_two() && n >= 2 {
-            let mut re = samples.to_vec();
-            let mut im = vec![0.0_f64; n];
-            fft_radix2(&mut re, &mut im, false);
-            let inv_n = 1.0 / (n as f64);
-
-            coeffs[0] = (re[0] * inv_n, 0.0);
-
-            for (k, slot) in coeffs.iter_mut().enumerate().take(max_k).skip(1) {
-                *slot = (2.0 * inv_n * re[k], -2.0 * inv_n * im[k]);
-            }
-
-            coeffs[max_k] = (re[max_k] * inv_n, 0.0);
+        let (mut fft_re, mut fft_im) = if n.is_power_of_two() && n >= 2 {
+            (vec![0.0_f64; n], vec![0.0_f64; n])
         } else {
-            let inv_n = 1.0 / (n as f64);
-            let step = TAU * inv_n;
+            (Vec::new(), Vec::new())
+        };
 
-            let mean: f64 = samples.iter().copied().sum::<f64>() * inv_n;
-            coeffs[0] = (mean, 0.0);
-
-            let interior_max = (n - 1) / 2;
-
-            for (k, slot) in coeffs.iter_mut().enumerate().take(interior_max + 1).skip(1) {
-                let mut ck = 0.0_f64;
-                let mut sk = 0.0_f64;
-                let kf = k as f64;
-
-                for (j, &yj) in samples.iter().enumerate() {
-                    let (sin_v, cos_v) = (step * kf * (j as f64)).sin_cos();
-                    ck = yj.mul_add(cos_v, ck);
-                    sk = yj.mul_add(sin_v, sk);
-                }
-
-                *slot = (2.0 * inv_n * ck, 2.0 * inv_n * sk);
-            }
-
-            if n.is_multiple_of(2) {
-                let mut nyq = 0.0_f64;
-
-                for (j, &yj) in samples.iter().enumerate() {
-                    if j.is_multiple_of(2) {
-                        nyq += yj;
-                    } else {
-                        nyq -= yj;
-                    }
-                }
-
-                coeffs[max_k] = (nyq * inv_n, 0.0);
-            }
-        }
+        compute_coeffs_into(samples, &mut coeffs, &mut fft_re, &mut fft_im);
 
         Ok(Self {
             t0,
@@ -144,7 +184,135 @@ impl TrigCurve {
             omega0,
             n,
             coeffs,
+            fft_re,
+            fft_im,
         })
+    }
+
+    /// Construct directly from spectral Fourier cosine/sine coefficient pairs
+    /// `coeffs` (`(c_k, s_k)` for $k = 0, \dots, \lfloor N/2 \rfloor$) over
+    /// `[0, period)` without an intermediate time-domain transform (ideal for
+    /// Harmonic Balance and Periodic Steady-State solvers).
+    ///
+    /// Normalizes `s_0 = 0` and (when `n` is even) `s_{N/2} = 0` to uphold
+    /// [`Self::coeffs`] invariants.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::TooFewKnots`] if `n == 0`, [`Error::NonPositiveKnot`]
+    /// if `period <= 0` or non-finite, [`Error::NonFinite`] if `2π / period`
+    /// overflows, [`Error::SampleCount`] if `coeffs.len() != n / 2 + 1`, or
+    /// [`Error::NonFiniteSample`] if any coefficient is non-finite.
+    pub fn from_coeffs(period: f64, n: usize, coeffs: Vec<(f64, f64)>) -> Result<Self, Error> {
+        Self::from_coeffs_with_origin(0.0, period, n, coeffs)
+    }
+
+    /// Construct directly from spectral Fourier cosine/sine coefficient pairs
+    /// `coeffs` over `[t0, t0 + period)`.
+    ///
+    /// Normalizes `s_0 = 0` and (when `n` is even) `s_{N/2} = 0`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::TooFewKnots`] if `n == 0`, [`Error::NonFinite`] if
+    /// `t0` is non-finite or `2π / period` overflows, [`Error::NonPositiveKnot`]
+    /// if `period <= 0` or non-finite, [`Error::SampleCount`] if
+    /// `coeffs.len() != n / 2 + 1`, or [`Error::NonFiniteSample`] if any
+    /// coefficient is non-finite.
+    pub fn from_coeffs_with_origin(
+        t0: f64,
+        period: f64,
+        n: usize,
+        mut coeffs: Vec<(f64, f64)>,
+    ) -> Result<Self, Error> {
+        if n == 0 {
+            return Err(Error::TooFewKnots { axis: 0, count: 0 });
+        }
+
+        if !t0.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        if !period.is_finite() || period <= 0.0 {
+            return Err(Error::NonPositiveKnot);
+        }
+
+        let omega0 = TAU / period;
+
+        if !omega0.is_finite() {
+            return Err(Error::NonFinite);
+        }
+
+        let expected = n / 2 + 1;
+
+        if coeffs.len() != expected {
+            return Err(Error::SampleCount {
+                expected,
+                actual: coeffs.len(),
+            });
+        }
+
+        if let Some(index) = coeffs
+            .iter()
+            .position(|&(c, s)| !c.is_finite() || !s.is_finite())
+        {
+            return Err(Error::NonFiniteSample { index });
+        }
+
+        coeffs[0].1 = 0.0;
+
+        if n.is_multiple_of(2) {
+            coeffs[n / 2].1 = 0.0;
+        }
+
+        let (fft_re, fft_im) = if n.is_power_of_two() && n >= 2 {
+            (vec![0.0_f64; n], vec![0.0_f64; n])
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        Ok(Self {
+            t0,
+            period,
+            omega0,
+            n,
+            coeffs,
+            fft_re,
+            fft_im,
+        })
+    }
+
+    /// Recompute Fourier coefficients in place from a new equispaced sample
+    /// vector of identical length `N` at the fixed `(t0, period)` with
+    /// **strictly zero heap allocations** (ideal for Harmonic Balance / PSS
+    /// Newton iterations).
+    ///
+    /// Leaves existing coefficients unmodified if validation fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SampleCount`] if `samples.len() != self.len()`, or
+    /// [`Error::NonFiniteSample`] if any sample is non-finite.
+    pub fn update_samples(&mut self, samples: &[f64]) -> Result<(), Error> {
+        if samples.len() != self.n {
+            return Err(Error::SampleCount {
+                expected: self.n,
+                actual: samples.len(),
+            });
+        }
+
+        if let Some(index) = samples.iter().position(|v| !v.is_finite()) {
+            return Err(Error::NonFiniteSample { index });
+        }
+
+        compute_coeffs_into(
+            samples,
+            &mut self.coeffs,
+            &mut self.fft_re,
+            &mut self.fft_im,
+        );
+
+        Ok(())
     }
 
     /// Number of equispaced sample nodes $N$.
@@ -192,6 +360,30 @@ impl TrigCurve {
         }
 
         let theta = self.phase(t);
+        self.eval_at_phase(theta)
+    }
+
+    /// Evaluate the phase-shifted periodic interpolant
+    /// $p\!\left(t + \frac{\phi}{\omega_0}\right)$ by advancing the fundamental
+    /// phase by `phase_radians` radians ($\phi$), with zero heap allocation.
+    #[inline]
+    #[must_use]
+    pub fn eval_shifted(&self, t: f64, phase_radians: f64) -> f64 {
+        if !t.is_finite() || !phase_radians.is_finite() {
+            return f64::NAN;
+        }
+
+        let mut theta = (self.phase(t) + phase_radians) % TAU;
+
+        if theta < 0.0 {
+            theta += TAU;
+        }
+
+        self.eval_at_phase(theta)
+    }
+
+    #[inline]
+    fn eval_at_phase(&self, theta: f64) -> f64 {
         let mut acc = self.coeffs[0].0;
 
         for (k, &(ck, sk)) in self.coeffs.iter().enumerate().skip(1) {
@@ -224,6 +416,36 @@ impl TrigCurve {
         }
 
         (val, dval)
+    }
+
+    /// Evaluate the 2-jet `(p(t), p'(t), p''(t))` simultaneously in a single
+    /// harmonic pass (sharing one `sin_cos` per harmonic) with zero heap
+    /// allocation.
+    #[inline]
+    #[must_use]
+    pub fn eval_jet(&self, t: f64) -> (f64, f64, f64) {
+        if !t.is_finite() {
+            return (f64::NAN, f64::NAN, f64::NAN);
+        }
+
+        let theta = self.phase(t);
+        let mut val = self.coeffs[0].0;
+        let mut dval = 0.0_f64;
+        let mut d2val = 0.0_f64;
+
+        for (k, &(ck, sk)) in self.coeffs.iter().enumerate().skip(1) {
+            let kf = k as f64;
+            let wk = kf * self.omega0;
+            let (s, c) = (kf * theta).sin_cos();
+            let term = ck.mul_add(c, sk * s);
+            let dterm = sk.mul_add(c, -ck * s);
+
+            val += term;
+            dval = wk.mul_add(dterm, dval);
+            d2val = (-(wk * wk)).mul_add(term, d2val);
+        }
+
+        (val, dval, d2val)
     }
 
     /// Evaluate the exact analytical first derivative $p'(t)$ with zero heap allocation.

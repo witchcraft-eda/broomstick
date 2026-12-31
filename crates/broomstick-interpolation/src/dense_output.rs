@@ -18,6 +18,42 @@ use broomstick_core::{Arithmetic as _, Magnitude as _};
 
 use super::Error;
 
+/// Direction filter for level-crossing event location on a [`DenseOutputPoly`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CrossingDirection {
+    /// Trigger only on rising crossings ($P(t)$ crossing from `< target` to
+    /// `>= target` along the step direction from `t0` to `t1`).
+    Rising,
+    /// Trigger only on falling crossings ($P(t)$ crossing from `> target` to
+    /// `<= target` along the step direction from `t0` to `t1`).
+    Falling,
+    /// Trigger on crossings in either direction.
+    Either,
+}
+
+impl CrossingDirection {
+    #[inline]
+    const fn matches(self, observed: Self) -> bool {
+        match self {
+            Self::Either => true,
+            Self::Rising => matches!(observed, Self::Rising),
+            Self::Falling => matches!(observed, Self::Falling),
+        }
+    }
+}
+
+#[inline]
+fn classify_crossing(fa: f64, fb: f64) -> Option<CrossingDirection> {
+    if fa < 0.0 && fb >= 0.0 {
+        Some(CrossingDirection::Rising)
+    } else if fa > 0.0 && fb <= 0.0 {
+        Some(CrossingDirection::Falling)
+    } else {
+        None
+    }
+}
+
 /// Stack-backed continuous-output polynomial $P(t) = \sum_{k=0}^{d} c_k \theta^k$
 /// in scaled coordinate $\theta = (t - t_0) / h$ ($h = t_1 - t_0 \ne 0$).
 ///
@@ -327,11 +363,14 @@ impl<const MAX_COEFFS: usize> DenseOutputPoly<MAX_COEFFS> {
         &self.coeffs[..self.len]
     }
 
-    /// Evaluate $P(t)$ via Horner's scheme with zero heap allocation.
+    /// Evaluate $P(t)$ at normalized coordinate $\theta = (t - t_0) / h$ via
+    /// Horner's scheme with zero heap allocation.
+    ///
+    /// Useful for shared-$\theta$ batch strobe evaluation across many channels
+    /// sharing the same step `[t0, t1]` without repeating `(t - t0) / h`.
     #[inline]
     #[must_use]
-    pub fn eval(&self, t: f64) -> f64 {
-        let theta = (t - self.t0) / self.h;
+    pub fn eval_theta(&self, theta: f64) -> f64 {
         let d = self.len - 1;
         let mut p = self.coeffs[d];
 
@@ -340,6 +379,35 @@ impl<const MAX_COEFFS: usize> DenseOutputPoly<MAX_COEFFS> {
         }
 
         p
+    }
+
+    /// Simultaneously evaluate the physical 2-jet `(P(t), P'(t), P''(t))` at
+    /// normalized coordinate $\theta = (t - t_0) / h$ in a single Horner sweep
+    /// with zero heap allocation.
+    #[inline]
+    #[must_use]
+    pub fn eval_theta_jet(&self, theta: f64) -> (f64, f64, f64) {
+        let d = self.len - 1;
+        let mut p = self.coeffs[d];
+        let mut dp = 0.0_f64;
+        let mut d2p = 0.0_f64;
+
+        for k in (0..d).rev() {
+            d2p = theta.mul_add(d2p, dp);
+            dp = theta.mul_add(dp, p);
+            p = theta.mul_add(p, self.coeffs[k]);
+        }
+
+        let inv_h = 1.0 / self.h;
+
+        (p, dp * inv_h, (2.0 * d2p) * (inv_h * inv_h))
+    }
+
+    /// Evaluate $P(t)$ via Horner's scheme with zero heap allocation.
+    #[inline]
+    #[must_use]
+    pub fn eval(&self, t: f64) -> f64 {
+        self.eval_theta((t - self.t0) / self.h)
     }
 
     /// Evaluate the exact first derivative $P'(t)$ via Horner's scheme.
@@ -376,21 +444,7 @@ impl<const MAX_COEFFS: usize> DenseOutputPoly<MAX_COEFFS> {
     #[inline]
     #[must_use]
     pub fn eval_jet(&self, t: f64) -> (f64, f64, f64) {
-        let d = self.len - 1;
-        let theta = (t - self.t0) / self.h;
-        let mut p = self.coeffs[d];
-        let mut dp = 0.0_f64;
-        let mut d2p = 0.0_f64;
-
-        for k in (0..d).rev() {
-            d2p = theta.mul_add(d2p, dp);
-            dp = theta.mul_add(dp, p);
-            p = theta.mul_add(p, self.coeffs[k]);
-        }
-
-        let inv_h = 1.0 / self.h;
-
-        (p, dp * inv_h, (2.0 * d2p) * (inv_h * inv_h))
+        self.eval_theta_jet((t - self.t0) / self.h)
     }
 
     /// Return `(t0, t1, y0, dy0, y1, dy1)` endpoint data directly compatible
@@ -417,13 +471,65 @@ impl<const MAX_COEFFS: usize> DenseOutputPoly<MAX_COEFFS> {
     /// Returns [`Error::NonFinite`] if `level` or `tol` is non-finite or
     /// `tol <= 0.0`.
     pub fn locate_crossing(&self, level: f64, tol: f64) -> Result<Option<f64>, Error> {
-        if !level.is_finite() || !tol.is_finite() || tol <= 0.0 {
+        self.locate_crossing_dir(level, CrossingDirection::Either, tol)
+    }
+
+    /// Locate the earliest directional level crossing $t^* \in (t_0, t_1]$
+    /// (ordered along the step direction from `t0` to `t1`) satisfying
+    /// $P(t^*) = \text{target}$ matching `direction` within tolerance `tol > 0`,
+    /// with zero heap allocation.
+    ///
+    /// Subdivides `[t0, t1]` into `max(degree, 1)` uniform sub-brackets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `target` or `tol` is non-finite or
+    /// `tol <= 0.0`.
+    pub fn locate_crossing_dir(
+        &self,
+        target: f64,
+        direction: CrossingDirection,
+        tol: f64,
+    ) -> Result<Option<f64>, Error> {
+        let mut out = [0.0_f64; 1];
+        let found =
+            self.locate_all_crossings_into(target, direction, tol, self.degree().max(1), &mut out)?;
+
+        Ok((found > 0).then_some(out[0]))
+    }
+
+    /// Scan `subintervals >= 1` uniform sub-brackets across `[t0, t1]` (ordered
+    /// from `t0` to `t1`) and write up to `out.len()` matching directional
+    /// crossings of $P(t) = \text{target}$ into `out` with **zero heap
+    /// allocations**, returning the number of crossings written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `target` or `tol` is non-finite or
+    /// `tol <= 0.0`, or [`Error::Shape`] if `subintervals == 0`.
+    pub fn locate_all_crossings_into(
+        &self,
+        target: f64,
+        direction: CrossingDirection,
+        tol: f64,
+        subintervals: usize,
+        out: &mut [f64],
+    ) -> Result<usize, Error> {
+        if !target.is_finite() || !tol.is_finite() || tol <= 0.0 {
             return Err(Error::NonFinite);
         }
 
-        let subintervals = self.degree().max(1);
+        if subintervals == 0 {
+            return Err(Error::Shape);
+        }
+
+        if out.is_empty() {
+            return Ok(0);
+        }
+
+        let mut count = 0_usize;
         let mut a = self.t0;
-        let mut fa = self.eval(a) - level;
+        let mut fa = self.eval(a) - target;
 
         for s in 1..=subintervals {
             let b = if s == subintervals {
@@ -431,22 +537,30 @@ impl<const MAX_COEFFS: usize> DenseOutputPoly<MAX_COEFFS> {
             } else {
                 self.t0 + ((s as f64) / (subintervals as f64)) * self.h
             };
-            let fb = self.eval(b) - level;
+            let fb = self.eval(b) - target;
 
-            if fa != 0.0 && fb == 0.0 {
-                return Ok(Some(b));
-            }
+            if let Some(observed) = classify_crossing(fa, fb)
+                && direction.matches(observed)
+            {
+                let root = if fb == 0.0 {
+                    b
+                } else {
+                    self.refine_level_root(a, fa, b, fb, target, tol)
+                };
 
-            if (fa < 0.0 && fb > 0.0) || (fa > 0.0 && fb < 0.0) {
-                let root = self.refine_level_root(a, fa, b, fb, level, tol);
-                return Ok(Some(root));
+                out[count] = root;
+                count += 1;
+
+                if count == out.len() {
+                    return Ok(count);
+                }
             }
 
             a = b;
             fa = fb;
         }
 
-        Ok(None)
+        Ok(count)
     }
 
     fn refine_level_root(

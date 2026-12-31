@@ -18,7 +18,7 @@ all-features = true
 
 [features]
 default = ["std"]
-alloc = ["dep:broomstick-views", "broomstick-views/alloc"]
+alloc = ["dep:broomstick-views", "broomstick-views/alloc", "serde?/alloc"]
 complex = ["dep:broomstick-complex"]
 std = [
     "alloc",

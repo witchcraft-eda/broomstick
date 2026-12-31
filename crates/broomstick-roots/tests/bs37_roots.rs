@@ -528,3 +528,206 @@ fn step_controller_and_deflated_newton_workspace_allocate_zero_bytes() {
         }
     });
 }
+
+#[test]
+fn step_controller_spice_tran_hooks_and_zero_allocs() {
+    use broomstick_roots::Error;
+
+    // 1. hold_band keeps dt constant when raw ratio lies inside [lo, hi], preserving cached LU.
+    let cfg_hold = StepControllerConfig::new(StepControllerKind::I, 1)
+        .with_safety(0.9)
+        .with_hold_band(0.90, 1.25);
+    let mut ctrl_hold = StepController::new(cfg_hold).unwrap();
+
+    // Order 1 => k = 2. For err = 0.65: raw_ratio = 0.9 / sqrt(0.65) ≈ 1.116 ∈ [0.90, 1.25] => held at 1.0!
+    let d_held = ctrl_hold.propose(1e-6, 0.65, true).unwrap();
+    assert!(d_held.accepted);
+    assert_eq!(d_held.next_h, 1e-6);
+    assert_eq!(d_held.ratio, 1.0);
+
+    // For err = 0.30: raw_ratio = 0.9 / sqrt(0.30) ≈ 1.643 > 1.25 => grows normally!
+    let d_grow = ctrl_hold.propose(1e-6, 0.30, true).unwrap();
+    assert!(d_grow.ratio > 1.5);
+
+    // 2. accept_tol hysteresis (e.g. SPICE3 CKTtrunc 1.35).
+    let cfg_hyst = StepControllerConfig::new(StepControllerKind::I, 2).with_accept_tol(1.35);
+    let mut ctrl_hyst = StepController::new(cfg_hyst).unwrap();
+    let d_acc = ctrl_hyst.propose(1e-5, 1.25, true).unwrap();
+    assert!(d_acc.accepted);
+    let d_rej = ctrl_hyst.propose(1e-5, 1.40, true).unwrap();
+    assert!(!d_rej.accepted);
+    assert!(d_rej.next_h < 1e-5);
+
+    // 3. snap_to_h_max snaps cleanly to h_max when proposed >= 0.90 * h_max && err_norm <= 0.45.
+    let cfg_snap = StepControllerConfig::new(StepControllerKind::I, 1)
+        .with_safety(0.9)
+        .with_step_bounds(1e-12, 1.0)
+        .with_snap_to_h_max(0.90, 0.45);
+    let mut ctrl_snap = StepController::new(cfg_snap).unwrap();
+
+    // h = 0.65, err = 0.40 => raw_ratio = 0.9 / sqrt(0.40) ≈ 1.423 => proposed = 0.925 >= 0.90 => snaps to 1.0!
+    let d_snapped = ctrl_snap.propose(0.65, 0.40, true).unwrap();
+    assert_eq!(d_snapped.next_h, 1.0);
+
+    // Same proposed >= 0.90, but err = 0.60 > 0.45 => must NOT snap to 1.0!
+    ctrl_snap.reset();
+    let d_no_snap = ctrl_snap.propose(0.80, 0.60, true).unwrap();
+    assert!(d_no_snap.next_h > 0.90 && d_no_snap.next_h < 1.0);
+
+    // 4. post_reject_max_ratio allows configurable growth ceiling (e.g. 1.15) after rejection.
+    let cfg_pr = StepControllerConfig::new(StepControllerKind::I, 2)
+        .with_safety(0.9)
+        .with_post_reject_max_ratio(1.15);
+    let mut ctrl_pr = StepController::new(cfg_pr).unwrap();
+    let d_r = ctrl_pr.propose(1.0, 2.0, true).unwrap();
+    assert!(!d_r.accepted);
+
+    let d_after = ctrl_pr.propose(d_r.next_h, 0.01, true).unwrap();
+    assert!(d_after.accepted);
+    assert!((d_after.ratio - 1.15).abs() < 1e-13);
+
+    // 5. proactive_shrink_guard blocks PI derivative-term shrink when err_norm < guard.
+    let cfg_pi_raw = StepControllerConfig::new(StepControllerKind::PI, 2).with_safety(0.9);
+    let cfg_pi_guard = cfg_pi_raw.with_proactive_shrink_guard(0.5);
+    let mut pi_raw = StepController::new(cfg_pi_raw).unwrap();
+    let mut pi_guard = StepController::new(cfg_pi_guard).unwrap();
+
+    // First step tiny error e0 = 1e-4, second step modest error e1 = 0.25 (< 0.5).
+    let _ = pi_raw.propose(0.1, 1e-4, true).unwrap();
+    let _ = pi_guard.propose(0.1, 1e-4, true).unwrap();
+    let d_pi_raw = pi_raw.propose(0.2, 0.25, true).unwrap();
+    let d_pi_guard = pi_guard.propose(0.2, 0.25, true).unwrap();
+
+    assert!(
+        d_pi_raw.ratio < 1.0,
+        "expected unguarded PI derivative term to shrink: ratio={}",
+        d_pi_raw.ratio
+    );
+    assert_eq!(d_pi_guard.ratio, 1.0);
+
+    // When err_norm >= guard (0.8 >= 0.5), shrink is NOT blocked.
+    let _ = pi_guard.propose(0.2, 1e-4, true).unwrap();
+    let d_pi_allow_shrink = pi_guard.propose(0.2, 0.8, true).unwrap();
+    assert!(d_pi_allow_shrink.ratio < 1.0);
+
+    // 6. Dynamic set_order, propose_with_order, and set_step_bounds.
+    let mut ctrl_dyn =
+        StepController::new(StepControllerConfig::new(StepControllerKind::I, 2).with_safety(0.9))
+            .unwrap();
+    assert_eq!(ctrl_dyn.set_order(0), Err(Error::InvalidTolerance));
+    assert_eq!(
+        ctrl_dyn.propose_with_order(0.1, 0.25, 0, true),
+        Err(Error::InvalidTolerance)
+    );
+
+    // Per-step order=1 override does NOT mutate config().order (stays 2).
+    let d_ord1 = ctrl_dyn.propose_with_order(0.1, 0.25, 1, true).unwrap();
+    assert_eq!(ctrl_dyn.config().order, 2);
+    let expected_r_ord1 = (0.9_f64.powi(2) / 0.25).powf(0.5);
+    assert!((d_ord1.ratio - expected_r_ord1).abs() < 1e-13);
+
+    // Permanent set_order(1) updates config().order.
+    ctrl_dyn.set_order(1).unwrap();
+    assert_eq!(ctrl_dyn.config().order, 1);
+    let d_ord1_perm = ctrl_dyn.propose(0.1, 0.25, true).unwrap();
+    assert!((d_ord1_perm.ratio - expected_r_ord1).abs() < 1e-13);
+
+    // Dynamic set_step_bounds (Verilog-A $bound_step).
+    assert_eq!(
+        ctrl_dyn.set_step_bounds(1.0, 0.5),
+        Err(Error::InvalidTolerance)
+    );
+    ctrl_dyn.set_step_bounds(1e-9, 0.12).unwrap();
+    let d_bounded = ctrl_dyn.propose(0.1, 0.01, true).unwrap();
+    assert_eq!(d_bounded.next_h, 0.12);
+
+    // 7. propose_truncated preserves nominal prev_accepted_h so breakpoint slivers never corrupt H211b/Gustafsson!
+    let cfg_bp = StepControllerConfig::new(StepControllerKind::H211b, 2)
+        .with_safety(0.9)
+        .with_ratio_bounds(0.1, 10.0);
+    let mut ctrl_bp = StepController::new(cfg_bp).unwrap();
+    let mut ctrl_ref = StepController::new(cfg_bp).unwrap();
+
+    // Step 0: normal step h = 1.0, err = 0.5.
+    let _ = ctrl_bp.propose(1.0, 0.5, true).unwrap();
+    let _ = ctrl_ref.propose(1.0, 0.5, true).unwrap();
+
+    // Step 1: breakpoint truncates h_nominal = 1.0 down to h_actual = 1e-4, with same error 0.5.
+    let d_trunc = ctrl_bp.propose_truncated(1e-4, 1.0, 0.5, true).unwrap();
+    let _ = ctrl_ref.propose(1.0, 0.5, true).unwrap();
+
+    assert!(d_trunc.accepted);
+    assert_eq!(ctrl_bp.prev_accepted_h(), Some(1.0));
+    assert_eq!(ctrl_bp.prev_ratio(), Some(1.0));
+
+    // Step 2: resume normal step h = 1.0 -> must match uninterrupted ctrl_ref identically!
+    let d_after_bp = ctrl_bp.propose(1.0, 0.4, true).unwrap();
+    let d_ref = ctrl_ref.propose(1.0, 0.4, true).unwrap();
+    assert!(
+        (d_after_bp.ratio - d_ref.ratio).abs() < 1e-14,
+        "breakpoint corrupted next ratio: got={} ref={}",
+        d_after_bp.ratio,
+        d_ref.ratio
+    );
+
+    // Rejection on truncated step shrinks h_actual and does NOT overwrite prev_accepted_h.
+    let d_trunc_rej = ctrl_bp.propose_truncated(1e-4, 1.0, 4.0, true).unwrap();
+    assert!(!d_trunc_rej.accepted);
+    assert!(d_trunc_rej.next_h < 1e-4);
+    assert_eq!(ctrl_bp.prev_accepted_h(), Some(1.0));
+
+    // 8. Config validation rejects malformed SPICE hook parameters.
+    assert_eq!(
+        StepController::new(StepControllerConfig::default().with_hold_band(1.1, 1.3)),
+        Err(Error::InvalidTolerance)
+    );
+    assert_eq!(
+        StepController::new(StepControllerConfig::default().with_accept_tol(0.0)),
+        Err(Error::InvalidTolerance)
+    );
+    assert_eq!(
+        StepController::new(StepControllerConfig::default().with_snap_to_h_max(1.2, 0.4)),
+        Err(Error::InvalidTolerance)
+    );
+    assert_eq!(
+        StepController::new(StepControllerConfig::default().with_post_reject_max_ratio(0.0)),
+        Err(Error::InvalidTolerance)
+    );
+    assert_eq!(
+        StepController::new(StepControllerConfig::default().with_proactive_shrink_guard(-0.1)),
+        Err(Error::InvalidTolerance)
+    );
+
+    // 9. Copy semantics + zero heap allocations across every new hook!
+    let mut ctrl_copy = StepController::new(
+        StepControllerConfig::new(StepControllerKind::PI, 2)
+            .with_hold_band(0.9, 1.2)
+            .with_accept_tol(1.35)
+            .with_snap_to_h_max(0.9, 0.45)
+            .with_post_reject_max_ratio(1.15)
+            .with_proactive_shrink_guard(0.5)
+            .with_step_bounds(1e-12, 1.0),
+    )
+    .unwrap();
+    let _copied: StepController = ctrl_copy;
+
+    assert_zero_allocs("StepController SPICE .tran hooks warm loop", || {
+        let mut h = 0.05_f64;
+
+        for i in 0..40 {
+            ctrl_copy.set_order((i % 2) + 1).unwrap();
+            ctrl_copy.set_step_bounds(1e-12, 1.0).unwrap();
+
+            let dec = if i % 7 == 0 {
+                ctrl_copy.propose_truncated(0.1 * h, h, 0.2, true).unwrap()
+            } else {
+                ctrl_copy
+                    .propose_with_order(h, 0.25 + 0.3 * ((i % 4) as f64), (i % 3) + 1, true)
+                    .unwrap()
+            };
+
+            black_box(dec);
+            h = dec.next_h;
+        }
+    });
+}

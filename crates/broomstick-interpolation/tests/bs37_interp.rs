@@ -18,8 +18,8 @@ use std::f64::consts::TAU;
 use std::hint::black_box;
 
 use broomstick_interpolation::{
-    Axis, Boundary, DenseOutputPoly, FourierDiff, MonotoneBicubicGrid, MonotoneQuadricubicGrid,
-    MonotoneTricubicGrid, TrigCurve,
+    Axis, Boundary, CrossingDirection, DenseOutputPoly, Error, FourierDiff, MonotoneBicubicGrid,
+    MonotoneQuadricubicGrid, MonotoneTricubicGrid, TrigCurve,
 };
 
 struct CountingAlloc;
@@ -502,4 +502,205 @@ fn monotone_nd_eval_hint_bit_identical_and_zero_alloc() {
             }
         },
     );
+}
+
+#[test]
+fn dense_output_poly_eval_theta_directional_and_all_crossings_zero_alloc() {
+    // Cubic with 3 exact roots in [t0, t1] = [2.0, 4.0] (h = 2.0):
+    // P(theta) = (theta - 0.2) * (theta - 0.5) * (theta - 0.8)
+    //          = -0.08 + 0.66*theta - 1.5*theta^2 + theta^3
+    // Roots: t = 2.4 (Rising), t = 3.0 (Falling), t = 3.6 (Rising).
+    let t0 = 2.0_f64;
+    let t1 = 4.0_f64;
+    let poly = DenseOutputPoly::<8>::from_monomial(t0, t1, &[-0.08, 0.66, -1.5, 1.0]).unwrap();
+
+    // 1. eval_theta and eval_theta_jet exact parity with eval / eval_jet.
+    for k in 0..=20 {
+        let theta = (k as f64) / 20.0;
+        let t = t0 + theta * (t1 - t0);
+
+        assert!((poly.eval_theta(theta) - poly.eval(t)).abs() < 1e-15);
+
+        let j_theta = poly.eval_theta_jet(theta);
+        let j_t = poly.eval_jet(t);
+
+        assert!((j_theta.0 - j_t.0).abs() < 1e-15);
+        assert!((j_theta.1 - j_t.1).abs() < 1e-15);
+        assert!((j_theta.2 - j_t.2).abs() < 1e-15);
+    }
+
+    // 2. Directional crossing locator (Rising vs Falling vs Either).
+    let first_either = poly
+        .locate_crossing_dir(0.0, CrossingDirection::Either, 1e-13)
+        .unwrap()
+        .unwrap();
+    let first_rising = poly
+        .locate_crossing_dir(0.0, CrossingDirection::Rising, 1e-13)
+        .unwrap()
+        .unwrap();
+    let first_falling = poly
+        .locate_crossing_dir(0.0, CrossingDirection::Falling, 1e-13)
+        .unwrap()
+        .unwrap();
+
+    assert!((first_either - 2.4).abs() < 1e-12);
+    assert!((first_rising - 2.4).abs() < 1e-12);
+    assert!((first_falling - 3.0).abs() < 1e-12);
+
+    // 3. locate_all_crossings_into for Either, Rising, Falling + output cap + error check.
+    let mut all_buf = [0.0_f64; 8];
+    let n_all = poly
+        .locate_all_crossings_into(0.0, CrossingDirection::Either, 1e-13, 12, &mut all_buf)
+        .unwrap();
+    assert_eq!(n_all, 3);
+    assert!((all_buf[0] - 2.4).abs() < 1e-12);
+    assert!((all_buf[1] - 3.0).abs() < 1e-12);
+    assert!((all_buf[2] - 3.6).abs() < 1e-12);
+
+    let n_rise = poly
+        .locate_all_crossings_into(0.0, CrossingDirection::Rising, 1e-13, 12, &mut all_buf)
+        .unwrap();
+    assert_eq!(n_rise, 2);
+    assert!((all_buf[0] - 2.4).abs() < 1e-12);
+    assert!((all_buf[1] - 3.6).abs() < 1e-12);
+
+    let n_fall = poly
+        .locate_all_crossings_into(0.0, CrossingDirection::Falling, 1e-13, 12, &mut all_buf)
+        .unwrap();
+    assert_eq!(n_fall, 1);
+    assert!((all_buf[0] - 3.0).abs() < 1e-12);
+
+    // Small buffer stops cleanly at out.len() without error.
+    let mut small_buf = [0.0_f64; 2];
+    let n_cap = poly
+        .locate_all_crossings_into(0.0, CrossingDirection::Either, 1e-13, 12, &mut small_buf)
+        .unwrap();
+    assert_eq!(n_cap, 2);
+    assert!((small_buf[0] - 2.4).abs() < 1e-12);
+    assert!((small_buf[1] - 3.0).abs() < 1e-12);
+
+    assert_eq!(
+        poly.locate_all_crossings_into(0.0, CrossingDirection::Either, 1e-13, 0, &mut all_buf),
+        Err(Error::Shape)
+    );
+
+    // 4. Zero heap allocations across eval_theta_jet, locate_crossing_dir, and locate_all_crossings_into.
+    assert_zero_allocs(
+        "DenseOutputPoly eval_theta_jet + locate_crossing_dir + locate_all_crossings_into",
+        || {
+            let mut buf = [0.0_f64; 4];
+
+            for _ in 0..64 {
+                let v = poly.eval_theta(0.37);
+                let j = poly.eval_theta_jet(0.37);
+                let r = poly
+                    .locate_crossing_dir(0.0, CrossingDirection::Falling, 1e-13)
+                    .unwrap();
+                let n = poly
+                    .locate_all_crossings_into(0.0, CrossingDirection::Either, 1e-13, 12, &mut buf)
+                    .unwrap();
+                black_box((v, j, r, n, buf));
+            }
+        },
+    );
+}
+
+#[test]
+fn trig_curve_update_samples_from_coeffs_eval_shifted_and_eval_jet_zero_alloc() {
+    let period = 2.0_f64;
+    let t0 = 0.25_f64;
+    let w = TAU / period;
+
+    let wave_a = |t: f64| {
+        let u = t - t0;
+        0.5 + 1.2 * (w * u).cos() - 0.7 * (w * u).sin() + 0.35 * (2.0 * w * u).sin()
+    };
+    let wave_b = |t: f64| {
+        let u = t - t0;
+        -0.4 + 0.8 * (w * u).cos() + 1.1 * (2.0 * w * u).cos() - 0.6 * (3.0 * w * u).sin()
+    };
+
+    // Test power-of-2 even (16), odd (17), and non-power-of-2 even (18).
+    for n in [16_usize, 17, 18] {
+        let dt = period / (n as f64);
+        let samples_a: Vec<f64> = (0..n).map(|j| wave_a(t0 + (j as f64) * dt)).collect();
+        let samples_b: Vec<f64> = (0..n).map(|j| wave_b(t0 + (j as f64) * dt)).collect();
+
+        let mut curve = TrigCurve::with_origin(t0, period, &samples_a).unwrap();
+        let ref_b = TrigCurve::with_origin(t0, period, &samples_b).unwrap();
+
+        // 1. update_samples in place performs strictly 0 heap allocations!
+        assert_zero_allocs("TrigCurve::update_samples warm HB loop", || {
+            for _ in 0..16 {
+                curve.update_samples(&samples_b).unwrap();
+                curve.update_samples(&samples_a).unwrap();
+                curve.update_samples(&samples_b).unwrap();
+            }
+        });
+
+        for (got, expected) in curve.coeffs().iter().zip(ref_b.coeffs()) {
+            assert!((got.0 - expected.0).abs() < 1e-14);
+            assert!((got.1 - expected.1).abs() < 1e-14);
+        }
+
+        // Failed update_samples leaves existing coefficients intact.
+        let prev_coeffs = curve.coeffs().to_vec();
+        assert!(matches!(
+            curve.update_samples(&samples_b[..n - 1]),
+            Err(Error::SampleCount { .. })
+        ));
+        assert_eq!(curve.coeffs(), prev_coeffs.as_slice());
+
+        // 2. from_coeffs / from_coeffs_with_origin exact round-trip + zero-alloc update_samples.
+        let mut raw_coeffs = ref_b.coeffs().to_vec();
+        raw_coeffs[0].1 = 42.0; // must be normalized to 0.0
+        if n % 2 == 0 {
+            raw_coeffs[n / 2].1 = -9.0; // must be normalized to 0.0
+        }
+
+        let mut rebuilt = TrigCurve::from_coeffs_with_origin(t0, period, n, raw_coeffs).unwrap();
+        assert_eq!(rebuilt, ref_b);
+
+        assert_zero_allocs("TrigCurve::from_coeffs + update_samples", || {
+            rebuilt.update_samples(&samples_a).unwrap();
+        });
+
+        // 3. eval_shifted exact parity against eval(t + phi / omega0).
+        for &phi in &[0.0, 0.5, -1.25, std::f64::consts::FRAC_PI_2, 3.7 * TAU] {
+            for s in -5..=10 {
+                let t = t0 + 0.19 * (s as f64);
+                let shifted = ref_b.eval_shifted(t, phi);
+                let direct = ref_b.eval(t + phi / w);
+
+                assert!(
+                    (shifted - direct).abs() < 1e-12,
+                    "N={n} phi={phi} t={t}: shifted={shifted} direct={direct}"
+                );
+            }
+        }
+
+        assert!(ref_b.eval_shifted(0.5, f64::NAN).is_nan());
+
+        // 4. eval_jet exact parity with (eval, deriv, deriv2) and 0 heap allocations.
+        assert_zero_allocs("TrigCurve::eval_jet + eval_shifted", || {
+            for s in -5..=15 {
+                let t = t0 + 0.13 * (s as f64);
+                let (v, dv, d2v) = ref_b.eval_jet(t);
+
+                assert!((v - ref_b.eval(t)).abs() < 1e-13);
+                assert!((dv - ref_b.deriv(t)).abs() < 1e-12);
+                assert!((d2v - ref_b.deriv2(t)).abs() < 1e-11);
+                black_box(ref_b.eval_shifted(t, 0.75));
+            }
+        });
+    }
+
+    // Direct from_coeffs convenience constructor (t0 = 0) + error checks.
+    let c0 = TrigCurve::from_coeffs(period, 4, vec![(1.0, 0.0), (0.5, -0.25), (0.1, 0.0)]).unwrap();
+    assert_eq!(c0.origin(), 0.0);
+    assert!((c0.eval(0.0) - 1.6).abs() < 1e-14);
+    assert!(matches!(
+        TrigCurve::from_coeffs(period, 4, vec![(1.0, 0.0)]),
+        Err(Error::SampleCount { .. })
+    ));
 }

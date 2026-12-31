@@ -49,7 +49,7 @@ pub use chebyshev::ChebyshevCurve;
 pub use complex::{ComplexCurve, ComplexInterpolation};
 pub use cubic::{clamp_hermite_slopes, hermite, makima_slopes, pchip_slopes};
 pub use curve::{Curve, Segment};
-pub use dense_output::DenseOutputPoly;
+pub use dense_output::{CrossingDirection, DenseOutputPoly};
 pub use gp::{
     FidelityObservations, GaussianProcess, GpFitOptions, GpKernel, GpLmlGradient, GpPrediction,
     GpPredictionWithGradient, GpWorkspace, GradientEnhancedGp, MultiFidelityFitOptions,

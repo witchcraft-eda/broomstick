@@ -9,18 +9,20 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use broomstick_core::Float;
-use broomstick_core::smooth::smooth_exp_lim;
+use broomstick_core::smooth::{smooth_abs, smooth_clamp, smooth_exp_lim, smooth_max, smooth_min};
 use broomstick_differentiation::{
-    CompiledBatchWorkspace, CompiledDualBatchWorkspace, CompiledError, CompiledTapeRef,
-    CompiledWorkspace, DenseLinearSolver, DenseLu, Dual, DualBatch, GraphBuilder, ImplicitError,
-    ImplicitWorkspace, Instruction, OpCode, RevVar, ReverseTape, TapeNode, implicit_jacobian_into,
-    implicit_jvp_dual_into, implicit_jvp_into, implicit_vjp_into, implicit_vjp_tape_into,
+    CompiledBatchWorkspace, CompiledDualBatchWorkspace, CompiledError, CompiledTape,
+    CompiledTapeRef, CompiledWorkspace, DenseLinearSolver, DenseLu, Dual, DualBatch, GraphBuilder,
+    ImplicitError, ImplicitWorkspace, Instruction, OpCode, RevVar, ReverseTape, TapeNode,
+    implicit_jacobian_into, implicit_jvp_dual_into, implicit_jvp_into, implicit_vjp_into,
+    implicit_vjp_tape_into,
 };
 
 struct CountingAlloc;
 
 thread_local! {
     static THREAD_ALLOCS: Cell<usize> = const { Cell::new(0) };
+    static THREAD_ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
 }
 
 // SAFETY: delegates directly to `System` allocator while counting allocations
@@ -28,6 +30,7 @@ thread_local! {
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get() + 1));
+        let _ = THREAD_ALLOC_BYTES.try_with(|b| b.set(b.get() + layout.size()));
         // SAFETY: forwards to global `System` allocator with identical layout.
         unsafe { System.alloc(layout) }
     }
@@ -39,6 +42,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let _ = THREAD_ALLOCS.try_with(|c| c.set(c.get() + 1));
+        let _ = THREAD_ALLOC_BYTES.try_with(|b| b.set(b.get() + new_size));
         // SAFETY: forwards to global `System` allocator.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -49,6 +53,10 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 
 fn alloc_count() -> usize {
     THREAD_ALLOCS.with(Cell::get)
+}
+
+fn alloc_bytes() -> usize {
+    THREAD_ALLOC_BYTES.with(Cell::get)
 }
 
 /// 2-node nonlinear diode-resistor circuit equilibrium `F(x, p) = 0`:
@@ -1048,4 +1056,428 @@ fn compiled_tape_matches_reverse_tape_and_no_std_ref_validation() {
             limit: 1
         })
     );
+}
+
+#[test]
+fn implicit_workspace_large_dim_o_n_memory_and_zero_allocs() {
+    // 1. ImplicitWorkspace::new(10_000, 100, 0) must allocate ONLY O(n + m) (< 2 MiB, NOT 1.6 GiB!).
+    let n_large = 10_000_usize;
+    let m_large = 100_usize;
+
+    let bytes_before = alloc_bytes();
+    let mut ws = ImplicitWorkspace::<f64>::new(n_large, m_large, 0);
+    let allocated = alloc_bytes() - bytes_before;
+
+    assert!(
+        allocated < 2 * 1024 * 1024,
+        "ImplicitWorkspace::new(10_000, 100, 0) allocated {allocated} bytes (must be < 2 MiB)"
+    );
+
+    // Diagonal system F_i(x, p) = d_i * x_i - p_{i % m} = 0  =>  dx*_i / dp_j = (1 / d_i) if i % m == j.
+    let diag: Vec<f64> = (0..n_large).map(|i| 2.0 + 0.001 * (i as f64)).collect();
+    let x_bar: Vec<f64> = (0..n_large).map(|i| ((i as f64) * 0.17).sin()).collect();
+    let p_dot: Vec<f64> = (0..m_large).map(|j| ((j as f64) * 0.31).cos()).collect();
+    let mut out_gp = vec![0.0_f64; m_large];
+    let mut out_xdot = vec![0.0_f64; n_large];
+
+    let before_ops = alloc_count();
+
+    for _ in 0..5 {
+        ws.vjp_into(
+            &x_bar,
+            |rhs, lam| {
+                for i in 0..n_large {
+                    lam[i] = rhs[i] / diag[i];
+                }
+                Ok(())
+            },
+            |lam, gp| {
+                for i in 0..n_large {
+                    gp[i % m_large] -= lam[i];
+                }
+            },
+            &mut out_gp,
+        )
+        .unwrap();
+
+        ws.jvp_into(
+            &p_dot,
+            |dp, out| {
+                for i in 0..n_large {
+                    out[i] = -dp[i % m_large];
+                }
+            },
+            |rhs, xdot| {
+                for i in 0..n_large {
+                    xdot[i] = rhs[i] / diag[i];
+                }
+                Ok(())
+            },
+            &mut out_xdot,
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        alloc_count() - before_ops,
+        0,
+        "vjp_into and jvp_into at n=10_000, m=100 must allocate 0 times"
+    );
+
+    // Verify adjoint identity <x_bar, x_dot> == <g_p, p_dot>.
+    let lhs: f64 = x_bar.iter().zip(&out_xdot).map(|(a, b)| a * b).sum();
+    let rhs: f64 = out_gp.iter().zip(&p_dot).map(|(a, b)| a * b).sum();
+    assert!((lhs - rhs).abs() <= 1e-12 * lhs.abs().max(1.0));
+
+    // 2. Large-dim vjp_tape_into & jvp_dual_into past stack tier (n = 2_000 > 1024) must allocate 0 times!
+    let n_tape = 2_000_usize;
+    let m_tape = 64_usize;
+
+    let bytes_tape_before = alloc_bytes();
+    let mut ws_tape = ImplicitWorkspace::<f64>::new(n_tape, m_tape, n_tape * 8);
+    let tape_ws_bytes = alloc_bytes() - bytes_tape_before;
+
+    assert!(
+        tape_ws_bytes < 2 * 1024 * 1024,
+        "ImplicitWorkspace::new(2_000, 64, 16_000) allocated {tape_ws_bytes} bytes (must be < 2 MiB)"
+    );
+
+    let x_star: Vec<f64> = (0..n_tape).map(|i| 0.5 + 1e-4 * (i as f64)).collect();
+    let p_vec: Vec<f64> = (0..m_tape).map(|j| 1.0 + 0.02 * (j as f64)).collect();
+    let x_bar2: Vec<f64> = (0..n_tape).map(|i| ((i as f64) * 0.23).cos()).collect();
+    let p_dot2: Vec<f64> = (0..m_tape).map(|j| ((j as f64) * 0.41).sin()).collect();
+    let mut gp2 = vec![0.0_f64; m_tape];
+    let mut xdot2 = vec![0.0_f64; n_tape];
+
+    let before_large_ad = alloc_count();
+
+    for _ in 0..4 {
+        ws_tape
+            .vjp_tape_into(
+                &x_star,
+                &p_vec,
+                &x_bar2,
+                |_tape, x, p, out| {
+                    for i in 0..n_tape {
+                        let pj = p[i % m_tape];
+                        out[i] = x[i] * 3.0 - pj * pj;
+                    }
+                },
+                |rhs, lam| {
+                    for i in 0..n_tape {
+                        lam[i] = rhs[i] / 3.0;
+                    }
+                    Ok(())
+                },
+                &mut gp2,
+            )
+            .unwrap();
+
+        ws_tape
+            .jvp_dual_into(
+                &x_star,
+                &p_vec,
+                &p_dot2,
+                |x, p, out| {
+                    for i in 0..n_tape {
+                        let pj = p[i % m_tape];
+                        out[i] = x[i] * 3.0 - pj * pj;
+                    }
+                },
+                |rhs, xdot| {
+                    for i in 0..n_tape {
+                        xdot[i] = rhs[i] / 3.0;
+                    }
+                    Ok(())
+                },
+                &mut xdot2,
+            )
+            .unwrap();
+    }
+
+    assert_eq!(
+        alloc_count() - before_large_ad,
+        0,
+        "vjp_tape_into and jvp_dual_into at n=2_000 (> 1024) must allocate 0 times"
+    );
+
+    let lhs2: f64 = x_bar2.iter().zip(&xdot2).map(|(a, b)| a * b).sum();
+    let rhs2: f64 = gp2.iter().zip(&p_dot2).map(|(a, b)| a * b).sum();
+    assert!((lhs2 - rhs2).abs() <= 1e-11 * lhs2.abs().max(1.0));
+
+    // 3. ImplicitWorkspace::with_dense_solver executes implicit_jacobian_into with 0 allocs on the FIRST call!
+    let p_diode = [3.3_f64, 100.0, 220.0, 1.0e-9, 0.02585];
+    let x_diode = solve_diode_network(&p_diode);
+    let mut dense_ws = ImplicitWorkspace::<f64>::with_dense_solver(2, 5, 128);
+    let mut sens = [0.0_f64; 10];
+
+    let before_dense = alloc_count();
+    implicit_jacobian_into(
+        &x_diode,
+        &p_diode,
+        diode_network_residual_dual,
+        &mut dense_ws,
+        &mut sens,
+    )
+    .unwrap();
+    assert_eq!(
+        alloc_count() - before_dense,
+        0,
+        "with_dense_solver must allow 0-alloc first call to implicit_jacobian_into"
+    );
+}
+
+#[test]
+fn compiled_tape_extended_spice_ops_symbolic_select_and_serde() {
+    let gb = GraphBuilder::<f64>::new();
+    let x = gb.input();
+    let y = gb.input();
+    let z = gb.input();
+
+    let c_lo = gb.constant(-0.2);
+    let c_hi = gb.constant(0.6);
+
+    // Exercise every new SPICE/Verilog-A opcode and symbolic selection helper!
+    let pow_h = (x + 2.0).powf(y * 0.5 + 1.5) + x.hypot(y) + y.atan2(x + 2.0);
+    let inv_hyp = x.asinh() + (y.abs() + 1.5).acosh() + (z * 0.5).atanh() + (x + 2.5).log10();
+    let discrete = (x * 3.1).floor()
+        + (y * 2.7).ceil()
+        + (z * 4.2).trunc()
+        + (x * 2.3).round()
+        + (y + 0.1).signum();
+    let clamped = x.clamp(c_lo, c_hi);
+    let sel_ge = x.select_ge(y, x * 2.0 + z, y * 3.0 - z);
+    let sel_lt = z.select_lt(y, z + 1.0, y - 1.0);
+    let sel_le = x.select_le(z, x * z, x + z);
+    let sel_gt = y.select_gt(z, y * 0.5, z * 0.5);
+    let smooth_all = x.smooth_abs(0.05)
+        + x.smooth_max(y, 0.08)
+        + y.smooth_min(z, 0.08)
+        + x.smooth_clamp(c_lo, c_hi, 0.04)
+        + z.smooth_clamp_const(-0.3, 0.5, 0.06);
+
+    let out0 = pow_h + inv_hyp + clamped + smooth_all;
+    let out1 = discrete + sel_ge + sel_lt + sel_le + sel_gt;
+
+    let tape = gb.compile(&[out0, out1]).unwrap();
+
+    let eval_dual = |xv: Dual<f64>, yv: Dual<f64>, zv: Dual<f64>| -> [Dual<f64>; 2] {
+        let lo = Dual::constant(-0.2);
+        let hi = Dual::constant(0.6);
+
+        let pow_h = (xv + 2.0).powf(yv * 0.5 + 1.5) + xv.hypot(yv) + yv.atan2(xv + 2.0);
+        let abs_y = if yv.value > 0.0 { yv } else { -yv };
+        let inv_hyp = xv.asinh() + (abs_y + 1.5).acosh() + (zv * 0.5).atanh() + (xv + 2.5).log10();
+        let discrete = Dual::<f64>::constant(
+            (xv.value * 3.1).floor()
+                + (yv.value * 2.7).ceil()
+                + (zv.value * 4.2).trunc()
+                + (xv.value * 2.3).round()
+                + (yv.value + 0.1).signum(),
+        );
+        let clamped = if xv.value < lo.value {
+            lo
+        } else if xv.value > hi.value {
+            hi
+        } else {
+            xv
+        };
+        let sel_ge = if xv.value >= yv.value {
+            xv * 2.0 + zv
+        } else {
+            yv * 3.0 - zv
+        };
+        let sel_lt = if zv.value < yv.value {
+            zv + 1.0
+        } else {
+            yv - 1.0
+        };
+        let sel_le = if xv.value <= zv.value {
+            xv * zv
+        } else {
+            xv + zv
+        };
+        let sel_gt = if yv.value > zv.value {
+            yv * 0.5
+        } else {
+            zv * 0.5
+        };
+        let smooth_all = smooth_abs(xv, 0.05)
+            + smooth_max(xv, yv, 0.08)
+            + smooth_min(yv, zv, 0.08)
+            + smooth_clamp(xv, lo, hi, 0.04)
+            + smooth_clamp(zv, Dual::constant(-0.3), Dual::constant(0.5), 0.06);
+
+        [
+            pow_h + inv_hyp + clamped + smooth_all,
+            discrete + sel_ge + sel_lt + sel_le + sel_gt,
+        ]
+    };
+
+    // Cover clamp below/inside/above, tie boundary x == y for select_ge, and signed inputs!
+    let test_points: [[f64; 3]; 4] = [
+        [0.35, 0.35, -0.45], // x == y boundary (select_ge takes true branch!), clamp inside
+        [-0.75, 0.42, 0.65], // clamp below lo, x < y
+        [0.95, -0.55, 0.95], // clamp above hi, x == z boundary (select_le takes true branch!)
+        [-0.10, -0.30, 0.25], // all mixed signs
+    ];
+    let weights = [1.15_f64, -0.85];
+
+    let mut ws = CompiledWorkspace::<f64>::for_tape(&tape);
+    let mut out_fwd = [0.0_f64; 2];
+    let mut out_grad = [0.0_f64; 2];
+    let mut grad = [0.0_f64; 3];
+
+    for pt in &test_points {
+        tape.eval_into(pt, &mut out_fwd, &mut ws).unwrap();
+        tape.eval_and_grad_into(pt, &weights, &mut out_grad, &mut grad, &mut ws)
+            .unwrap();
+
+        let mut exp_out = [0.0_f64; 2];
+        let mut exp_grad = [0.0_f64; 3];
+
+        for dim in 0..3 {
+            let mut seeds = [
+                Dual::constant(pt[0]),
+                Dual::constant(pt[1]),
+                Dual::constant(pt[2]),
+            ];
+            seeds[dim].tangent = 1.0;
+
+            let res = eval_dual(seeds[0], seeds[1], seeds[2]);
+
+            if dim == 0 {
+                exp_out = [res[0].value, res[1].value];
+            }
+
+            exp_grad[dim] = weights[0] * res[0].tangent + weights[1] * res[1].tangent;
+        }
+
+        for r in 0..2 {
+            let tol = 1e-12 * exp_out[r].abs().max(1.0);
+            assert!((out_fwd[r] - exp_out[r]).abs() <= tol);
+            assert!((out_grad[r] - exp_out[r]).abs() <= tol);
+        }
+
+        for d in 0..3 {
+            let tol = 1e-12 * exp_grad[d].abs().max(1.0);
+            assert!(
+                (grad[d] - exp_grad[d]).abs() <= tol,
+                "extended op grad[{d}] mismatch at {pt:?}: got={} expected={}",
+                grad[d],
+                exp_grad[d]
+            );
+        }
+    }
+
+    // Verify DualBatch<f64, 4> and SIMD [f64; 4] parity + zero warm allocations!
+    let mut db_ws = CompiledDualBatchWorkspace::<f64, 4>::for_tape(&tape);
+    let pt = test_points[0];
+    let db_in = [
+        DualBatch::<f64, 4>::new(pt[0], [1.0, 0.0, 0.0, -0.4]),
+        DualBatch::<f64, 4>::new(pt[1], [0.0, 1.0, 0.0, 0.6]),
+        DualBatch::<f64, 4>::new(pt[2], [0.0, 0.0, 1.0, 0.2]),
+    ];
+    let mut db_out = [DualBatch::<f64, 4>::constant(0.0); 2];
+    tape.eval_dual_batch_into(&db_in, &mut db_out, &mut db_ws)
+        .unwrap();
+
+    for lane in 0..4 {
+        let res = eval_dual(
+            Dual::new(db_in[0].value, db_in[0].tangents[lane]),
+            Dual::new(db_in[1].value, db_in[1].tangents[lane]),
+            Dual::new(db_in[2].value, db_in[2].tangents[lane]),
+        );
+
+        for r in 0..2 {
+            assert!((db_out[r].value - res[r].value).abs() <= 1e-12 * res[r].value.abs().max(1.0));
+            assert!(
+                (db_out[r].tangents[lane] - res[r].tangent).abs()
+                    <= 1e-12 * res[r].tangent.abs().max(1.0)
+            );
+        }
+    }
+
+    let mut simd_ws = CompiledBatchWorkspace::<f64, 4>::for_tape(&tape);
+    let simd_in: [[f64; 4]; 3] = [
+        [
+            test_points[0][0],
+            test_points[1][0],
+            test_points[2][0],
+            test_points[3][0],
+        ],
+        [
+            test_points[0][1],
+            test_points[1][1],
+            test_points[2][1],
+            test_points[3][1],
+        ],
+        [
+            test_points[0][2],
+            test_points[1][2],
+            test_points[2][2],
+            test_points[3][2],
+        ],
+    ];
+    let mut simd_out = [[0.0_f64; 4]; 2];
+    tape.eval_batch_simd_into(&simd_in, &mut simd_out, &mut simd_ws)
+        .unwrap();
+
+    for (lane, pt) in test_points.iter().enumerate() {
+        let mut s_out = [0.0_f64; 2];
+        tape.eval_into(pt, &mut s_out, &mut ws).unwrap();
+
+        for r in 0..2 {
+            assert!((simd_out[r][lane] - s_out[r]).abs() <= 1e-13 * s_out[r].abs().max(1.0));
+        }
+    }
+
+    let before_warm = alloc_count();
+
+    for _ in 0..20 {
+        tape.eval_into(&pt, &mut out_fwd, &mut ws).unwrap();
+        tape.eval_and_grad_into(&pt, &weights, &mut out_grad, &mut grad, &mut ws)
+            .unwrap();
+        tape.eval_dual_batch_into(&db_in, &mut db_out, &mut db_ws)
+            .unwrap();
+        tape.eval_batch_simd_into(&simd_in, &mut simd_out, &mut simd_ws)
+            .unwrap();
+    }
+
+    assert_eq!(alloc_count() - before_warm, 0);
+
+    // Verify serde round-trip + invalid-graph rejection on deserialization!
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_string(&tape).unwrap();
+        let restored: CompiledTape<f64> = serde_json::from_str(&json).unwrap();
+        assert_eq!(tape, restored);
+
+        let mut out_rt = [0.0_f64; 2];
+        let mut grad_rt = [0.0_f64; 3];
+        restored
+            .eval_and_grad_into(&pt, &weights, &mut out_rt, &mut grad_rt, &mut ws)
+            .unwrap();
+
+        assert_eq!(out_rt, out_grad);
+        assert_eq!(grad_rt, grad);
+
+        // Direct OpCode and Instruction round-trip.
+        let inst = Instruction::new(OpCode::SmoothClamp, 0, 1, 0);
+        let inst_json = serde_json::to_string(&inst).unwrap();
+        let inst_rt: Instruction = serde_json::from_str(&inst_json).unwrap();
+        assert_eq!(inst, inst_rt);
+
+        // Corrupted DAG (self-reference) must fail deserialization validation instead of panicking!
+        let bad_cycle = r#"{"num_inputs":1,"instructions":[{"op":"Input","a":0,"b":0,"c":0},{"op":"Add","a":0,"b":1,"c":0}],"constants":[],"outputs":[1]}"#;
+        assert!(serde_json::from_str::<CompiledTape<f64>>(bad_cycle).is_err());
+
+        // Corrupted SmoothClamp (fewer than 3 constants at offset b) must fail validation!
+        let bad_smooth_clamp = r#"{"num_inputs":1,"instructions":[{"op":"Input","a":0,"b":0,"c":0},{"op":"SmoothClamp","a":0,"b":0,"c":0}],"constants":[0.0,1.0],"outputs":[1]}"#;
+        assert!(serde_json::from_str::<CompiledTape<f64>>(bad_smooth_clamp).is_err());
+
+        // Out-of-bounds output index must fail validation!
+        let bad_out = r#"{"num_inputs":1,"instructions":[{"op":"Input","a":0,"b":0,"c":0}],"constants":[],"outputs":[5]}"#;
+        assert!(serde_json::from_str::<CompiledTape<f64>>(bad_out).is_err());
+    }
 }

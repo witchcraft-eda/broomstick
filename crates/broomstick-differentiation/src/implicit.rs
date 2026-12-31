@@ -1051,6 +1051,13 @@ pub fn implicit_jvp_dual_into<F: Float>(
 
 /// Pre-allocated workspace for zero-warm-allocation Implicit Function Theorem
 /// VJP, JVP, and full sensitivity Jacobian evaluation.
+///
+/// [`ImplicitWorkspace::new`] allocates **only $O(n + m)$** vector and tape
+/// scratch buffers so callers pairing `vjp_into` / `jvp_into` / `vjp_tape_into`
+/// / `jvp_dual_into` with an external sparse linear solver never pay an
+/// $O(n^2)$ dense Jacobian or LU memory tax. Use
+/// [`ImplicitWorkspace::with_dense_solver`] when calling
+/// [`implicit_jacobian_into`] with zero first-call allocations.
 #[cfg(feature = "alloc")]
 pub struct ImplicitWorkspace<F: 'static> {
     rhs: Vec<F>,
@@ -1060,48 +1067,78 @@ pub struct ImplicitWorkspace<F: 'static> {
     x_dual: Vec<Dual<F>>,
     p_dual: Vec<Dual<F>>,
     f_dual: Vec<Dual<F>>,
+    x_vars: Vec<RevVar<'static, 'static, F>>,
+    p_vars: Vec<RevVar<'static, 'static, F>>,
+    f_vars: Vec<RevVar<'static, 'static, F>>,
     adjoints: Vec<F>,
     tape: ReverseTape<'static, F>,
-    solver: DenseLinearSolver<F>,
+    solver: Option<DenseLinearSolver<F>>,
+}
+
+#[cfg(feature = "alloc")]
+#[inline]
+fn recycle_rev_vec<'a, 'b, F: 'static>(
+    mut v: Vec<RevVar<'a, 'static, F>>,
+) -> Vec<RevVar<'b, 'static, F>> {
+    v.clear();
+    v.into_iter().map(|_| unreachable!()).collect()
 }
 
 #[cfg(feature = "alloc")]
 impl<F: Float> ImplicitWorkspace<F> {
-    /// Allocate workspace buffers sized for `state_dim` state variables,
-    /// `param_dim` parameters, and `tape_capacity` reverse-mode tape nodes.
+    /// Allocate $O(n + m)$ workspace buffers sized for `state_dim` state
+    /// variables, `param_dim` parameters, and `tape_capacity` reverse-mode tape
+    /// nodes.
+    ///
+    /// Dense $O(n^2)$ Jacobian and LU buffers are **not** allocated by `new`;
+    /// they remain empty unless [`Self::with_dense_solver`] is used or
+    /// [`implicit_jacobian_into`] lazily initializes them.
     #[must_use]
     pub fn new(state_dim: usize, param_dim: usize, tape_capacity: usize) -> Self {
+        let (x_vars, p_vars, f_vars) = if tape_capacity > 0 {
+            (
+                Vec::with_capacity(state_dim),
+                Vec::with_capacity(param_dim),
+                Vec::with_capacity(state_dim),
+            )
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+
         Self {
             rhs: vec![F::ZERO; state_dim],
             lambda: vec![F::ZERO; state_dim],
-            col: vec![F::ZERO; state_dim],
-            jac_x: vec![F::ZERO; state_dim.saturating_mul(state_dim)],
+            col: Vec::new(),
+            jac_x: Vec::new(),
             x_dual: vec![Dual::ZERO; state_dim],
             p_dual: vec![Dual::ZERO; param_dim],
             f_dual: vec![Dual::ZERO; state_dim],
+            x_vars,
+            p_vars,
+            f_vars,
             adjoints: vec![F::ZERO; tape_capacity],
             tape: ReverseTape::with_capacity(tape_capacity),
-            solver: DenseLinearSolver::new(state_dim),
+            solver: None,
         }
     }
 
-    fn ensure_dims(&mut self, n: usize, m: usize) {
+    /// Allocate a full workspace including pre-allocated $O(n^2)$ dense
+    /// Jacobian and [`DenseLinearSolver`] buffers so [`implicit_jacobian_into`]
+    /// executes with zero heap allocations from the very first call.
+    #[must_use]
+    pub fn with_dense_solver(state_dim: usize, param_dim: usize, tape_capacity: usize) -> Self {
+        let mut ws = Self::new(state_dim, param_dim, tape_capacity);
+        ws.ensure_dense_dims(state_dim);
+        ws
+    }
+
+    fn ensure_linear_dims(&mut self, n: usize, m: usize) {
         if self.rhs.len() < n {
             self.rhs.resize(n, F::ZERO);
         }
 
         if self.lambda.len() < n {
             self.lambda.resize(n, F::ZERO);
-        }
-
-        if self.col.len() < n {
-            self.col.resize(n, F::ZERO);
-        }
-
-        let nn = n.saturating_mul(n);
-
-        if self.jac_x.len() < nn {
-            self.jac_x.resize(nn, F::ZERO);
         }
 
         if self.x_dual.len() < n {
@@ -1117,6 +1154,22 @@ impl<F: Float> ImplicitWorkspace<F> {
         }
     }
 
+    fn ensure_dense_dims(&mut self, n: usize) {
+        if self.col.len() < n {
+            self.col.resize(n, F::ZERO);
+        }
+
+        let nn = n.saturating_mul(n);
+
+        if self.jac_x.len() < nn {
+            self.jac_x.resize(nn, F::ZERO);
+        }
+
+        if self.solver.is_none() {
+            self.solver = Some(DenseLinearSolver::new(n));
+        }
+    }
+
     /// Reusable scratch-backed [`implicit_vjp_into`] with zero warm heap allocations.
     ///
     /// # Errors
@@ -1129,7 +1182,15 @@ impl<F: Float> ImplicitWorkspace<F> {
         vjp_p: impl FnMut(&[F], &mut [F]),
         out_gp: &mut [F],
     ) -> Result<(), ImplicitError> {
-        self.ensure_dims(x_bar.len(), out_gp.len());
+        let n = x_bar.len();
+
+        if self.rhs.len() < n {
+            self.rhs.resize(n, F::ZERO);
+        }
+
+        if self.lambda.len() < n {
+            self.lambda.resize(n, F::ZERO);
+        }
 
         implicit_vjp_into(
             x_bar,
@@ -1153,13 +1214,18 @@ impl<F: Float> ImplicitWorkspace<F> {
         solve_fwd: impl FnMut(&[F], &mut [F]) -> Result<(), ImplicitError>,
         out_x_dot: &mut [F],
     ) -> Result<(), ImplicitError> {
-        self.ensure_dims(out_x_dot.len(), p_dot.len());
+        let n = out_x_dot.len();
+
+        if self.rhs.len() < n {
+            self.rhs.resize(n, F::ZERO);
+        }
 
         implicit_jvp_into(p_dot, jvp_p, solve_fwd, &mut self.rhs, out_x_dot)
     }
 
     /// Reusable scratch-backed [`implicit_vjp_tape_into`] using the workspace's
-    /// internal [`ReverseTape`] and adjoint buffer (zero heap allocations on warm calls).
+    /// internal [`ReverseTape`], variable buffers, and adjoint buffer (zero heap
+    /// allocations on warm calls at **any** dimension, including `max(n, m) > 1024`).
     ///
     /// # Errors
     ///
@@ -1169,7 +1235,7 @@ impl<F: Float> ImplicitWorkspace<F> {
         x_star: &[F],
         p: &[F],
         x_bar: &[F],
-        residual: impl for<'t> FnMut(
+        #[allow(unused_mut)] mut residual: impl for<'t> FnMut(
             &'t ReverseTape<'static, F>,
             &[RevVar<'t, 'static, F>],
             &[RevVar<'t, 'static, F>],
@@ -1204,7 +1270,7 @@ impl<F: Float> ImplicitWorkspace<F> {
             return Ok(());
         }
 
-        self.ensure_dims(n, m);
+        self.ensure_linear_dims(n, m);
 
         for i in 0..n {
             self.rhs[i] = -x_bar[i];
@@ -1217,15 +1283,87 @@ impl<F: Float> ImplicitWorkspace<F> {
             return Err(ImplicitError::NonFinite);
         }
 
-        dispatch_vjp_tape(
-            &self.tape,
-            x_star,
-            p,
-            &self.lambda[..n],
-            residual,
-            &mut self.adjoints,
-            out_gp,
-        )?;
+        self.tape.reset();
+
+        let mut x_vars = recycle_rev_vec(core::mem::take(&mut self.x_vars));
+        let mut p_vars = recycle_rev_vec(core::mem::take(&mut self.p_vars));
+        let mut f_vars = recycle_rev_vec(core::mem::take(&mut self.f_vars));
+
+        if x_vars.capacity() < n {
+            x_vars.reserve(n - x_vars.capacity());
+        }
+
+        if p_vars.capacity() < m {
+            p_vars.reserve(m - p_vars.capacity());
+        }
+
+        if f_vars.capacity() < n {
+            f_vars.reserve(n - f_vars.capacity());
+        }
+
+        let tape = &self.tape;
+        let placeholder = tape.constant(F::ZERO);
+
+        for &xv in x_star {
+            x_vars.push(tape.constant(xv));
+        }
+
+        for &pv in p {
+            p_vars.push(tape.var(pv));
+        }
+
+        f_vars.resize(n, placeholder);
+
+        residual(tape, &x_vars, &p_vars, &mut f_vars);
+
+        let sweep_res = (|| -> Result<(), ImplicitError> {
+            if tape.overflowed() {
+                return Err(ImplicitError::Reverse(ReverseError::CapacityExceeded {
+                    capacity: tape.capacity(),
+                }));
+            }
+
+            let len = tape.len();
+            let active_adj = self.adjoints.ensure_and_slice(len)?;
+            active_adj.fill(F::ZERO);
+
+            for i in 0..n {
+                let fid = f_vars[i].id();
+
+                if fid >= len {
+                    return Err(ImplicitError::Reverse(ReverseError::InvalidVariable {
+                        id: fid,
+                        len,
+                    }));
+                }
+
+                active_adj[fid] += self.lambda[i];
+            }
+
+            tape.propagate_adjoints(active_adj)?;
+
+            for j in 0..m {
+                let pid = p_vars[j].id();
+
+                if pid >= len {
+                    return Err(ImplicitError::Reverse(ReverseError::InvalidVariable {
+                        id: pid,
+                        len,
+                    }));
+                }
+
+                out_gp[j] = active_adj[pid];
+            }
+
+            Ok(())
+        })();
+
+        // Always recycle buffers back into `self` to preserve capacity across errors.
+        self.x_vars = recycle_rev_vec(x_vars);
+        self.p_vars = recycle_rev_vec(p_vars);
+        self.f_vars = recycle_rev_vec(f_vars);
+
+        sweep_res?;
 
         if !all_finite(out_gp) {
             return Err(ImplicitError::NonFinite);
@@ -1273,7 +1411,7 @@ impl<F: Float> ImplicitWorkspace<F> {
             return Ok(());
         }
 
-        self.ensure_dims(n, m);
+        self.ensure_linear_dims(n, m);
 
         for i in 0..n {
             self.x_dual[i] = Dual::constant(x_star[i]);
@@ -1310,7 +1448,8 @@ impl<F: Float> ImplicitWorkspace<F> {
 /// $S = \frac{\partial x^*}{\partial p} \in \mathbb{R}^{n \times m}$ in row-major
 /// order (`out_sens[i * m + j] = ∂x*_i / ∂p_j`) using a single LU factorization
 /// of $\frac{\partial F}{\partial x}$ and [`Dual<F>`] forward sweeps, with
-/// **zero heap allocations** on warm calls of `ws`.
+/// **zero heap allocations** on warm calls of `ws` (and zero first-call
+/// allocations when constructed via [`ImplicitWorkspace::with_dense_solver`]).
 ///
 /// # Errors
 ///
@@ -1347,7 +1486,8 @@ pub fn implicit_jacobian_into<F: Float>(
         return Ok(());
     }
 
-    ws.ensure_dims(n, m);
+    ws.ensure_linear_dims(n, m);
+    ws.ensure_dense_dims(n);
 
     for i in 0..n {
         ws.x_dual[i] = Dual::constant(x_star[i]);
@@ -1377,7 +1517,8 @@ pub fn implicit_jacobian_into<F: Float>(
     }
 
     // 2. Factorize J_x once.
-    ws.solver.factorize(&ws.jac_x[..nn], n)?;
+    let solver = ws.solver.get_or_insert_with(|| DenseLinearSolver::new(n));
+    solver.factorize(&ws.jac_x[..nn], n)?;
 
     // 3. Solve J_x * (∂x* / ∂p_j) = -(∂F / ∂p_j) for each parameter column j.
     for j in 0..m {
@@ -1395,7 +1536,7 @@ pub fn implicit_jacobian_into<F: Float>(
             ws.rhs[row] = -entry;
         }
 
-        ws.solver.solve_into(&ws.rhs[..n], &mut ws.col[..n])?;
+        solver.solve_into(&ws.rhs[..n], &mut ws.col[..n])?;
 
         for row in 0..n {
             out_sens[row * m + j] = ws.col[row];

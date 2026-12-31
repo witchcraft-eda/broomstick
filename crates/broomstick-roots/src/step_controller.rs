@@ -157,6 +157,25 @@ pub struct StepControllerConfig {
     /// Fallback step-cutback ratio when a step is rejected externally with
     /// non-finite or `<= 1.0` error norm (default `0.5`).
     pub reject_fallback: f64,
+    /// Optional ratio deadband `(lo, hi)` (`0 < lo <= 1 <= hi`): when the raw
+    /// step ratio falls inside `[lo, hi]`, hold the step size constant
+    /// (`ratio = 1.0`) so cached LU factorizations remain valid (default `None`).
+    pub hold_band: Option<(f64, f64)>,
+    /// Acceptance error threshold (default `1.0`; e.g. `1.35` for SPICE3
+    /// `CKTtrunc` hysteresis).
+    pub accept_tol: f64,
+    /// Optional `h_max` snap threshold `(ratio_thresh, err_thresh)`: when an
+    /// accepted non-post-rejection proposal satisfies
+    /// `proposed >= ratio_thresh * h_max && err_norm <= err_thresh` (with
+    /// finite `h_max`), snap cleanly to `h_max` (default `None`).
+    pub snap_to_h_max: Option<(f64, f64)>,
+    /// Maximum step-growth ratio on the first accepted step immediately
+    /// following a rejection (default `1.0`; e.g. `1.15`).
+    pub post_reject_max_ratio: f64,
+    /// Optional proactive-shrink guard threshold `guard >= 0`: when
+    /// `err_norm < guard`, prevent PI/PID/predictive derivative terms from
+    /// shrinking the proposed ratio below `1.0` (default `None`).
+    pub proactive_shrink_guard: Option<f64>,
 }
 
 impl Default for StepControllerConfig {
@@ -171,6 +190,11 @@ impl Default for StepControllerConfig {
             h_max: f64::INFINITY,
             smooth_kappa: None,
             reject_fallback: 0.5,
+            hold_band: None,
+            accept_tol: 1.0,
+            snap_to_h_max: None,
+            post_reject_max_ratio: 1.0,
+            proactive_shrink_guard: None,
         }
     }
 }
@@ -190,6 +214,11 @@ impl StepControllerConfig {
             h_max: f64::INFINITY,
             smooth_kappa: None,
             reject_fallback: 0.5,
+            hold_band: None,
+            accept_tol: 1.0,
+            snap_to_h_max: None,
+            post_reject_max_ratio: 1.0,
+            proactive_shrink_guard: None,
         }
     }
 
@@ -259,6 +288,74 @@ impl StepControllerConfig {
         self
     }
 
+    /// Enable a constant-step ratio deadband `[lo, hi]` (`0 < lo <= 1 <= hi`)
+    /// clamping any raw ratio inside `[lo, hi]` to `1.0`.
+    #[inline]
+    #[must_use]
+    pub const fn with_hold_band(mut self, lo: f64, hi: f64) -> Self {
+        self.hold_band = Some((lo, hi));
+        self
+    }
+
+    /// Disable the constant-step ratio hold band.
+    #[inline]
+    #[must_use]
+    pub const fn without_hold_band(mut self) -> Self {
+        self.hold_band = None;
+        self
+    }
+
+    /// Set the error-norm acceptance tolerance (`> 0`, default `1.0`).
+    #[inline]
+    #[must_use]
+    pub const fn with_accept_tol(mut self, accept_tol: f64) -> Self {
+        self.accept_tol = accept_tol;
+        self
+    }
+
+    /// Enable snapping proposed steps to `h_max` when
+    /// `proposed >= ratio_thresh * h_max && err_norm <= err_thresh`.
+    #[inline]
+    #[must_use]
+    pub const fn with_snap_to_h_max(mut self, ratio_thresh: f64, err_thresh: f64) -> Self {
+        self.snap_to_h_max = Some((ratio_thresh, err_thresh));
+        self
+    }
+
+    /// Disable snapping to `h_max`.
+    #[inline]
+    #[must_use]
+    pub const fn without_snap_to_h_max(mut self) -> Self {
+        self.snap_to_h_max = None;
+        self
+    }
+
+    /// Set the post-rejection growth ceiling on the first accepted step after a
+    /// rejection (`> 0`, default `1.0`).
+    #[inline]
+    #[must_use]
+    pub const fn with_post_reject_max_ratio(mut self, max_ratio: f64) -> Self {
+        self.post_reject_max_ratio = max_ratio;
+        self
+    }
+
+    /// Prevent PI/PID/predictive derivative terms from shrinking `ratio < 1.0`
+    /// whenever `err_norm < guard`.
+    #[inline]
+    #[must_use]
+    pub const fn with_proactive_shrink_guard(mut self, guard: f64) -> Self {
+        self.proactive_shrink_guard = Some(guard);
+        self
+    }
+
+    /// Disable the proactive-shrink guard.
+    #[inline]
+    #[must_use]
+    pub const fn without_proactive_shrink_guard(mut self) -> Self {
+        self.proactive_shrink_guard = None;
+        self
+    }
+
     /// Validate all configuration parameters.
     ///
     /// # Errors
@@ -276,6 +373,8 @@ impl StepControllerConfig {
             || !self.h_min.is_finite()
             || self.h_max.is_nan()
             || !self.reject_fallback.is_finite()
+            || !self.accept_tol.is_finite()
+            || !self.post_reject_max_ratio.is_finite()
         {
             return Err(Error::InvalidTolerance);
         }
@@ -290,12 +389,36 @@ impl StepControllerConfig {
             || self.h_max < self.h_min
             || self.reject_fallback <= 0.0
             || self.reject_fallback >= 1.0
+            || self.accept_tol <= 0.0
+            || self.post_reject_max_ratio <= 0.0
         {
             return Err(Error::InvalidTolerance);
         }
 
         if let Some(kappa) = self.smooth_kappa
             && (!kappa.is_finite() || kappa <= 0.0)
+        {
+            return Err(Error::InvalidTolerance);
+        }
+
+        if let Some((lo, hi)) = self.hold_band
+            && (!lo.is_finite() || !hi.is_finite() || lo <= 0.0 || lo > 1.0 || hi < 1.0)
+        {
+            return Err(Error::InvalidTolerance);
+        }
+
+        if let Some((ratio_thresh, err_thresh)) = self.snap_to_h_max
+            && (!ratio_thresh.is_finite()
+                || !err_thresh.is_finite()
+                || ratio_thresh <= 0.0
+                || ratio_thresh > 1.0
+                || err_thresh < 0.0)
+        {
+            return Err(Error::InvalidTolerance);
+        }
+
+        if let Some(guard) = self.proactive_shrink_guard
+            && (!guard.is_finite() || guard < 0.0)
         {
             return Err(Error::InvalidTolerance);
         }
@@ -320,7 +443,8 @@ impl StepControllerConfig {
 pub struct StepDecision {
     /// Proposed next step size $h_{\text{next}}$, clamped to `[h_min, h_max]`.
     pub next_h: f64,
-    /// Whether the current trial step is accepted (`accepted && err_norm <= 1.0`).
+    /// Whether the current trial step is accepted
+    /// (`accepted && err_norm <= config.accept_tol`).
     pub accepted: bool,
     /// Applied step-size multiplier `next_h / h`.
     pub ratio: f64,
@@ -368,6 +492,43 @@ impl StepController {
         &self.config
     }
 
+    /// Dynamically update the estimator order $p \ge 1$ ($k = p + 1$) for
+    /// variable-order integrators (e.g. BDF1/BDF2/TR-BDF2) without resetting
+    /// filter history.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidTolerance`] if `order == 0`.
+    #[inline]
+    pub fn set_order(&mut self, order: usize) -> Result<(), Error> {
+        if order == 0 {
+            return Err(Error::InvalidTolerance);
+        }
+
+        self.config.order = order;
+
+        Ok(())
+    }
+
+    /// Dynamically update the absolute step-size bounds `(h_min, h_max)` (e.g.
+    /// for Verilog-A `$bound_step` constraints) without resetting history.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidTolerance`] if `h_min` is non-finite or `<= 0.0`,
+    /// `h_max` is `NaN`, or `h_max < h_min`.
+    #[inline]
+    pub fn set_step_bounds(&mut self, h_min: f64, h_max: f64) -> Result<(), Error> {
+        if !h_min.is_finite() || h_max.is_nan() || h_min <= 0.0 || h_max < h_min {
+            return Err(Error::InvalidTolerance);
+        }
+
+        self.config.h_min = h_min;
+        self.config.h_max = h_max;
+
+        Ok(())
+    }
+
     /// Consecutive step-rejection count (`0` after any accepted step).
     #[inline]
     #[must_use]
@@ -409,9 +570,9 @@ impl StepController {
     }
 
     /// Evaluate the digital-filter step controller on a trial step of size
-    /// `h > 0`, scaled error norm `err_norm` (`<= 1.0` meets error tolerance),
-    /// and caller-side acceptance flag `accepted` (pass `false` when an
-    /// implicit Newton solve or domain invariant failed).
+    /// `h > 0`, scaled error norm `err_norm` (`<= config.accept_tol` meets
+    /// acceptance tolerance), and caller-side acceptance flag `accepted` (pass
+    /// `false` when an implicit Newton solve or domain invariant failed).
     ///
     /// Performs strictly zero heap allocations.
     ///
@@ -425,13 +586,78 @@ impl StepController {
         err_norm: f64,
         accepted: bool,
     ) -> Result<StepDecision, Error> {
-        if !h.is_finite() || h <= 0.0 || (err_norm.is_finite() && err_norm < 0.0) {
+        self.propose_inner(h, h, err_norm, self.config.order, accepted)
+    }
+
+    /// Evaluate the digital-filter step controller using an explicit per-step
+    /// estimator `order >= 1` ($k = \text{order} + 1$) without mutating
+    /// `self.config().order`.
+    ///
+    /// Performs strictly zero heap allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidTolerance`] if `order == 0`, or
+    /// [`Error::NonFinite`] if `h` is non-finite or `<= 0.0`, or if `err_norm`
+    /// is negative.
+    pub fn propose_with_order(
+        &mut self,
+        h: f64,
+        err_norm: f64,
+        order: usize,
+        accepted: bool,
+    ) -> Result<StepDecision, Error> {
+        self.propose_inner(h, h, err_norm, order, accepted)
+    }
+
+    /// Breakpoint-safe step proposal for a step whose actual width `h_actual`
+    /// was truncated below the nominal controller step `h_nominal` (e.g. to
+    /// land exactly on a PWL/PULSE source breakpoint or output strobe).
+    ///
+    /// Uses `h_nominal` rather than breakpoint-shortened `h_actual` when
+    /// forming the step-ratio history and updating [`Self::prev_accepted_h`],
+    /// so breakpoint hits never corrupt subsequent `h / h_prev` filter ratios.
+    ///
+    /// Performs strictly zero heap allocations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NonFinite`] if `h_actual` or `h_nominal` is non-finite
+    /// or `<= 0.0`, or if `err_norm` is negative.
+    pub fn propose_truncated(
+        &mut self,
+        h_actual: f64,
+        h_nominal: f64,
+        err_norm: f64,
+        accepted: bool,
+    ) -> Result<StepDecision, Error> {
+        self.propose_inner(h_actual, h_nominal, err_norm, self.config.order, accepted)
+    }
+
+    fn propose_inner(
+        &mut self,
+        h_actual: f64,
+        h_nominal: f64,
+        err_norm: f64,
+        order: usize,
+        accepted: bool,
+    ) -> Result<StepDecision, Error> {
+        if order == 0 {
+            return Err(Error::InvalidTolerance);
+        }
+
+        if !h_actual.is_finite()
+            || h_actual <= 0.0
+            || !h_nominal.is_finite()
+            || h_nominal <= 0.0
+            || (err_norm.is_finite() && err_norm < 0.0)
+        {
             return Err(Error::NonFinite);
         }
 
-        let k = (self.config.order + 1) as f64;
+        let k = (order + 1) as f64;
         let inv_k = 1.0 / k;
-        let is_accepted = accepted && err_norm.is_finite() && err_norm <= 1.0;
+        let is_accepted = accepted && err_norm.is_finite() && err_norm <= self.config.accept_tol;
 
         if !is_accepted {
             self.rejected_streak = self.rejected_streak.saturating_add(1);
@@ -451,8 +677,8 @@ impl StepController {
             };
 
             let bounded_r = raw_cut.clamp(self.config.r_min, reject_cap.max(self.config.r_min));
-            let next_h = (h * bounded_r).clamp(self.config.h_min, self.config.h_max);
-            let actual_ratio = next_h / h;
+            let next_h = (h_actual * bounded_r).clamp(self.config.h_min, self.config.h_max);
+            let actual_ratio = next_h / h_actual;
 
             return Ok(StepDecision {
                 next_h,
@@ -463,7 +689,7 @@ impl StepController {
 
         let e_curr = err_norm.max(1e-16);
         let theta_k = self.config.safety.powf(k);
-        let current_step_ratio = self.prev_accepted_h.map(|h_prev| h / h_prev);
+        let current_step_ratio = self.prev_accepted_h.map(|h_prev| h_nominal / h_prev);
 
         let raw_ratio = if self.just_rejected {
             // Restart cleanly with elementary I control right after a rejection.
@@ -472,20 +698,42 @@ impl StepController {
             self.compute_filter_ratio(e_curr, theta_k, k, current_step_ratio)
         };
 
-        let smoothed = match self.config.smooth_kappa {
-            Some(kappa) => soderlind_smooth_limit(raw_ratio, kappa),
-            None => raw_ratio,
+        let guarded_ratio = match self.config.proactive_shrink_guard {
+            Some(guard) if err_norm < guard && raw_ratio < 1.0 => 1.0,
+            _ => raw_ratio,
+        };
+
+        let held_or_smoothed = if let Some((lo, hi)) = self.config.hold_band
+            && guarded_ratio >= lo
+            && guarded_ratio <= hi
+        {
+            1.0
+        } else {
+            match self.config.smooth_kappa {
+                Some(kappa) => soderlind_smooth_limit(guarded_ratio, kappa),
+                None => guarded_ratio,
+            }
         };
 
         let upper_cap = if self.just_rejected {
-            1.0_f64.min(self.config.r_max)
+            self.config.post_reject_max_ratio.min(self.config.r_max)
         } else {
             self.config.r_max
         };
 
-        let bounded_r = smoothed.clamp(self.config.r_min, upper_cap.max(self.config.r_min));
-        let next_h = (h * bounded_r).clamp(self.config.h_min, self.config.h_max);
-        let actual_ratio = next_h / h;
+        let bounded_r = held_or_smoothed.clamp(self.config.r_min, upper_cap.max(self.config.r_min));
+        let mut next_h = (h_actual * bounded_r).clamp(self.config.h_min, self.config.h_max);
+
+        if let Some((ratio_thresh, err_thresh)) = self.config.snap_to_h_max
+            && self.config.h_max.is_finite()
+            && !self.just_rejected
+            && next_h >= ratio_thresh * self.config.h_max
+            && err_norm <= err_thresh
+        {
+            next_h = self.config.h_max;
+        }
+
+        let actual_ratio = next_h / h_actual;
 
         // Shift filter history registers.
         if self.just_rejected {
@@ -499,7 +747,7 @@ impl StepController {
         }
 
         self.prev_err = Some(e_curr);
-        self.prev_accepted_h = Some(h);
+        self.prev_accepted_h = Some(h_nominal);
         self.rejected_streak = 0;
         self.just_rejected = false;
 

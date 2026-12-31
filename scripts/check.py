@@ -164,7 +164,7 @@ def main():
             "broomstick",
             [
                 "--features",
-                "core,sum,complex,roots,simd,stats,views,differentiation,interval,serde",
+                "core,compress,sum,complex,roots,simd,stats,views,differentiation,interval,serde",
             ],
         ),
         ("broomstick", ["--features", "alloc,full,serde"]),
@@ -177,11 +177,16 @@ def main():
         )
 
     no_std_full_checks = [
+        ("broomstick-compress", []),
+        ("broomstick-compress", ["--features", "alloc,serde"]),
         ("broomstick-core", []),
         ("broomstick-core", ["--features", "alloc,serde"]),
+        ("broomstick-exact", []),
+        ("broomstick-exact", ["--features", "serde"]),
         ("broomstick-sum", []),
         ("broomstick-sum", ["--features", "serde"]),
         ("broomstick-simd", []),
+        ("broomstick-simd", ["--features", "compress"]),
         ("broomstick-stats", []),
         ("broomstick-stats", ["--features", "alloc,serde"]),
         ("broomstick-complex", []),
@@ -210,7 +215,9 @@ def main():
         "",
         *features,
         "serde",
+        "compress,serde",
         "core,serde",
+        "exact,serde",
         "sum,serde",
         "complex,serde",
         "differentiation,serde",

@@ -1073,3 +1073,53 @@ fn broomstick_exact_all_ops_perform_zero_heap_allocations() {
         let _ = black_box(x.atanh());
     });
 }
+
+#[test]
+fn quad_double_branchless_real_60_digit_and_zero_alloc() {
+    use broomstick_core::{BranchlessReal, DoubleDouble};
+
+    fn compact_branchless_kernel<T: BranchlessReal>(x: T, y: T) -> T {
+        let eps = 1.0e-3;
+        let c = x.smooth_clamp(x.constant_like(-2.0), x.constant_like(2.0), eps);
+        let (sp, sig) = c.softplus_sigmoid();
+        let (le, led) = (c * x.constant_like(4.0)).limexp_with_deriv(3.0);
+        let (s, co) = (y * x.constant_like(0.5)).sin_cos();
+
+        let blend = T::select(
+            x.gt(y),
+            sp * sig + le * x.constant_like(1.0e-2),
+            led * x.constant_like(1.0e-2),
+        );
+
+        blend + s.smooth_max(co, eps) + (x - y).smooth_abs(eps)
+    }
+
+    let x = 0.75_f64;
+    let y = -0.35_f64;
+
+    let v_dd = compact_branchless_kernel(DoubleDouble::from(x), DoubleDouble::from(y));
+    let v_qd = compact_branchless_kernel(QuadDouble::from(x), QuadDouble::from(y));
+
+    let diff_dd_qd = (v_qd - QuadDouble::from(v_dd)).abs().to_f64();
+    assert!(
+        diff_dd_qd < 1.0e-30,
+        "QuadDouble vs DoubleDouble BranchlessReal mismatch: {diff_dd_qd:e}"
+    );
+
+    // Verify 60-digit exact identity on QuadDouble softplus_sigmoid:
+    // softplus(x) - softplus(-x) == x and sigmoid(x) + sigmoid(-x) == 1.
+    let q = QuadDouble::from(1.25);
+    let (sp_pos, sig_pos) = q.softplus_sigmoid();
+    let (sp_neg, sig_neg) = (-q).softplus_sigmoid();
+
+    assert!(((sp_pos - sp_neg) - q).abs().to_f64() < 1.0e-60);
+    assert!(((sig_pos + sig_neg) - QuadDouble::ONE).abs().to_f64() < 1.0e-60);
+
+    // Verify zero heap allocations through the generic BranchlessReal path.
+    assert_zero_allocs("QuadDouble generic BranchlessReal kernel", || {
+        let _ = black_box(compact_branchless_kernel(
+            QuadDouble::from(x),
+            QuadDouble::from(y),
+        ));
+    });
+}

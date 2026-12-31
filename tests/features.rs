@@ -965,3 +965,156 @@ fn phase6_bs24_facade_integration_and_serde_validation() {
         .is_err()
     );
 }
+
+#[cfg(all(
+    feature = "core",
+    feature = "compress",
+    feature = "exact",
+    feature = "simd",
+    feature = "stats",
+    feature = "roots",
+    feature = "interpolation",
+    feature = "differentiation",
+    feature = "alloc"
+))]
+#[test]
+fn broomstick_0_6_facade_exports_bs35_to_bs38() {
+    use broomstick::compress::{CompressWorkspace, ZfpBlockCodec};
+    use broomstick::core::special::{
+        debye_1, debye_3, dilog, fermi_dirac_1_2, inv_fermi_dirac_1_2,
+    };
+    use broomstick::differentiation::{
+        CompiledWorkspace, Dual, GraphBuilder, ReverseTape, implicit_jvp_into,
+    };
+    use broomstick::exact::{I256, QuadDouble, orient2d_exact};
+    use broomstick::interpolation::{
+        Axis, Boundary, DenseOutputPoly, MonotoneBicubicGrid, TrigCurve,
+    };
+    use broomstick::prelude::BranchlessReal;
+    use broomstick::roots::{StepController, StepControllerConfig, StepControllerKind};
+    use broomstick::simd::lanes::F64x4;
+    use broomstick::simd::scan::{BlockMinMax, argmin, block_min_max_into};
+    use broomstick::stats::rng::{Philox4x64, sample_normal};
+    use broomstick::stats::streaming::OnlineHigherMoments;
+
+    // BS35: Single generic BranchlessReal function across f64, F64x4, Dual<F64x4>, RevVar, QuadDouble.
+    fn diode_like<T: BranchlessReal>(v: T) -> T {
+        let e = v.limexp(20.0);
+        let pos = v.gt(v.zero_like());
+        T::select(pos, e - v.one_like(), v.constant_like(-0.5) * v.softplus())
+    }
+
+    let v_f64 = diode_like(1.5_f64);
+    let v_simd = diode_like(F64x4::splat(1.5));
+    let v_dual_simd = diode_like(Dual::new(F64x4::splat(1.5), F64x4::splat(1.0)));
+    let v_qd = diode_like(QuadDouble::from(1.5));
+
+    let tape = ReverseTape::<f64>::new();
+    let rv = diode_like(tape.var(1.5));
+    let mut adj = vec![0.0_f64; tape.len()];
+    tape.backward_into(rv, &mut adj).unwrap();
+
+    assert!((v_simd.to_array()[0] - v_f64).abs() < 1.0e-15);
+    assert!((v_dual_simd.value.to_array()[0] - v_f64).abs() < 1.0e-15);
+    assert!((v_dual_simd.tangent.to_array()[0] - adj[0]).abs() < 1.0e-14);
+    assert!((v_qd.to_f64() - v_f64).abs() < 1.0e-15);
+
+    // BS35 scan + pyramid.
+    let xs = [3.0_f64, -1.0, 4.0, -5.0, 2.0, 6.0, -2.0, 1.0];
+    assert_eq!(argmin(&xs), Some((3, -5.0)));
+
+    let mut lod = [BlockMinMax {
+        first: 0.0,
+        min: 0.0,
+        max: 0.0,
+        last: 0.0,
+    }; 2];
+    assert_eq!(block_min_max_into(&xs, 4, &mut lod).unwrap(), 2);
+    assert_eq!(lod[0].min, -5.0);
+    assert_eq!(lod[1].max, 6.0);
+
+    // BS36 compress + exact.
+    let mut ws = CompressWorkspace::new();
+    let mut cbuf = vec![0_u8; ZfpBlockCodec::max_compressed_len_f64(xs.len())];
+    let mut out = vec![0.0_f64; xs.len()];
+    let codec = ZfpBlockCodec::with_abs_error(1.0e-6).unwrap();
+    let nbytes = codec.compress_f64_into(&xs, &mut cbuf, &mut ws).unwrap();
+    assert_eq!(
+        ZfpBlockCodec::decompress_f64_into(&cbuf[..nbytes], &mut out, &mut ws).unwrap(),
+        xs.len()
+    );
+
+    assert!(orient2d_exact([0.0, 0.0], [1.0, 0.0], [0.0, 1.0]) > 0.0);
+    assert_eq!(I256::from_i64(42) + I256::from_i64(-42), I256::ZERO);
+
+    // BS37 RNG, streaming, step controller, periodic/dense/cached-cell interpolation.
+    let mut rng = Philox4x64::new([1, 2], [0, 0, 0, 0]);
+    let mut mom = OnlineHigherMoments::new();
+
+    for _ in 0..32 {
+        mom.push(sample_normal(&mut rng));
+    }
+
+    assert_eq!(mom.count(), 32);
+
+    let mut ctrl =
+        StepController::new(StepControllerConfig::new(StepControllerKind::H211b, 3)).unwrap();
+    let dec = ctrl.propose(0.01, 0.5, true).unwrap();
+    assert!(dec.next_h > 0.0);
+
+    let trig = TrigCurve::new(1.0, &[0.0, 1.0, 0.0, -1.0]).unwrap();
+    assert!((trig.eval(0.25) - 1.0).abs() < 1.0e-13);
+
+    let poly = DenseOutputPoly::<4>::from_monomial(0.0, 1.0, &[1.0, 2.0, 3.0]).unwrap();
+    assert!((poly.eval(0.5) - 2.75).abs() < 1.0e-14);
+
+    let g2 = MonotoneBicubicGrid::new(
+        [
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+            Axis::new(vec![0.0, 1.0], Boundary::Clamp),
+        ],
+        vec![0.0, 1.0, 2.0, 4.0],
+        true,
+    )
+    .unwrap();
+    let mut hint = [0_usize; 2];
+    let (v_hint, _) = g2.eval_with_grad_hint([0.4, 0.6], &mut hint).unwrap();
+    let (v_direct, _) = g2.eval_with_grad([0.4, 0.6]).unwrap();
+    assert_eq!(v_hint.to_bits(), v_direct.to_bits());
+
+    // BS38 implicit AD, CompiledTape, Fermi-Dirac / dilog / Debye.
+    let mut x_dot = [0.0_f64; 1];
+    let mut rhs = [0.0_f64; 1];
+    implicit_jvp_into(
+        &[1.0_f64],
+        |dp, out_r| {
+            out_r[0] = -dp[0];
+        },
+        |r, out_x| {
+            out_x[0] = r[0] * 0.5;
+            Ok(())
+        },
+        &mut rhs,
+        &mut x_dot,
+    )
+    .unwrap();
+    assert!((x_dot[0] - 0.5).abs() < 1.0e-14);
+
+    let gb = GraphBuilder::<f64>::new();
+    let gx = gb.input();
+    let gy = gx * gx + gx.exp();
+    let compiled = gb.compile(&[gy]).unwrap();
+    let mut cws = CompiledWorkspace::for_tape(&compiled);
+    let mut c_out = [0.0_f64; 1];
+    let mut c_grad = [0.0_f64; 1];
+    compiled
+        .eval_and_grad_into(&[1.0], &[1.0], &mut c_out, &mut c_grad, &mut cws)
+        .unwrap();
+    assert!((c_grad[0] - (2.0 + core::f64::consts::E)).abs() < 1.0e-14);
+
+    let f12 = fermi_dirac_1_2(2.0_f64);
+    assert!((inv_fermi_dirac_1_2(f12) - 2.0).abs() < 1.0e-13);
+    assert!((dilog(1.0_f64) - core::f64::consts::PI * core::f64::consts::PI / 6.0).abs() < 1.0e-14);
+    assert!((debye_1(0.0_f64) - 1.0).abs() < 1.0e-15);
+    assert!((debye_3(0.0_f64) - 1.0).abs() < 1.0e-15);
+}

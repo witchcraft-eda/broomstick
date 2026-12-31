@@ -107,9 +107,12 @@ pub use interval::Interval;
 pub mod prelude {
     #[cfg(feature = "core")]
     pub use crate::core::{
-        Arithmetic, Conjugate, DoubleDouble, DoubleSingle, Elementary, Field, Float, Magnitude,
-        One, Real, Scalar, Scaled, Zero,
+        Arithmetic, BranchlessMask, BranchlessReal, Conjugate, DoubleDouble, DoubleSingle,
+        Elementary, Field, Float, Magnitude, One, Real, Scalar, Scaled, Zero,
     };
+
+    #[cfg(feature = "exact")]
+    pub use crate::exact::QuadDouble;
 
     #[cfg(feature = "sum")]
     pub use crate::sum::SumExt;

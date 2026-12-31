@@ -11,7 +11,9 @@ use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAss
 
 use broomstick_core::compensated::DoubleDouble;
 use broomstick_core::scaled::{decompose, scale_pow2};
-use broomstick_core::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, One, Zero};
+use broomstick_core::{
+    Arithmetic, BranchlessReal, Conjugate, Elementary, Field, Float, Magnitude, One, Zero,
+};
 
 use crate::expansion::{compress_in_place, fast_expansion_sum_zeroelim, two_prod, two_sum};
 
@@ -2128,5 +2130,212 @@ impl Elementary for QuadDouble {
     #[inline]
     fn cbrt(self) -> Self {
         QuadDouble::cbrt(self)
+    }
+}
+
+impl BranchlessReal for QuadDouble {
+    type Mask = bool;
+
+    #[inline(always)]
+    fn constant_like(self, x: f64) -> Self {
+        QuadDouble::from(x)
+    }
+
+    #[inline]
+    fn mul_add(self, a: Self, b: Self) -> Self {
+        QuadDouble::mul_add(self, a, b)
+    }
+
+    #[inline(always)]
+    fn lt(self, rhs: Self) -> bool {
+        self < rhs
+    }
+
+    #[inline(always)]
+    fn le(self, rhs: Self) -> bool {
+        self <= rhs
+    }
+
+    #[inline(always)]
+    fn gt(self, rhs: Self) -> bool {
+        self > rhs
+    }
+
+    #[inline(always)]
+    fn ge(self, rhs: Self) -> bool {
+        self >= rhs
+    }
+
+    #[inline(always)]
+    fn select(mask: bool, if_true: Self, if_false: Self) -> Self {
+        if mask { if_true } else { if_false }
+    }
+
+    #[inline(always)]
+    fn abs(self) -> Self {
+        QuadDouble::abs(self)
+    }
+
+    #[inline]
+    fn min(self, rhs: Self) -> Self {
+        if self.limbs[0].is_nan() {
+            if rhs.limbs[0].is_nan() {
+                QuadDouble::NAN
+            } else {
+                rhs
+            }
+        } else if rhs.limbs[0].is_nan() {
+            self
+        } else if self.is_zero() && rhs.is_zero() {
+            QuadDouble::from(f64::from_bits(
+                self.limbs[0].to_bits() | rhs.limbs[0].to_bits(),
+            ))
+        } else if self <= rhs {
+            self
+        } else {
+            rhs
+        }
+    }
+
+    #[inline]
+    fn max(self, rhs: Self) -> Self {
+        if self.limbs[0].is_nan() {
+            if rhs.limbs[0].is_nan() {
+                QuadDouble::NAN
+            } else {
+                rhs
+            }
+        } else if rhs.limbs[0].is_nan() {
+            self
+        } else if self.is_zero() && rhs.is_zero() {
+            QuadDouble::from(f64::from_bits(
+                self.limbs[0].to_bits() & rhs.limbs[0].to_bits(),
+            ))
+        } else if self >= rhs {
+            self
+        } else {
+            rhs
+        }
+    }
+
+    #[inline]
+    fn sqrt(self) -> Self {
+        QuadDouble::sqrt(self)
+    }
+
+    #[inline]
+    fn recip(self) -> Self {
+        QuadDouble::recip(self)
+    }
+
+    #[inline]
+    fn exp(self) -> Self {
+        QuadDouble::exp(self)
+    }
+
+    #[inline]
+    fn exp_m1(self) -> Self {
+        QuadDouble::exp_m1(self)
+    }
+
+    #[inline]
+    fn ln(self) -> Self {
+        QuadDouble::ln(self)
+    }
+
+    #[inline]
+    fn ln_1p(self) -> Self {
+        QuadDouble::ln_1p(self)
+    }
+
+    #[inline]
+    fn tanh(self) -> Self {
+        QuadDouble::tanh(self)
+    }
+
+    #[inline]
+    fn sin_cos(self) -> (Self, Self) {
+        QuadDouble::sin_cos(self)
+    }
+
+    #[inline]
+    fn limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+        if self.limbs[0].is_nan() || x_max.is_nan() {
+            return (QuadDouble::NAN, QuadDouble::NAN);
+        }
+
+        let xmax = QuadDouble::from(x_max);
+
+        if self <= xmax {
+            let e = self.exp();
+            return (e, e);
+        }
+
+        let em = xmax.exp();
+
+        if self.limbs[0].is_infinite() {
+            return (QuadDouble::INFINITY, em * QuadDouble::from(1.5));
+        }
+
+        let d = self - xmax;
+        let p = QuadDouble::ONE + d;
+        let inv_p = p.recip();
+        let half = QuadDouble::from(0.5);
+        let poly_val = p + (half * d) * (d * inv_p);
+        let poly_der = QuadDouble::from(1.5) - half * (inv_p * inv_p);
+
+        (em * poly_val, em * poly_der)
+    }
+
+    #[inline]
+    fn softplus_sigmoid(self) -> (Self, Self) {
+        if self.limbs[0].is_nan() {
+            return (QuadDouble::NAN, QuadDouble::NAN);
+        }
+
+        let ax = self.abs();
+
+        if ax.to_f64() > 708.0 {
+            return if self >= QuadDouble::ZERO {
+                (self, QuadDouble::ONE)
+            } else {
+                let e = self.exp();
+                (e, e)
+            };
+        }
+
+        let e = (-ax).exp();
+        let ln_term = e.ln_1p();
+        let pos = self >= QuadDouble::ZERO;
+        let sp = (if pos { self } else { QuadDouble::ZERO }) + ln_term;
+        let sig = (if pos { QuadDouble::ONE } else { e }) / (QuadDouble::ONE + e);
+
+        (sp, sig)
+    }
+
+    #[inline]
+    fn smooth_abs(self, eps: f64) -> Self {
+        if self.limbs[0].is_nan() || eps.is_nan() {
+            return QuadDouble::NAN;
+        }
+
+        let ax = self.abs();
+        let ae = QuadDouble::from(eps.abs());
+
+        if ax.limbs[0].is_infinite() || ae.limbs[0].is_infinite() {
+            return QuadDouble::INFINITY;
+        }
+
+        let scale = ax.max(ae);
+
+        if scale.is_zero() {
+            return QuadDouble::ZERO;
+        }
+
+        let inv = scale.recip();
+        let xs = ax * inv;
+        let es = ae * inv;
+
+        (xs * xs + es * es).sqrt() * scale
     }
 }

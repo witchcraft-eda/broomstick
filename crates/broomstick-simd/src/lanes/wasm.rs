@@ -284,6 +284,13 @@ impl F64x2 {
 
 impl_lane_elem_f64!(F64x2);
 
+impl Default for F64x2 {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::splat(0.0)
+    }
+}
+
 impl fmt::Debug for F64x2 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("F64x2").field(&self.to_array()).finish()
@@ -422,6 +429,11 @@ impl BranchlessReal for F64x2 {
     }
 
     #[inline]
+    fn exp_expm1(self) -> (Self, Self) {
+        self.lane_exp_expm1()
+    }
+
+    #[inline]
     fn ln(self) -> Self {
         self.lane_ln()
     }
@@ -437,6 +449,11 @@ impl BranchlessReal for F64x2 {
     }
 
     #[inline]
+    fn tanh_sech2(self) -> (Self, Self) {
+        self.lane_tanh_sech2()
+    }
+
+    #[inline]
     fn sin_cos(self) -> (Self, Self) {
         self.lane_sin_cos()
     }
@@ -449,6 +466,11 @@ impl BranchlessReal for F64x2 {
     #[inline]
     fn limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
         self.lane_limexp_with_deriv(x_max)
+    }
+
+    #[inline]
+    fn va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+        self.lane_va_limexp_with_deriv(x_max)
     }
 
     #[inline]
@@ -469,6 +491,11 @@ impl BranchlessReal for F64x2 {
     #[inline]
     fn smooth_abs(self, eps: f64) -> Self {
         self.lane_smooth_abs(eps)
+    }
+
+    #[inline]
+    fn smooth_abs_vec(self, eps: Self) -> Self {
+        self.lane_smooth_abs_vec(eps)
     }
 }
 
@@ -835,6 +862,13 @@ impl F32x4 {
 
 impl_lane_elem_f32!(F32x4);
 
+impl Default for F32x4 {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::splat(0.0)
+    }
+}
+
 impl fmt::Debug for F32x4 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("F32x4").field(&self.to_array()).finish()
@@ -973,6 +1007,11 @@ impl BranchlessReal for F32x4 {
     }
 
     #[inline]
+    fn exp_expm1(self) -> (Self, Self) {
+        self.lane_exp_expm1()
+    }
+
+    #[inline]
     fn ln(self) -> Self {
         self.lane_ln()
     }
@@ -988,6 +1027,11 @@ impl BranchlessReal for F32x4 {
     }
 
     #[inline]
+    fn tanh_sech2(self) -> (Self, Self) {
+        self.lane_tanh_sech2()
+    }
+
+    #[inline]
     fn sin_cos(self) -> (Self, Self) {
         self.lane_sin_cos()
     }
@@ -1000,6 +1044,11 @@ impl BranchlessReal for F32x4 {
     #[inline]
     fn limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
         self.lane_limexp_with_deriv(x_max)
+    }
+
+    #[inline]
+    fn va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+        self.lane_va_limexp_with_deriv(x_max)
     }
 
     #[inline]
@@ -1020,6 +1069,11 @@ impl BranchlessReal for F32x4 {
     #[inline]
     fn smooth_abs(self, eps: f64) -> Self {
         self.lane_smooth_abs(eps)
+    }
+
+    #[inline]
+    fn smooth_abs_vec(self, eps: Self) -> Self {
+        self.lane_smooth_abs_vec(eps)
     }
 }
 
@@ -1162,3 +1216,28 @@ impl_composite_lanes!(
     doc_vec = "16-lane `f32` SIMD vector backed by 4× `wasm32` `simd128` `v128` registers.",
     doc_mask = "16-lane `f32` SIMD mask backed by 4× `wasm32` `simd128` `v128` registers.",
 );
+
+impl F64x4 {
+    /// Construct a 4-lane `f64` vector from four scalar lanes.
+    #[inline(always)]
+    #[must_use]
+    pub fn new(a: f64, b: f64, c: f64, d: f64) -> Self {
+        Self([F64x2::from_array([a, b]), F64x2::from_array([c, d])])
+    }
+}
+
+impl F64x8 {
+    /// Combine two 4-lane `f64` halves into an 8-lane vector `[lo[0..4], hi[0..4]]`.
+    #[inline(always)]
+    #[must_use]
+    pub fn from_halves(lo: F64x4, hi: F64x4) -> Self {
+        Self([lo.0[0], lo.0[1], hi.0[0], hi.0[1]])
+    }
+
+    /// Split an 8-lane `f64` vector into its low and high 4-lane halves.
+    #[inline(always)]
+    #[must_use]
+    pub fn split(self) -> (F64x4, F64x4) {
+        (F64x4([self.0[0], self.0[1]]), F64x4([self.0[2], self.0[3]]))
+    }
+}

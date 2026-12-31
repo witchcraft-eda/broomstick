@@ -195,6 +195,130 @@ pub(super) fn argmax_f32(src: &[f32]) -> Option<(usize, f32)> {
 }
 
 #[inline]
+pub(super) fn argmin_argmax_f64(src: &[f64]) -> Option<((usize, f64), (usize, f64))> {
+    let first = src.iter().position(|v| !v.is_nan())?;
+    let mut min_idx = first;
+    let mut min_val = src[first];
+    let mut max_idx = first;
+    let mut max_val = src[first];
+    let rest = &src[first + 1..];
+    let base_offset = first + 1;
+    let (chunks4, rem) = rest.as_chunks::<4>();
+    let mut vmin = f64x2_splat(min_val);
+    let mut vmax = f64x2_splat(max_val);
+
+    for (ci, chunk) in chunks4.iter().enumerate() {
+        // SAFETY: `chunk` holds 4 contiguous `f64` values.
+        let (x0, x1) = unsafe {
+            let p = chunk.as_ptr();
+            (
+                v128_load(p.cast::<v128>()),
+                v128_load(p.add(2).cast::<v128>()),
+            )
+        };
+        let lt = v128_or(f64x2_lt(x0, vmin), f64x2_lt(x1, vmin));
+        let gt = v128_or(f64x2_gt(x0, vmax), f64x2_gt(x1, vmax));
+
+        if v128_any_true(v128_or(lt, gt)) {
+            let chunk_base = base_offset + ci * 4;
+
+            for (j, &v) in chunk.iter().enumerate() {
+                if v < min_val {
+                    min_val = v;
+                    min_idx = chunk_base + j;
+                }
+
+                if v > max_val {
+                    max_val = v;
+                    max_idx = chunk_base + j;
+                }
+            }
+
+            vmin = f64x2_splat(min_val);
+            vmax = f64x2_splat(max_val);
+        }
+    }
+
+    let rem_base = base_offset + chunks4.len() * 4;
+
+    for (j, &v) in rem.iter().enumerate() {
+        if v < min_val {
+            min_val = v;
+            min_idx = rem_base + j;
+        }
+
+        if v > max_val {
+            max_val = v;
+            max_idx = rem_base + j;
+        }
+    }
+
+    Some(((min_idx, min_val), (max_idx, max_val)))
+}
+
+#[inline]
+pub(super) fn argmin_argmax_f32(src: &[f32]) -> Option<((usize, f32), (usize, f32))> {
+    let first = src.iter().position(|v| !v.is_nan())?;
+    let mut min_idx = first;
+    let mut min_val = src[first];
+    let mut max_idx = first;
+    let mut max_val = src[first];
+    let rest = &src[first + 1..];
+    let base_offset = first + 1;
+    let (chunks8, rem) = rest.as_chunks::<8>();
+    let mut vmin = f32x4_splat(min_val);
+    let mut vmax = f32x4_splat(max_val);
+
+    for (ci, chunk) in chunks8.iter().enumerate() {
+        // SAFETY: `chunk` holds 8 contiguous `f32` values.
+        let (x0, x1) = unsafe {
+            let p = chunk.as_ptr();
+            (
+                v128_load(p.cast::<v128>()),
+                v128_load(p.add(4).cast::<v128>()),
+            )
+        };
+        let lt = v128_or(f32x4_lt(x0, vmin), f32x4_lt(x1, vmin));
+        let gt = v128_or(f32x4_gt(x0, vmax), f32x4_gt(x1, vmax));
+
+        if v128_any_true(v128_or(lt, gt)) {
+            let chunk_base = base_offset + ci * 8;
+
+            for (j, &v) in chunk.iter().enumerate() {
+                if v < min_val {
+                    min_val = v;
+                    min_idx = chunk_base + j;
+                }
+
+                if v > max_val {
+                    max_val = v;
+                    max_idx = chunk_base + j;
+                }
+            }
+
+            vmin = f32x4_splat(min_val);
+            vmax = f32x4_splat(max_val);
+        }
+    }
+
+    let rem_base = base_offset + chunks8.len() * 8;
+
+    for (j, &v) in rem.iter().enumerate() {
+        if v < min_val {
+            min_val = v;
+            min_idx = rem_base + j;
+        }
+
+        if v > max_val {
+            max_val = v;
+            max_idx = rem_base + j;
+        }
+    }
+
+    Some(((min_idx, min_val), (max_idx, max_val)))
+}
+
+#[inline]
 pub(super) fn classify_counts_f64(src: &[f64]) -> ClassifyCounts {
     let mut counts = ClassifyCounts::default();
     let (chunks4, rem) = src.as_chunks::<4>();

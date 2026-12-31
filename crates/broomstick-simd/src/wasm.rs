@@ -83,6 +83,30 @@ pub(crate) fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide:
 }
 
 #[inline]
+pub(crate) fn scale_assign_f32(dst: &mut [f32], scale: f64) {
+    let (chunks, rem) = dst.as_chunks_mut::<4>();
+    let factor = f64x2_splat(scale);
+
+    for chunk in chunks {
+        // SAFETY: Each chunk holds 4 contiguous `f32` elements.
+        unsafe {
+            let p = chunk.as_mut_ptr().cast::<v128>();
+            let v = v128_load(p);
+            let hi_src = u32x4_shuffle::<2, 3, 2, 3>(v, v);
+            let lo = f64x2_mul(f64x2_promote_low_f32x4(v), factor);
+            let hi = f64x2_mul(f64x2_promote_low_f32x4(hi_src), factor);
+            let lo32 = f32x4_demote_f64x2_zero(lo);
+            let hi32 = f32x4_demote_f64x2_zero(hi);
+            let res = u64x2_shuffle::<0, 2>(lo32, hi32);
+
+            v128_store(p, res);
+        }
+    }
+
+    portable::scale_assign_f32(rem, scale);
+}
+
+#[inline]
 pub(crate) fn affine_f64(src: &[f64], dst: &mut [f64], scale: f64, offset: f64, inverse: bool) {
     assert_eq!(src.len(), dst.len());
 

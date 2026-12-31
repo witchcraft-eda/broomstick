@@ -99,6 +99,27 @@ pub(crate) fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide:
 }
 
 #[inline]
+pub(crate) fn scale_assign_f32(dst: &mut [f32], scale: f64) {
+    let (chunks, rem) = dst.as_chunks_mut::<4>();
+
+    // SAFETY: NEON is mandatory on AArch64; each chunk holds 4 contiguous `f32` elements.
+    unsafe {
+        let factor = vdupq_n_f64(scale);
+
+        for chunk in chunks {
+            let values = vld1q_f32(chunk.as_ptr());
+            let lo = vmulq_f64(vcvt_f64_f32(vget_low_f32(values)), factor);
+            let hi = vmulq_f64(vcvt_high_f64_f32(values), factor);
+            let result = vcvt_high_f32_f64(vcvt_f32_f64(lo), hi);
+
+            vst1q_f32(chunk.as_mut_ptr(), result);
+        }
+    }
+
+    super::portable::scale_assign_f32(rem, scale);
+}
+
+#[inline]
 pub(crate) fn affine_f64(src: &[f64], dst: &mut [f64], scale: f64, offset: f64, inverse: bool) {
     if sve::has_sve() {
         // SAFETY: `sve::has_sve()` verified AArch64 SVE support at compile time or runtime.

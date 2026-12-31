@@ -1198,10 +1198,12 @@ macro_rules! impl_elem_f32_kernels {
         $(#[$tf])?
         #[inline]
         fn tanh_sech2_core_f32(x: $vec, ax: $vec) -> ($vec, $vec) {
+            let zero = <$vec>::splat(0.0);
             let one = <$vec>::splat(1.0);
             let two = <$vec>::splat(2.0);
             let four = <$vec>::splat(4.0);
-            let small_mask = ax.cmple(<$vec>::splat(0.6));
+            let small_bound = <$vec>::splat(0.6);
+            let small_mask = ax.cmple(small_bound);
 
             if <$vec>::mask_all_true(small_mask) {
                 let t = tanh_small_mag_f32(ax).copysign(x);
@@ -1210,16 +1212,48 @@ macro_rules! impl_elem_f32_kernels {
                 return (t, s2);
             }
 
-            let e = exp_core_f32(two.mul(ax).neg());
-            let denom = one.add(e);
-            let t_big = one.sub(e).div(denom).copysign(x);
-            let s2_big = four.mul(e).div(denom.mul(denom));
+            let u = <$vec>::select(small_mask, zero, two.mul(ax).neg());
+            let k = u.mul(<$vec>::splat(LOG2_E_F32)).round_nearest();
+            let nk = k.neg();
+            let r = nk.fmadd(
+                <$vec>::splat(LN2_LO2_F32),
+                nk.fmadd(
+                    <$vec>::splat(LN2_LO_F32),
+                    nk.fmadd(<$vec>::splat(LN2_HI_F32), u),
+                ),
+            );
+            let p = exp_m1_poly_f32(r);
+            let poly = one.add(p);
+            let poly_err = one.sub(poly).add(p);
+            let scale = <$vec>::exp2_int(k);
+            let e_hi = poly.mul(scale);
+            let e_lo = poly_err.mul(scale);
 
-            if <$vec>::mask_all_true(ax.cmpgt(<$vec>::splat(0.6))) {
+            let d_hi = one.add(e_hi);
+            let d_lo = one.sub(d_hi).add(e_hi).add(e_lo);
+
+            let n_hi = one.sub(e_hi);
+            let n_lo = one.sub(n_hi).sub(e_hi).sub(e_lo);
+            let qt = n_hi.div(d_hi);
+            let nqt = qt.neg();
+            let rem_t = nqt.fmadd(d_hi, n_hi).add(nqt.fmadd(d_lo, n_lo));
+            let t_big = qt.add(rem_t.div(d_hi)).copysign(x);
+
+            let d2_hi = d_hi.mul(d_hi);
+            let d2_lo = d_hi.fmadd(d_hi, d2_hi.neg()).add(two.mul(d_hi).mul(d_lo));
+            let num_hi = four.mul(e_hi);
+            let num_lo = four.mul(e_lo);
+            let qs = num_hi.div(d2_hi);
+            let nqs = qs.neg();
+            let rem_s = nqs.fmadd(d2_hi, num_hi).add(nqs.fmadd(d2_lo, num_lo));
+            let s2_big = qs.add(rem_s.div(d2_hi));
+
+            if <$vec>::mask_all_true(ax.cmpgt(small_bound)) {
                 return (t_big, s2_big);
             }
 
-            let t_small = tanh_small_mag_f32(ax).copysign(x);
+            let axs = <$vec>::select(small_mask, ax, zero);
+            let t_small = tanh_small_mag_f32(axs).copysign(x);
             let s2_small = t_small.neg().fmadd(t_small, one);
 
             (
@@ -1249,15 +1283,17 @@ macro_rules! impl_elem_f32_kernels {
                     mv.store_chunk(m_chunk);
                 } else {
                     for i in 0..<$vec>::LANES {
-                        e_chunk[i] = crate::elem::scalar::exp_edge_f32(s_chunk[i]);
-                        m_chunk[i] = crate::elem::scalar::expm1_edge_f32(s_chunk[i]);
+                        let (ev, mv) = crate::elem::scalar::exp_expm1_edge_f32(s_chunk[i]);
+                        e_chunk[i] = ev;
+                        m_chunk[i] = mv;
                     }
                 }
             }
 
             for ((&s, e), m) in sr.iter().zip(er).zip(mr) {
-                *e = crate::elem::scalar::exp_edge_f32(s);
-                *m = crate::elem::scalar::expm1_edge_f32(s);
+                let (ev, mv) = crate::elem::scalar::exp_expm1_edge_f32(s);
+                *e = ev;
+                *m = mv;
             }
         }
 
@@ -1319,15 +1355,17 @@ macro_rules! impl_elem_f32_kernels {
                     dv.store_chunk(d_chunk);
                 } else {
                     for i in 0..<$vec>::LANES {
-                        t_chunk[i] = crate::elem::scalar::tanh_edge_f32(s_chunk[i]);
-                        d_chunk[i] = crate::elem::scalar::sech2_edge_f32(s_chunk[i]);
+                        let (tv, dv) = crate::elem::scalar::tanh_sech2_edge_f32(s_chunk[i]);
+                        t_chunk[i] = tv;
+                        d_chunk[i] = dv;
                     }
                 }
             }
 
             for ((&s, t), d) in sr.iter().zip(tr).zip(dr) {
-                *t = crate::elem::scalar::tanh_edge_f32(s);
-                *d = crate::elem::scalar::sech2_edge_f32(s);
+                let (tv, dv) = crate::elem::scalar::tanh_sech2_edge_f32(s);
+                *t = tv;
+                *d = dv;
             }
         }
 

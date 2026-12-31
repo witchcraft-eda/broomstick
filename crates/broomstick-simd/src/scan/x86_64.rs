@@ -60,6 +60,32 @@ pub(super) fn argmax_f32(src: &[f32]) -> Option<(usize, f32)> {
 }
 
 #[inline]
+pub(super) fn argmin_argmax_f64(src: &[f64]) -> Option<((usize, f64), (usize, f64))> {
+    if crate::avx512::has_avx512f() {
+        // SAFETY: `has_avx512f()` verified AVX-512F, AVX2, and FMA support.
+        unsafe { avx512::argmin_argmax_f64(src) }
+    } else if crate::x86_64::has_avx2_fma() {
+        // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support.
+        unsafe { avx2::argmin_argmax_f64(src) }
+    } else {
+        portable::argmin_argmax_f64(src)
+    }
+}
+
+#[inline]
+pub(super) fn argmin_argmax_f32(src: &[f32]) -> Option<((usize, f32), (usize, f32))> {
+    if crate::avx512::has_avx512f() {
+        // SAFETY: `has_avx512f()` verified AVX-512F, AVX2, and FMA support.
+        unsafe { avx512::argmin_argmax_f32(src) }
+    } else if crate::x86_64::has_avx2_fma() {
+        // SAFETY: `has_avx2_fma()` verified AVX2 and FMA support.
+        unsafe { avx2::argmin_argmax_f32(src) }
+    } else {
+        portable::argmin_argmax_f32(src)
+    }
+}
+
+#[inline]
 pub(super) fn classify_counts_f64(src: &[f64]) -> ClassifyCounts {
     if crate::avx512::has_avx512f() {
         // SAFETY: `has_avx512f()` verified AVX-512F, AVX2, and FMA support.
@@ -361,6 +387,140 @@ mod avx2 {
         }
 
         Some((best_idx, best))
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) unsafe fn argmin_argmax_f64(src: &[f64]) -> Option<((usize, f64), (usize, f64))> {
+        let first = src.iter().position(|v| !v.is_nan())?;
+        let mut min_idx = first;
+        let mut min_val = src[first];
+        let mut max_idx = first;
+        let mut max_val = src[first];
+        let rest = &src[first + 1..];
+        let base_offset = first + 1;
+        let (chunks8, rem) = rest.as_chunks::<8>();
+
+        // SAFETY: Caller verified AVX2+FMA; each chunk has 8 contiguous `f64`s.
+        unsafe {
+            let mut vmin = _mm256_set1_pd(min_val);
+            let mut vmax = _mm256_set1_pd(max_val);
+
+            for (ci, chunk) in chunks8.iter().enumerate() {
+                let p = chunk.as_ptr();
+                let x0 = _mm256_loadu_pd(p);
+                let x1 = _mm256_loadu_pd(p.add(4));
+                let lt = _mm256_or_pd(
+                    _mm256_cmp_pd::<_CMP_LT_OQ>(x0, vmin),
+                    _mm256_cmp_pd::<_CMP_LT_OQ>(x1, vmin),
+                );
+                let gt = _mm256_or_pd(
+                    _mm256_cmp_pd::<_CMP_GT_OQ>(x0, vmax),
+                    _mm256_cmp_pd::<_CMP_GT_OQ>(x1, vmax),
+                );
+
+                if _mm256_movemask_pd(_mm256_or_pd(lt, gt)) != 0 {
+                    let chunk_base = base_offset + ci * 8;
+
+                    for (j, &v) in chunk.iter().enumerate() {
+                        if v < min_val {
+                            min_val = v;
+                            min_idx = chunk_base + j;
+                        }
+
+                        if v > max_val {
+                            max_val = v;
+                            max_idx = chunk_base + j;
+                        }
+                    }
+
+                    vmin = _mm256_set1_pd(min_val);
+                    vmax = _mm256_set1_pd(max_val);
+                }
+            }
+        }
+
+        let rem_base = base_offset + chunks8.len() * 8;
+
+        for (j, &v) in rem.iter().enumerate() {
+            if v < min_val {
+                min_val = v;
+                min_idx = rem_base + j;
+            }
+
+            if v > max_val {
+                max_val = v;
+                max_idx = rem_base + j;
+            }
+        }
+
+        Some(((min_idx, min_val), (max_idx, max_val)))
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) unsafe fn argmin_argmax_f32(src: &[f32]) -> Option<((usize, f32), (usize, f32))> {
+        let first = src.iter().position(|v| !v.is_nan())?;
+        let mut min_idx = first;
+        let mut min_val = src[first];
+        let mut max_idx = first;
+        let mut max_val = src[first];
+        let rest = &src[first + 1..];
+        let base_offset = first + 1;
+        let (chunks16, rem) = rest.as_chunks::<16>();
+
+        // SAFETY: Caller verified AVX2+FMA; each chunk has 16 contiguous `f32`s.
+        unsafe {
+            let mut vmin = _mm256_set1_ps(min_val);
+            let mut vmax = _mm256_set1_ps(max_val);
+
+            for (ci, chunk) in chunks16.iter().enumerate() {
+                let p = chunk.as_ptr();
+                let x0 = _mm256_loadu_ps(p);
+                let x1 = _mm256_loadu_ps(p.add(8));
+                let lt = _mm256_or_ps(
+                    _mm256_cmp_ps::<_CMP_LT_OQ>(x0, vmin),
+                    _mm256_cmp_ps::<_CMP_LT_OQ>(x1, vmin),
+                );
+                let gt = _mm256_or_ps(
+                    _mm256_cmp_ps::<_CMP_GT_OQ>(x0, vmax),
+                    _mm256_cmp_ps::<_CMP_GT_OQ>(x1, vmax),
+                );
+
+                if _mm256_movemask_ps(_mm256_or_ps(lt, gt)) != 0 {
+                    let chunk_base = base_offset + ci * 16;
+
+                    for (j, &v) in chunk.iter().enumerate() {
+                        if v < min_val {
+                            min_val = v;
+                            min_idx = chunk_base + j;
+                        }
+
+                        if v > max_val {
+                            max_val = v;
+                            max_idx = chunk_base + j;
+                        }
+                    }
+
+                    vmin = _mm256_set1_ps(min_val);
+                    vmax = _mm256_set1_ps(max_val);
+                }
+            }
+        }
+
+        let rem_base = base_offset + chunks16.len() * 16;
+
+        for (j, &v) in rem.iter().enumerate() {
+            if v < min_val {
+                min_val = v;
+                min_idx = rem_base + j;
+            }
+
+            if v > max_val {
+                max_val = v;
+                max_idx = rem_base + j;
+            }
+        }
+
+        Some(((min_idx, min_val), (max_idx, max_val)))
     }
 
     #[target_feature(enable = "avx2,fma")]
@@ -816,6 +976,132 @@ mod avx512 {
         }
 
         Some((best_idx, best))
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn argmin_argmax_f64(src: &[f64]) -> Option<((usize, f64), (usize, f64))> {
+        let first = src.iter().position(|v| !v.is_nan())?;
+        let mut min_idx = first;
+        let mut min_val = src[first];
+        let mut max_idx = first;
+        let mut max_val = src[first];
+        let rest = &src[first + 1..];
+        let base_offset = first + 1;
+        let (chunks16, rem) = rest.as_chunks::<16>();
+
+        // SAFETY: Caller verified AVX-512F+AVX2+FMA; each chunk has 16 contiguous `f64`s.
+        unsafe {
+            let mut vmin = _mm512_set1_pd(min_val);
+            let mut vmax = _mm512_set1_pd(max_val);
+
+            for (ci, chunk) in chunks16.iter().enumerate() {
+                let p = chunk.as_ptr();
+                let x0 = _mm512_loadu_pd(p);
+                let x1 = _mm512_loadu_pd(p.add(8));
+                let m = _mm512_cmp_pd_mask::<_CMP_LT_OQ>(x0, vmin)
+                    | _mm512_cmp_pd_mask::<_CMP_LT_OQ>(x1, vmin)
+                    | _mm512_cmp_pd_mask::<_CMP_GT_OQ>(x0, vmax)
+                    | _mm512_cmp_pd_mask::<_CMP_GT_OQ>(x1, vmax);
+
+                if m != 0 {
+                    let chunk_base = base_offset + ci * 16;
+
+                    for (j, &v) in chunk.iter().enumerate() {
+                        if v < min_val {
+                            min_val = v;
+                            min_idx = chunk_base + j;
+                        }
+
+                        if v > max_val {
+                            max_val = v;
+                            max_idx = chunk_base + j;
+                        }
+                    }
+
+                    vmin = _mm512_set1_pd(min_val);
+                    vmax = _mm512_set1_pd(max_val);
+                }
+            }
+        }
+
+        let rem_base = base_offset + chunks16.len() * 16;
+
+        for (j, &v) in rem.iter().enumerate() {
+            if v < min_val {
+                min_val = v;
+                min_idx = rem_base + j;
+            }
+
+            if v > max_val {
+                max_val = v;
+                max_idx = rem_base + j;
+            }
+        }
+
+        Some(((min_idx, min_val), (max_idx, max_val)))
+    }
+
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    pub(super) unsafe fn argmin_argmax_f32(src: &[f32]) -> Option<((usize, f32), (usize, f32))> {
+        let first = src.iter().position(|v| !v.is_nan())?;
+        let mut min_idx = first;
+        let mut min_val = src[first];
+        let mut max_idx = first;
+        let mut max_val = src[first];
+        let rest = &src[first + 1..];
+        let base_offset = first + 1;
+        let (chunks32, rem) = rest.as_chunks::<32>();
+
+        // SAFETY: Caller verified AVX-512F+AVX2+FMA; each chunk has 32 contiguous `f32`s.
+        unsafe {
+            let mut vmin = _mm512_set1_ps(min_val);
+            let mut vmax = _mm512_set1_ps(max_val);
+
+            for (ci, chunk) in chunks32.iter().enumerate() {
+                let p = chunk.as_ptr();
+                let x0 = _mm512_loadu_ps(p);
+                let x1 = _mm512_loadu_ps(p.add(16));
+                let m = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(x0, vmin)
+                    | _mm512_cmp_ps_mask::<_CMP_LT_OQ>(x1, vmin)
+                    | _mm512_cmp_ps_mask::<_CMP_GT_OQ>(x0, vmax)
+                    | _mm512_cmp_ps_mask::<_CMP_GT_OQ>(x1, vmax);
+
+                if m != 0 {
+                    let chunk_base = base_offset + ci * 32;
+
+                    for (j, &v) in chunk.iter().enumerate() {
+                        if v < min_val {
+                            min_val = v;
+                            min_idx = chunk_base + j;
+                        }
+
+                        if v > max_val {
+                            max_val = v;
+                            max_idx = chunk_base + j;
+                        }
+                    }
+
+                    vmin = _mm512_set1_ps(min_val);
+                    vmax = _mm512_set1_ps(max_val);
+                }
+            }
+        }
+
+        let rem_base = base_offset + chunks32.len() * 32;
+
+        for (j, &v) in rem.iter().enumerate() {
+            if v < min_val {
+                min_val = v;
+                min_idx = rem_base + j;
+            }
+
+            if v > max_val {
+                max_val = v;
+                max_idx = rem_base + j;
+            }
+        }
+
+        Some(((min_idx, min_val), (max_idx, max_val)))
     }
 
     #[target_feature(enable = "avx512f,avx2,fma")]

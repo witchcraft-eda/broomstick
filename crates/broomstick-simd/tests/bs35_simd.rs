@@ -10,19 +10,22 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::time::Instant;
 
-use broomstick_core::{BranchlessMask, BranchlessReal, DoubleDouble};
-use broomstick_simd::LengthMismatch;
+use broomstick_core::DoubleDouble;
 use broomstick_simd::elem;
-use broomstick_simd::lanes::portable::{PortableF32x8, PortableF64x4};
+use broomstick_simd::lanes::portable::{
+    PortableF32x4, PortableF32x8, PortableF32x16, PortableF64x2, PortableF64x4, PortableF64x8,
+};
 use broomstick_simd::lanes::{
-    F32x4, F32x8, F32x16, F64x2, F64x4, F64x8, FixedWidthSimd, Mask32x4, Mask64x2, SimdKernel,
-    SimdVector, active_backend, dispatch_simd_f32, dispatch_simd_f64,
+    BranchlessMask, BranchlessReal, F32x4, F32x8, F32x16, F64x2, F64x4, F64x8, FixedWidthSimd,
+    Mask32x4, Mask64x2, SimdKernel, SimdVector, active_backend, dispatch_simd_f32,
+    dispatch_simd_f64,
 };
 use broomstick_simd::scan::portable as scan_portable;
 use broomstick_simd::scan::{
-    BlockMinMax, ClassifyCounts, argmax, argmin, block_min_max_into, bucket_min_max_into,
-    classify_counts, nt_copy,
+    BlockMinMax, ClassifyCounts, argmax, argmin, argmin_argmax, block_min_max_into,
+    bucket_min_max_into, classify_counts, is_strictly_increasing, nt_copy,
 };
+use broomstick_simd::{LengthMismatch, axpby_into, axpy_out_into, scale_assign_into, scale_into};
 
 struct CountingAlloc;
 
@@ -482,9 +485,21 @@ fn lane_elementary_ulp_accuracy_and_ieee_edge_cases() {
     check_f64_unary!("sqrt", BranchlessReal::sqrt, BranchlessReal::sqrt);
     check_f64_unary!("exp", BranchlessReal::exp, BranchlessReal::exp);
     check_f64_unary!("exp_m1", BranchlessReal::exp_m1, BranchlessReal::exp_m1);
+    check_f64_unary!("exp_expm1.0", |v| BranchlessReal::exp_expm1(v).0, |v| {
+        BranchlessReal::exp_expm1(v).0
+    });
+    check_f64_unary!("exp_expm1.1", |v| BranchlessReal::exp_expm1(v).1, |v| {
+        BranchlessReal::exp_expm1(v).1
+    });
     check_f64_unary!("ln", BranchlessReal::ln, BranchlessReal::ln);
     check_f64_unary!("ln_1p", BranchlessReal::ln_1p, BranchlessReal::ln_1p);
     check_f64_unary!("tanh", BranchlessReal::tanh, BranchlessReal::tanh);
+    check_f64_unary!("tanh_sech2.0", |v| BranchlessReal::tanh_sech2(v).0, |v| {
+        BranchlessReal::tanh_sech2(v).0
+    });
+    check_f64_unary!("tanh_sech2.1", |v| BranchlessReal::tanh_sech2(v).1, |v| {
+        BranchlessReal::tanh_sech2(v).1
+    });
     check_f64_unary!("sin", BranchlessReal::sin, BranchlessReal::sin);
     check_f64_unary!("cos", BranchlessReal::cos, BranchlessReal::cos);
     check_f64_unary!(
@@ -502,9 +517,24 @@ fn lane_elementary_ulp_accuracy_and_ieee_edge_cases() {
         |v| BranchlessReal::limexp_with_deriv(v, 35.0).1
     );
     check_f64_unary!(
+        "va_limexp",
+        |v| BranchlessReal::va_limexp_with_deriv(v, 35.0).0,
+        |v| BranchlessReal::va_limexp_with_deriv(v, 35.0).0
+    );
+    check_f64_unary!(
+        "va_limexp_deriv",
+        |v| BranchlessReal::va_limexp_with_deriv(v, 35.0).1,
+        |v| BranchlessReal::va_limexp_with_deriv(v, 35.0).1
+    );
+    check_f64_unary!(
         "smooth_abs",
         |v| BranchlessReal::smooth_abs(v, 1.0e-3),
         |v| BranchlessReal::smooth_abs(v, 1.0e-3)
+    );
+    check_f64_unary!(
+        "smooth_abs_vec",
+        |v| BranchlessReal::smooth_abs_vec(v, BranchlessReal::constant_like(v, 1.0e-3)),
+        |v| BranchlessReal::smooth_abs_vec(v, BranchlessReal::constant_like(v, 1.0e-3))
     );
     check_f64_unary!(
         "smooth_max",
@@ -512,9 +542,35 @@ fn lane_elementary_ulp_accuracy_and_ieee_edge_cases() {
         |v| BranchlessReal::smooth_max(v, BranchlessReal::constant_like(v, 0.25), 1.0e-3)
     );
     check_f64_unary!(
+        "smooth_max_vec",
+        |v| BranchlessReal::smooth_max_vec(
+            v,
+            BranchlessReal::constant_like(v, 0.25),
+            BranchlessReal::constant_like(v, 1.0e-3)
+        ),
+        |v| BranchlessReal::smooth_max_vec(
+            v,
+            BranchlessReal::constant_like(v, 0.25),
+            BranchlessReal::constant_like(v, 1.0e-3)
+        )
+    );
+    check_f64_unary!(
         "smooth_min",
         |v| BranchlessReal::smooth_min(v, BranchlessReal::constant_like(v, -0.25), 1.0e-3),
         |v| BranchlessReal::smooth_min(v, BranchlessReal::constant_like(v, -0.25), 1.0e-3)
+    );
+    check_f64_unary!(
+        "smooth_min_vec",
+        |v| BranchlessReal::smooth_min_vec(
+            v,
+            BranchlessReal::constant_like(v, -0.25),
+            BranchlessReal::constant_like(v, 1.0e-3)
+        ),
+        |v| BranchlessReal::smooth_min_vec(
+            v,
+            BranchlessReal::constant_like(v, -0.25),
+            BranchlessReal::constant_like(v, 1.0e-3)
+        )
     );
     check_f64_unary!(
         "smooth_clamp",
@@ -529,6 +585,21 @@ fn lane_elementary_ulp_accuracy_and_ieee_edge_cases() {
             BranchlessReal::constant_like(v, 0.5),
             BranchlessReal::constant_like(v, 2.5),
             1.0e-3
+        )
+    );
+    check_f64_unary!(
+        "smooth_clamp_vec",
+        |v| BranchlessReal::smooth_clamp_vec(
+            v,
+            BranchlessReal::constant_like(v, 0.5),
+            BranchlessReal::constant_like(v, 2.5),
+            BranchlessReal::constant_like(v, 1.0e-3)
+        ),
+        |v| BranchlessReal::smooth_clamp_vec(
+            v,
+            BranchlessReal::constant_like(v, 0.5),
+            BranchlessReal::constant_like(v, 2.5),
+            BranchlessReal::constant_like(v, 1.0e-3)
         )
     );
 
@@ -654,9 +725,21 @@ fn lane_elementary_ulp_accuracy_and_ieee_edge_cases() {
     check_f32_unary!("sqrt", BranchlessReal::sqrt, BranchlessReal::sqrt);
     check_f32_unary!("exp", BranchlessReal::exp, BranchlessReal::exp);
     check_f32_unary!("exp_m1", BranchlessReal::exp_m1, BranchlessReal::exp_m1);
+    check_f32_unary!("exp_expm1.0", |v| BranchlessReal::exp_expm1(v).0, |v| {
+        BranchlessReal::exp_expm1(v).0
+    });
+    check_f32_unary!("exp_expm1.1", |v| BranchlessReal::exp_expm1(v).1, |v| {
+        BranchlessReal::exp_expm1(v).1
+    });
     check_f32_unary!("ln", BranchlessReal::ln, BranchlessReal::ln);
     check_f32_unary!("ln_1p", BranchlessReal::ln_1p, BranchlessReal::ln_1p);
     check_f32_unary!("tanh", BranchlessReal::tanh, BranchlessReal::tanh);
+    check_f32_unary!("tanh_sech2.0", |v| BranchlessReal::tanh_sech2(v).0, |v| {
+        BranchlessReal::tanh_sech2(v).0
+    });
+    check_f32_unary!("tanh_sech2.1", |v| BranchlessReal::tanh_sech2(v).1, |v| {
+        BranchlessReal::tanh_sech2(v).1
+    });
     check_f32_unary!("sin", BranchlessReal::sin, BranchlessReal::sin);
     check_f32_unary!("cos", BranchlessReal::cos, BranchlessReal::cos);
     check_f32_unary!(
@@ -674,9 +757,24 @@ fn lane_elementary_ulp_accuracy_and_ieee_edge_cases() {
         |v| BranchlessReal::limexp_with_deriv(v, 35.0).1
     );
     check_f32_unary!(
+        "va_limexp",
+        |v| BranchlessReal::va_limexp_with_deriv(v, 35.0).0,
+        |v| BranchlessReal::va_limexp_with_deriv(v, 35.0).0
+    );
+    check_f32_unary!(
+        "va_limexp_deriv",
+        |v| BranchlessReal::va_limexp_with_deriv(v, 35.0).1,
+        |v| BranchlessReal::va_limexp_with_deriv(v, 35.0).1
+    );
+    check_f32_unary!(
         "smooth_abs",
         |v| BranchlessReal::smooth_abs(v, 1.0e-3),
         |v| BranchlessReal::smooth_abs(v, 1.0e-3)
+    );
+    check_f32_unary!(
+        "smooth_abs_vec",
+        |v| BranchlessReal::smooth_abs_vec(v, BranchlessReal::constant_like(v, 1.0e-3)),
+        |v| BranchlessReal::smooth_abs_vec(v, BranchlessReal::constant_like(v, 1.0e-3))
     );
     check_f32_unary!(
         "smooth_max",
@@ -733,6 +831,45 @@ fn lane_elementary_ulp_accuracy_and_ieee_edge_cases() {
     let mut dst_tail = [99.0_f64; 4];
     masked.store_masked(&mut dst_tail, 2);
     assert_eq!(dst_tail, [10.0, 20.0, 99.0, 99.0]);
+
+    // 4) Default, F64x4::new, F64x8::from_halves / split, and distinct per-lane eps smooth ops.
+    assert_eq!(F64x2::default().to_array(), [0.0; 2]);
+    assert_eq!(F64x4::default().to_array(), [0.0; 4]);
+    assert_eq!(F64x8::default().to_array(), [0.0; 8]);
+    assert_eq!(F32x4::default().to_array(), [0.0; 4]);
+    assert_eq!(F32x8::default().to_array(), [0.0; 8]);
+    assert_eq!(F32x16::default().to_array(), [0.0; 16]);
+    assert_eq!(PortableF64x2::default().to_array(), [0.0; 2]);
+    assert_eq!(PortableF64x4::default().to_array(), [0.0; 4]);
+    assert_eq!(PortableF64x8::default().to_array(), [0.0; 8]);
+    assert_eq!(PortableF32x4::default().to_array(), [0.0; 4]);
+    assert_eq!(PortableF32x8::default().to_array(), [0.0; 8]);
+    assert_eq!(PortableF32x16::default().to_array(), [0.0; 16]);
+
+    let lo = F64x4::new(1.0, 2.0, 3.0, 4.0);
+    let hi = F64x4::new(5.0, 6.0, 7.0, 8.0);
+    let wide = F64x8::from_halves(lo, hi);
+    assert_eq!(wide.to_array(), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    assert_eq!(wide.split(), (lo, hi));
+
+    let p_lo = PortableF64x4::new(1.0, 2.0, 3.0, 4.0);
+    let p_hi = PortableF64x4::new(5.0, 6.0, 7.0, 8.0);
+    let p_wide = PortableF64x8::from_halves(p_lo, p_hi);
+    assert_eq!(p_wide.to_array(), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    assert_eq!(p_wide.split(), (p_lo, p_hi));
+
+    // Per-lane varying eps smooth_clamp_vec matches scalar lane-by-lane bit-for-bit.
+    let xv = F64x4::new(-2.0, 0.25, 1.5, 4.0);
+    let epsv = F64x4::new(1.0e-6, 1.0e-4, 1.0e-2, 0.1);
+    let clamped = xv.smooth_clamp_vec(F64x4::splat(-1.0), F64x4::splat(2.0), epsv);
+    let c_arr = clamped.to_array();
+    let x_arr = xv.to_array();
+    let e_arr = epsv.to_array();
+
+    for i in 0..4 {
+        let s = x_arr[i].smooth_clamp_vec(-1.0, 2.0, e_arr[i]);
+        assert_eq!(c_arr[i].to_bits(), s.to_bits());
+    }
 }
 
 /// Composite branchless pipeline exercising all transcendentals and compact-model ops.
@@ -742,15 +879,16 @@ fn branchless_pipeline<T: BranchlessReal>(x: T) -> T {
     let c = x.smooth_clamp(x.constant_like(-3.0), x.constant_like(3.0), eps);
     let (sp, sig) = c.softplus_sigmoid();
     let (le, led) = (c * x.constant_like(2.5)).limexp_with_deriv(4.0);
+    let (va, vad) = (c * x.constant_like(2.5)).va_limexp_with_deriv(4.0);
     let (s, co) = (x * x.constant_like(0.75)).sin_cos();
     let pos = (x.abs() + x.constant_like(0.25)).ln();
     let l1p = (c * x.constant_like(0.2)).ln_1p();
-    let em1 = (c * x.constant_like(0.3)).exp_m1();
+    let (ex, em1) = (c * x.constant_like(0.3)).exp_expm1();
     let sq = (x.abs() + x.one_like()).sqrt();
-    let th = c.tanh();
-    let term = sp.mul_add(sig, (le + led) * x.constant_like(1.0e-3));
+    let (th, s2) = c.tanh_sech2();
+    let term = sp.mul_add(sig, (le + led + va + vad) * x.constant_like(1.0e-3));
 
-    term + s.smooth_max(co, eps) + pos * x.constant_like(0.1) + l1p + em1 + sq + th
+    term + s.smooth_max(co, eps) + pos * x.constant_like(0.1) + l1p + ex + em1 + sq + th + s2
 }
 
 struct PipelineKernel<'a, S> {
@@ -934,6 +1072,40 @@ fn one_million_vector_sha256_bit_identical_parity() {
         "1M sigmoid f64 vs elem"
     );
 
+    elem::exp_expm1_into(&xs64, &mut elem_a, &mut elem_b).unwrap();
+    for (ci, chunk) in xs64.as_chunks::<4>().0.iter().enumerate() {
+        let (e, m) = F64x4::from_array(*chunk).exp_expm1();
+        e.store_unaligned(&mut lane_a[ci * 4..]);
+        m.store_unaligned(&mut lane_b[ci * 4..]);
+    }
+    assert_eq!(
+        hash_slice_f64(&lane_a),
+        hash_slice_f64(&elem_a),
+        "1M exp_expm1.exp f64 vs elem"
+    );
+    assert_eq!(
+        hash_slice_f64(&lane_b),
+        hash_slice_f64(&elem_b),
+        "1M exp_expm1.expm1 f64 vs elem"
+    );
+
+    elem::tanh_sech2_into(&xs64, &mut elem_a, &mut elem_b).unwrap();
+    for (ci, chunk) in xs64.as_chunks::<4>().0.iter().enumerate() {
+        let (t, s2) = F64x4::from_array(*chunk).tanh_sech2();
+        t.store_unaligned(&mut lane_a[ci * 4..]);
+        s2.store_unaligned(&mut lane_b[ci * 4..]);
+    }
+    assert_eq!(
+        hash_slice_f64(&lane_a),
+        hash_slice_f64(&elem_a),
+        "1M tanh_sech2.tanh f64 vs elem"
+    );
+    assert_eq!(
+        hash_slice_f64(&lane_b),
+        hash_slice_f64(&elem_b),
+        "1M tanh_sech2.sech2 f64 vs elem"
+    );
+
     // 3) 1M-element f32 pipeline parity across scalar, PortableF32x8, F32x4/8/16, dispatch_simd_f32 + elem.
     let mut o32_s = vec![0.0_f32; N];
     let mut o32_p = vec![0.0_f32; N];
@@ -979,7 +1151,9 @@ fn one_million_vector_sha256_bit_identical_parity() {
     );
 
     let mut e32_a = vec![0.0_f32; N];
+    let mut e32_b = vec![0.0_f32; N];
     let mut l32_a = vec![0.0_f32; N];
+    let mut l32_b = vec![0.0_f32; N];
     elem::exp_into(&xs32, &mut e32_a).unwrap();
     F32x8::for_each_chunk(&xs32, &mut l32_a, BranchlessReal::exp).unwrap();
     assert_eq!(
@@ -995,6 +1169,40 @@ fn one_million_vector_sha256_bit_identical_parity() {
         hash_slice_f32(&e32_a),
         "1M ln f32 vs elem"
     );
+
+    elem::exp_expm1_into(&xs32, &mut e32_a, &mut e32_b).unwrap();
+    for (ci, chunk) in xs32.as_chunks::<8>().0.iter().enumerate() {
+        let (e, m) = F32x8::from_array(*chunk).exp_expm1();
+        e.store_unaligned(&mut l32_a[ci * 8..]);
+        m.store_unaligned(&mut l32_b[ci * 8..]);
+    }
+    assert_eq!(
+        hash_slice_f32(&l32_a),
+        hash_slice_f32(&e32_a),
+        "1M exp_expm1.exp f32 vs elem"
+    );
+    assert_eq!(
+        hash_slice_f32(&l32_b),
+        hash_slice_f32(&e32_b),
+        "1M exp_expm1.expm1 f32 vs elem"
+    );
+
+    elem::tanh_sech2_into(&xs32, &mut e32_a, &mut e32_b).unwrap();
+    for (ci, chunk) in xs32.as_chunks::<8>().0.iter().enumerate() {
+        let (t, s2) = F32x8::from_array(*chunk).tanh_sech2();
+        t.store_unaligned(&mut l32_a[ci * 8..]);
+        s2.store_unaligned(&mut l32_b[ci * 8..]);
+    }
+    assert_eq!(
+        hash_slice_f32(&l32_a),
+        hash_slice_f32(&e32_a),
+        "1M tanh_sech2.tanh f32 vs elem"
+    );
+    assert_eq!(
+        hash_slice_f32(&l32_b),
+        hash_slice_f32(&e32_b),
+        "1M tanh_sech2.sech2 f32 vs elem"
+    );
 }
 
 #[test]
@@ -1002,15 +1210,19 @@ fn scan_query_pyramid_and_nt_copy_parity_and_edge_cases() {
     // 1) Empty and all-NaN edge cases.
     assert_eq!(argmin::<f64>(&[]), None);
     assert_eq!(argmax::<f64>(&[]), None);
+    assert_eq!(argmin_argmax::<f64>(&[]), None);
     assert_eq!(argmin::<f32>(&[]), None);
     assert_eq!(argmax::<f32>(&[]), None);
+    assert_eq!(argmin_argmax::<f32>(&[]), None);
 
     let all_nan64 = vec![f64::NAN; 37];
     let all_nan32 = vec![f32::NAN; 37];
     assert_eq!(argmin(&all_nan64), None);
     assert_eq!(argmax(&all_nan64), None);
+    assert_eq!(argmin_argmax(&all_nan64), None);
     assert_eq!(argmin(&all_nan32), None);
     assert_eq!(argmax(&all_nan32), None);
+    assert_eq!(argmin_argmax(&all_nan32), None);
     assert_eq!(
         classify_counts(&all_nan64),
         ClassifyCounts {
@@ -1078,6 +1290,17 @@ fn scan_query_pyramid_and_nt_copy_parity_and_edge_cases() {
             ax_p.map(|(i, v)| (i, v.to_bits()))
         );
 
+        let mm_s = argmin_argmax(&data64);
+        let mm_p = scan_portable::argmin_argmax_f64(&data64);
+        assert_eq!(
+            mm_s.map(|((i0, v0), (i1, v1))| ((i0, v0.to_bits()), (i1, v1.to_bits()))),
+            mm_p.map(|((i0, v0), (i1, v1))| ((i0, v0.to_bits()), (i1, v1.to_bits())))
+        );
+        assert_eq!(
+            is_strictly_increasing(&data64),
+            scan_portable::is_strictly_increasing_f64(&data64)
+        );
+
         assert_eq!(
             classify_counts(&data64),
             scan_portable::classify_counts_f64(&data64)
@@ -1141,6 +1364,16 @@ fn scan_query_pyramid_and_nt_copy_parity_and_edge_cases() {
         assert_eq!(
             argmax(&data32).map(|(i, v)| (i, v.to_bits())),
             scan_portable::argmax_f32(&data32).map(|(i, v)| (i, v.to_bits()))
+        );
+        assert_eq!(
+            argmin_argmax(&data32)
+                .map(|((i0, v0), (i1, v1))| ((i0, v0.to_bits()), (i1, v1.to_bits()))),
+            scan_portable::argmin_argmax_f32(&data32)
+                .map(|((i0, v0), (i1, v1))| ((i0, v0.to_bits()), (i1, v1.to_bits())))
+        );
+        assert_eq!(
+            is_strictly_increasing(&data32),
+            scan_portable::is_strictly_increasing_f32(&data32)
         );
         assert_eq!(
             classify_counts(&data32),
@@ -1224,7 +1457,7 @@ fn scan_query_pyramid_and_nt_copy_parity_and_edge_cases() {
     );
     assert_eq!(bucket_min_max_into::<f64>(&[], &mut []), Ok(0));
 
-    // 6) nt_copy across small, large (>= 64 KiB), unaligned sub-slices, ZSTs, and mismatch.
+    // 6) nt_copy across small, cached (< 16 MiB), streaming (>= 16 MiB), unaligned sub-slices, ZSTs, and mismatch.
     let big_src: Vec<u64> = (0..131_077_u64)
         .map(|i| i.wrapping_mul(0x9E37_79B9_7F4A_7C15))
         .collect();
@@ -1232,7 +1465,7 @@ fn scan_query_pyramid_and_nt_copy_parity_and_edge_cases() {
     nt_copy(&big_src, &mut big_dst).unwrap();
     assert_eq!(big_dst, big_src);
 
-    // Unaligned sub-slices exercising prefix + NT body + suffix copy.
+    // Unaligned sub-slices exercising prefix + body + suffix copy.
     let mut unaligned_dst = vec![0_u64; big_src.len()];
     nt_copy(
         &big_src[1..big_src.len() - 3],
@@ -1243,6 +1476,15 @@ fn scan_query_pyramid_and_nt_copy_parity_and_edge_cases() {
         unaligned_dst[3..big_src.len() - 1],
         big_src[1..big_src.len() - 3]
     );
+
+    // Above 16 MiB streaming threshold (`2_097_157 * 8` bytes > 16 MiB) exercising the hardware NT path.
+    let nt_len = 2_097_157usize;
+    let nt_src: Vec<u64> = (0..nt_len as u64)
+        .map(|i| i.wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        .collect();
+    let mut nt_dst = vec![0_u64; nt_len];
+    nt_copy(&nt_src[1..nt_len - 2], &mut nt_dst[2..nt_len - 1]).unwrap();
+    assert_eq!(nt_dst[2..nt_len - 1], nt_src[1..nt_len - 2]);
 
     // ZST copy and mismatch atomicity.
     let mut zst_dst = [(); 16];
@@ -1285,8 +1527,13 @@ fn warm_simd_lanes_and_scan_zero_alloc() {
         };
         256
     ];
-    let big_src = vec![1.25_f64; 16_384]; // 128 KiB -> exercises hardware NT copy path
+    let big_src = vec![1.25_f64; 16_384];
     let mut big_dst = vec![0.0_f64; 16_384];
+    let inc64: Vec<f64> = (0..n).map(|i| i as f64).collect();
+    let mut scaled64 = src64.clone();
+    let mut scaled32 = src32.clone();
+    let mut ref_scale32 = vec![0.0_f32; n];
+    scale_into(&src32, &mut ref_scale32, 0.375).unwrap();
 
     assert_zero_alloc(|| {
         F64x2::for_each_chunk(&src64, &mut dst64, branchless_pipeline).unwrap();
@@ -1305,13 +1552,24 @@ fn warm_simd_lanes_and_scan_zero_alloc() {
             dst: &mut dst32,
         });
 
+        scale_assign_into(&mut scaled64, 0.375);
+        scale_assign_into(&mut scaled32, 0.375);
+        axpy_out_into(2.0, &src64, &inc64, &mut dst64).unwrap();
+        axpby_into(2.0, &src64, 1.0, &inc64, &mut dst64).unwrap();
+
         let _ = argmin(&src64);
         let _ = argmax(&src64);
+        let _ = argmin_argmax(&src64);
+        let _ = is_strictly_increasing(&inc64);
         let _ = classify_counts(&src64);
         let _ = block_min_max_into(&src64, 64, &mut blocks64).unwrap();
         let _ = bucket_min_max_into(&src64, &mut buckets64).unwrap();
         nt_copy(&big_src, &mut big_dst).unwrap();
     });
+
+    for (a, b) in scaled32.iter().zip(&ref_scale32) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
 }
 
 #[test]

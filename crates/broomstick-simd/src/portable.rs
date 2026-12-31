@@ -48,6 +48,21 @@ pub(crate) fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale_f64: f64, div
 }
 
 #[inline]
+pub(crate) fn scale_assign_f32(dst: &mut [f32], scale_f64: f64) {
+    let (chunks, rem) = dst.as_chunks_mut::<4>();
+
+    for chunk in chunks {
+        for v in chunk.iter_mut() {
+            *v = (*v as f64 * scale_f64) as f32;
+        }
+    }
+
+    for v in rem {
+        *v = (*v as f64 * scale_f64) as f32;
+    }
+}
+
+#[inline]
 pub(crate) fn affine_f64(src: &[f64], dst: &mut [f64], scale: f64, offset: f64, inverse: bool) {
     if inverse {
         if scale == 1.0 {

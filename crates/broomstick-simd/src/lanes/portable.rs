@@ -175,6 +175,13 @@ macro_rules! impl_portable_f64 {
             }
         }
 
+        impl Default for $vec {
+            #[inline(always)]
+            fn default() -> Self {
+                Self::splat(0.0)
+            }
+        }
+
         impl fmt::Debug for $vec {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.debug_tuple(stringify!($vec)).field(&self.0).finish()
@@ -316,6 +323,20 @@ macro_rules! impl_portable_f64 {
             }
 
             #[inline]
+            fn exp_expm1(self) -> (Self, Self) {
+                let mut e = [0.0_f64; $lanes];
+                let mut m = [0.0_f64; $lanes];
+
+                for i in 0..$lanes {
+                    let (ei, mi) = <f64 as BranchlessReal>::exp_expm1(self.0[i]);
+                    e[i] = ei;
+                    m[i] = mi;
+                }
+
+                (Self(e), Self(m))
+            }
+
+            #[inline]
             fn ln(self) -> Self {
                 Self(core::array::from_fn(|i| {
                     <f64 as BranchlessReal>::ln(self.0[i])
@@ -334,6 +355,20 @@ macro_rules! impl_portable_f64 {
                 Self(core::array::from_fn(|i| {
                     <f64 as BranchlessReal>::tanh(self.0[i])
                 }))
+            }
+
+            #[inline]
+            fn tanh_sech2(self) -> (Self, Self) {
+                let mut t = [0.0_f64; $lanes];
+                let mut s2 = [0.0_f64; $lanes];
+
+                for i in 0..$lanes {
+                    let (ti, s2i) = <f64 as BranchlessReal>::tanh_sech2(self.0[i]);
+                    t[i] = ti;
+                    s2[i] = s2i;
+                }
+
+                (Self(t), Self(s2))
             }
 
             #[inline]
@@ -364,6 +399,20 @@ macro_rules! impl_portable_f64 {
 
                 for i in 0..$lanes {
                     let (vi, di) = <f64 as BranchlessReal>::limexp_with_deriv(self.0[i], x_max);
+                    v[i] = vi;
+                    d[i] = di;
+                }
+
+                (Self(v), Self(d))
+            }
+
+            #[inline]
+            fn va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+                let mut v = [0.0_f64; $lanes];
+                let mut d = [0.0_f64; $lanes];
+
+                for i in 0..$lanes {
+                    let (vi, di) = <f64 as BranchlessReal>::va_limexp_with_deriv(self.0[i], x_max);
                     v[i] = vi;
                     d[i] = di;
                 }
@@ -403,6 +452,13 @@ macro_rules! impl_portable_f64 {
             fn smooth_abs(self, eps: f64) -> Self {
                 Self(core::array::from_fn(|i| {
                     <f64 as BranchlessReal>::smooth_abs(self.0[i], eps)
+                }))
+            }
+
+            #[inline]
+            fn smooth_abs_vec(self, eps: Self) -> Self {
+                Self(core::array::from_fn(|i| {
+                    <f64 as BranchlessReal>::smooth_abs_vec(self.0[i], eps.0[i])
                 }))
             }
         }
@@ -539,6 +595,13 @@ macro_rules! impl_portable_f32 {
             #[must_use]
             pub const fn to_array(self) -> [f32; $lanes] {
                 self.0
+            }
+        }
+
+        impl Default for $vec {
+            #[inline(always)]
+            fn default() -> Self {
+                Self::splat(0.0)
             }
         }
 
@@ -683,6 +746,20 @@ macro_rules! impl_portable_f32 {
             }
 
             #[inline]
+            fn exp_expm1(self) -> (Self, Self) {
+                let mut e = [0.0_f32; $lanes];
+                let mut m = [0.0_f32; $lanes];
+
+                for i in 0..$lanes {
+                    let (ei, mi) = <f32 as BranchlessReal>::exp_expm1(self.0[i]);
+                    e[i] = ei;
+                    m[i] = mi;
+                }
+
+                (Self(e), Self(m))
+            }
+
+            #[inline]
             fn ln(self) -> Self {
                 Self(core::array::from_fn(|i| {
                     <f32 as BranchlessReal>::ln(self.0[i])
@@ -701,6 +778,20 @@ macro_rules! impl_portable_f32 {
                 Self(core::array::from_fn(|i| {
                     <f32 as BranchlessReal>::tanh(self.0[i])
                 }))
+            }
+
+            #[inline]
+            fn tanh_sech2(self) -> (Self, Self) {
+                let mut t = [0.0_f32; $lanes];
+                let mut s2 = [0.0_f32; $lanes];
+
+                for i in 0..$lanes {
+                    let (ti, s2i) = <f32 as BranchlessReal>::tanh_sech2(self.0[i]);
+                    t[i] = ti;
+                    s2[i] = s2i;
+                }
+
+                (Self(t), Self(s2))
             }
 
             #[inline]
@@ -731,6 +822,20 @@ macro_rules! impl_portable_f32 {
 
                 for i in 0..$lanes {
                     let (vi, di) = <f32 as BranchlessReal>::limexp_with_deriv(self.0[i], x_max);
+                    v[i] = vi;
+                    d[i] = di;
+                }
+
+                (Self(v), Self(d))
+            }
+
+            #[inline]
+            fn va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+                let mut v = [0.0_f32; $lanes];
+                let mut d = [0.0_f32; $lanes];
+
+                for i in 0..$lanes {
+                    let (vi, di) = <f32 as BranchlessReal>::va_limexp_with_deriv(self.0[i], x_max);
                     v[i] = vi;
                     d[i] = di;
                 }
@@ -770,6 +875,13 @@ macro_rules! impl_portable_f32 {
             fn smooth_abs(self, eps: f64) -> Self {
                 Self(core::array::from_fn(|i| {
                     <f32 as BranchlessReal>::smooth_abs(self.0[i], eps)
+                }))
+            }
+
+            #[inline]
+            fn smooth_abs_vec(self, eps: Self) -> Self {
+                Self(core::array::from_fn(|i| {
+                    <f32 as BranchlessReal>::smooth_abs_vec(self.0[i], eps.0[i])
                 }))
             }
         }
@@ -918,3 +1030,36 @@ impl_portable_f32!(
     "Portable 16-lane `f32` vector (`[f32; 16]`).",
     "Portable 16-lane `f32` mask (`[bool; 16]`)."
 );
+
+impl PortableF64x4 {
+    /// Construct a 4-lane `f64` vector from four scalar lanes.
+    #[inline(always)]
+    #[must_use]
+    pub const fn new(a: f64, b: f64, c: f64, d: f64) -> Self {
+        Self([a, b, c, d])
+    }
+}
+
+impl PortableF64x8 {
+    /// Combine two 4-lane `f64` halves into an 8-lane vector `[lo[0..4], hi[0..4]]`.
+    #[inline(always)]
+    #[must_use]
+    pub const fn from_halves(lo: PortableF64x4, hi: PortableF64x4) -> Self {
+        let l = lo.0;
+        let h = hi.0;
+
+        Self([l[0], l[1], l[2], l[3], h[0], h[1], h[2], h[3]])
+    }
+
+    /// Split an 8-lane `f64` vector into its low and high 4-lane halves.
+    #[inline(always)]
+    #[must_use]
+    pub const fn split(self) -> (PortableF64x4, PortableF64x4) {
+        let a = self.0;
+
+        (
+            PortableF64x4([a[0], a[1], a[2], a[3]]),
+            PortableF64x4([a[4], a[5], a[6], a[7]]),
+        )
+    }
+}

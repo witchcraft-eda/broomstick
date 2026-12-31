@@ -99,30 +99,23 @@ pub(super) fn sigmoid_edge_f32(x: f32) -> f32 {
 }
 
 #[inline]
-pub(super) fn sech2_edge_f64(x: f64) -> f64 {
-    if x.is_nan() {
-        return f64::NAN;
-    }
-
-    let ax = x.abs();
-
-    if ax > 375.0 {
-        return 0.0;
-    }
-
-    if ax <= 0.6 {
-        let t = math::tanh_f64(x);
-        (-t).mul_add(t, 1.0)
-    } else {
-        let e = math::exp_f64(-2.0 * ax);
-        let d = 1.0 + e;
-        (4.0 * e) / (d * d)
-    }
+pub(super) fn exp_expm1_edge_f64(x: f64) -> (f64, f64) {
+    <f64 as broomstick_core::BranchlessReal>::exp_expm1(x)
 }
 
 #[inline]
-pub(super) fn sech2_edge_f32(x: f32) -> f32 {
-    sech2_edge_f64(f64::from(x)) as f32
+pub(super) fn exp_expm1_edge_f32(x: f32) -> (f32, f32) {
+    <f32 as broomstick_core::BranchlessReal>::exp_expm1(x)
+}
+
+#[inline]
+pub(super) fn tanh_sech2_edge_f64(x: f64) -> (f64, f64) {
+    <f64 as broomstick_core::BranchlessReal>::tanh_sech2(x)
+}
+
+#[inline]
+pub(super) fn tanh_sech2_edge_f32(x: f32) -> (f32, f32) {
+    <f32 as broomstick_core::BranchlessReal>::tanh_sech2(x)
 }
 
 #[inline]

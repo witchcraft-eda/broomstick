@@ -191,6 +191,38 @@ pub(crate) fn should_stream_bytes(dst_bytes: usize) -> bool {
 
 #[target_feature(enable = "avx512f,avx2,fma")]
 #[inline]
+pub(crate) unsafe fn scale_assign_f32(dst: &mut [f32], scale: f64) {
+    let factor = _mm512_set1_pd(scale);
+    let (chunks16, rem16) = dst.as_chunks_mut::<16>();
+
+    for chunk in chunks16 {
+        // SAFETY: Each chunk holds 16 `f32` elements widened as two `f64x8` ZMM vectors.
+        unsafe {
+            let p = chunk.as_mut_ptr();
+            let v0 = _mm512_mul_pd(_mm512_cvtps_pd(_mm256_loadu_ps(p)), factor);
+            let v1 = _mm512_mul_pd(_mm512_cvtps_pd(_mm256_loadu_ps(p.add(8))), factor);
+            _mm256_storeu_ps(p, _mm512_cvtpd_ps(v0));
+            _mm256_storeu_ps(p.add(8), _mm512_cvtpd_ps(v1));
+        }
+    }
+
+    let (chunks8, rem) = rem16.as_chunks_mut::<8>();
+
+    for chunk in chunks8 {
+        // SAFETY: Each chunk holds 8 `f32` elements.
+        unsafe {
+            let p = chunk.as_mut_ptr();
+            let v = _mm512_mul_pd(_mm512_cvtps_pd(_mm256_loadu_ps(p)), factor);
+            _mm256_storeu_ps(p, _mm512_cvtpd_ps(v));
+        }
+    }
+
+    // SAFETY: AVX-512F implies AVX2+FMA.
+    unsafe { avx2::scale_assign_f32(rem, scale) };
+}
+
+#[target_feature(enable = "avx512f,avx2,fma")]
+#[inline]
 unsafe fn transform_f64<'a>(
     src: &'a [f64],
     dst: &'a mut [f64],

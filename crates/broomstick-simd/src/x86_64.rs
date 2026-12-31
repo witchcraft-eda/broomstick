@@ -86,6 +86,11 @@ pub(crate) fn linear_scale_f32(src: &[f32], dst: &mut [f32], scale: f64, divide:
 }
 
 #[inline]
+pub(crate) fn scale_assign_f32(dst: &mut [f32], scale: f64) {
+    dispatch_wide!(scale_assign_f32(dst, scale))
+}
+
+#[inline]
 pub(crate) fn affine_f64(src: &[f64], dst: &mut [f64], scale: f64, offset: f64, inverse: bool) {
     dispatch_wide_dq_vl!(affine_f64(src, dst, scale, offset, inverse))
 }
@@ -237,6 +242,37 @@ pub(crate) fn dot2_f32(left: &[f32], right: &[f32]) -> f32 {
 
 pub(crate) mod avx2 {
     use super::*;
+
+    #[target_feature(enable = "avx2,fma")]
+    #[inline]
+    pub(crate) unsafe fn scale_assign_f32(dst: &mut [f32], scale: f64) {
+        let factor = _mm256_set1_pd(scale);
+        let (chunks8, rem8) = dst.as_chunks_mut::<8>();
+
+        for chunk in chunks8 {
+            // SAFETY: Each chunk holds 8 `f32` elements widened as two `f64x4` YMM vectors.
+            unsafe {
+                let p = chunk.as_mut_ptr();
+                let v0 = _mm256_mul_pd(_mm256_cvtps_pd(_mm_loadu_ps(p)), factor);
+                let v1 = _mm256_mul_pd(_mm256_cvtps_pd(_mm_loadu_ps(p.add(4))), factor);
+                _mm_storeu_ps(p, _mm256_cvtpd_ps(v0));
+                _mm_storeu_ps(p.add(4), _mm256_cvtpd_ps(v1));
+            }
+        }
+
+        let (chunks4, rem) = rem8.as_chunks_mut::<4>();
+
+        for chunk in chunks4 {
+            // SAFETY: Each chunk holds 4 `f32` elements.
+            unsafe {
+                let p = chunk.as_mut_ptr();
+                let v = _mm256_mul_pd(_mm256_cvtps_pd(_mm_loadu_ps(p)), factor);
+                _mm_storeu_ps(p, _mm256_cvtpd_ps(v));
+            }
+        }
+
+        portable::scale_assign_f32(rem, scale);
+    }
 
     #[target_feature(enable = "avx2,fma")]
     #[inline]

@@ -82,6 +82,7 @@ const F32_LO_INV_SCALE: f32 = f32::from_bits((127 - 96) << 23);
 
 trait Kernels: Sized {
     fn linear(src: &[Self], dst: &mut [Self], scale: f64, divide: bool);
+    fn scale_assign(dst: &mut [Self], scale: f64);
     fn affine(src: &[Self], dst: &mut [Self], scale: f64, offset: f64, inverse: bool);
     fn add_slice(a: &[Self], b: &[Self], dst: &mut [Self]);
     fn sub_slice(a: &[Self], b: &[Self], dst: &mut [Self]);
@@ -93,6 +94,7 @@ trait Kernels: Sized {
     fn add_assign_slice(dst: &mut [Self], rhs: &[Self]);
     fn sub_assign_slice(dst: &mut [Self], rhs: &[Self]);
     fn axpy(a: Self, x: &[Self], y: &mut [Self]);
+    fn axpy_out(a: Self, x: &[Self], y: &[Self], dst: &mut [Self]);
     fn axpby(a: Self, x: &[Self], b: Self, y: &[Self], dst: &mut [Self]);
     fn fma(a: &[Self], b: &[Self], c: &[Self], dst: &mut [Self]);
     fn abs_slice(src: &[Self], dst: &mut [Self]);
@@ -261,10 +263,104 @@ impl<S: Float> lanes::SimdKernel<S> for NegSliceKernel<'_, S> {
     }
 }
 
+struct ScaleAssignF64Kernel<'a> {
+    dst: &'a mut [f64],
+    scale: f64,
+}
+
+impl lanes::SimdKernel<f64> for ScaleAssignF64Kernel<'_> {
+    type Output = ();
+
+    #[inline]
+    fn run<V: lanes::SimdVector<Scalar = f64>>(self) {
+        let width = V::lanes();
+        let len = self.dst.len();
+        let vs = V::splat(self.scale);
+        let mut pos = 0;
+
+        while pos + 2 * width <= len {
+            let d0 = V::load_unaligned(&self.dst[pos..]);
+            let d1 = V::load_unaligned(&self.dst[pos + width..]);
+
+            (d0 * vs).store_unaligned(&mut self.dst[pos..]);
+            (d1 * vs).store_unaligned(&mut self.dst[pos + width..]);
+            pos += 2 * width;
+        }
+
+        while pos + width <= len {
+            let d = V::load_unaligned(&self.dst[pos..]);
+
+            (d * vs).store_unaligned(&mut self.dst[pos..]);
+            pos += width;
+        }
+
+        let rem = len - pos;
+
+        if rem > 0 {
+            let d = V::load_masked(&self.dst[pos..], rem, 0.0);
+
+            (d * vs).store_masked(&mut self.dst[pos..], rem);
+        }
+    }
+}
+
+#[inline]
+fn scale_assign_f64_dispatch(dst: &mut [f64], scale: f64) {
+    lanes::dispatch_simd_f64(ScaleAssignF64Kernel { dst, scale });
+}
+
+struct AxpyOutKernel<'a, S> {
+    a: S,
+    x: &'a [S],
+    y: &'a [S],
+    dst: &'a mut [S],
+}
+
+impl<S: Float> lanes::SimdKernel<S> for AxpyOutKernel<'_, S> {
+    type Output = ();
+
+    #[inline]
+    fn run<V: lanes::SimdVector<Scalar = S>>(self) {
+        let width = V::lanes();
+        let len = self.x.len();
+        let va = V::splat(self.a);
+        let mut pos = 0;
+
+        while pos + 2 * width <= len {
+            let x0 = V::load_unaligned(&self.x[pos..]);
+            let y0 = V::load_unaligned(&self.y[pos..]);
+            let x1 = V::load_unaligned(&self.x[pos + width..]);
+            let y1 = V::load_unaligned(&self.y[pos + width..]);
+
+            (va * x0 + y0).store_unaligned(&mut self.dst[pos..]);
+            (va * x1 + y1).store_unaligned(&mut self.dst[pos + width..]);
+            pos += 2 * width;
+        }
+
+        while pos + width <= len {
+            let vx = V::load_unaligned(&self.x[pos..]);
+            let vy = V::load_unaligned(&self.y[pos..]);
+
+            (va * vx + vy).store_unaligned(&mut self.dst[pos..]);
+            pos += width;
+        }
+
+        let rem = len - pos;
+
+        if rem > 0 {
+            let vx = V::load_masked(&self.x[pos..], rem, S::ZERO);
+            let vy = V::load_masked(&self.y[pos..], rem, S::ZERO);
+
+            (va * vx + vy).store_masked(&mut self.dst[pos..], rem);
+        }
+    }
+}
+
 macro_rules! kernels {
     (
         $f:ty,
         $dispatch:path,
+        $scale_assign:path,
         $scale:ident, $affine:ident,
         $axpy:ident, $axpby:ident, $fma:ident,
         $abs:ident, $clamp:ident, $prefix_sum:ident,
@@ -277,6 +373,11 @@ macro_rules! kernels {
             #[inline]
             fn linear(src: &[Self], dst: &mut [Self], scale: f64, divide: bool) {
                 backend::$scale(src, dst, scale, divide);
+            }
+
+            #[inline]
+            fn scale_assign(dst: &mut [Self], scale: f64) {
+                $scale_assign(dst, scale);
             }
 
             #[inline]
@@ -373,6 +474,11 @@ macro_rules! kernels {
             }
 
             #[inline]
+            fn axpy_out(a: Self, x: &[Self], y: &[Self], dst: &mut [Self]) {
+                $dispatch(AxpyOutKernel { a, x, y, dst });
+            }
+
+            #[inline]
             fn axpby(a: Self, x: &[Self], b: Self, y: &[Self], dst: &mut [Self]) {
                 backend::$axpby(a, x, b, y, dst);
             }
@@ -443,6 +549,7 @@ macro_rules! kernels {
 kernels!(
     f32,
     lanes::dispatch_simd_f32,
+    backend::scale_assign_f32,
     linear_scale_f32,
     affine_f32,
     axpy_f32,
@@ -464,6 +571,7 @@ kernels!(
 kernels!(
     f64,
     lanes::dispatch_simd_f64,
+    scale_assign_f64_dispatch,
     linear_scale_f64,
     affine_f64,
     axpy_f64,
@@ -501,6 +609,13 @@ pub fn scale_into<F: SimdScalar>(
     LengthMismatch::check(src.len(), dst.len())?;
     F::linear(src, dst, scale, false);
     Ok(())
+}
+
+/// Multiply each element of `dst` in place by `scale` using binary64 intermediates,
+/// matching [`scale_into`] bit-for-bit with zero heap allocations.
+#[inline]
+pub fn scale_assign_into<F: SimdScalar>(dst: &mut [F], scale: f64) {
+    F::scale_assign(dst, scale);
 }
 
 /// Divide by the supplied divisor directly, including IEEE division by zero.
@@ -702,8 +817,30 @@ pub fn axpy_into<F: SimdScalar>(a: F, x: &[F], y: &mut [F]) -> Result<(), Length
     Ok(())
 }
 
+/// Compute `dst[i] = a * x[i] + y[i]` using IEEE working-precision multiply and add
+/// without a redundant multiply by `1.0` on `y` (bit-identical across all SIMD backends).
+///
+/// # Errors
+///
+/// Any length mismatch leaves `dst` unchanged.
+#[inline]
+pub fn axpy_out_into<F: SimdScalar>(
+    a: F,
+    x: &[F],
+    y: &[F],
+    dst: &mut [F],
+) -> Result<(), LengthMismatch> {
+    LengthMismatch::check(x.len(), y.len())?;
+    LengthMismatch::check(x.len(), dst.len())?;
+    F::axpy_out(a, x, y, dst);
+    Ok(())
+}
+
 /// Compute `dst[i] = a * x[i] + b * y[i]` using IEEE working-precision
 /// arithmetic (bit-identical across all SIMD backends).
+///
+/// When `b == 1.0`, dispatches directly to the `a * x + y` fast path without multiplying `y`
+/// by `1.0`, preserving exact IEEE-754 bit-identity.
 ///
 /// # Errors
 ///
@@ -718,7 +855,13 @@ pub fn axpby_into<F: SimdScalar>(
 ) -> Result<(), LengthMismatch> {
     LengthMismatch::check(x.len(), y.len())?;
     LengthMismatch::check(x.len(), dst.len())?;
-    F::axpby(a, x, b, y, dst);
+
+    if b == F::ONE {
+        F::axpy_out(a, x, y, dst);
+    } else {
+        F::axpby(a, x, b, y, dst);
+    }
+
     Ok(())
 }
 
@@ -870,6 +1013,7 @@ mod tests {
         assert_eq!(affine_into(&[1.], &mut y, 2., 3.), Err(err));
         assert_eq!(inverse_affine_into(&[1.], &mut y, 2., 3.), Err(err));
         assert_eq!(axpy_into(2.0_f32, &[1.], &mut y), Err(err));
+        assert_eq!(axpy_out_into(2.0_f32, &[1.], &[1.], &mut y), Err(err));
         assert_eq!(axpby_into(2.0_f32, &[1.], 3.0, &[1.], &mut y), Err(err));
         assert_eq!(fma_into(&[1.], &[1.], &[1.], &mut y), Err(err));
         assert_eq!(abs_into(&[1.], &mut y), Err(err));
@@ -971,6 +1115,46 @@ mod tests {
 
         sub_assign_into(&mut acc_ip, &[1.0, 2.0, 3.0, 4.0, 5.0]).unwrap();
         assert_eq!(acc_ip, [10.0, 20.0, 30.0, 40.0, 50.0]);
+
+        // scale_assign_into matches scale_into bit-for-bit for both f64 and f32 across odd lengths.
+        let mut s_ref64 = [0.0_f64; 7];
+        let mut s_ip64 = a;
+        scale_into(&a, &mut s_ref64, 0.375_123_456_789).unwrap();
+        scale_assign_into(&mut s_ip64, 0.375_123_456_789);
+        for i in 0..a.len() {
+            assert_eq!(s_ip64[i].is_nan(), s_ref64[i].is_nan());
+            if !s_ip64[i].is_nan() {
+                assert_eq!(s_ip64[i].to_bits(), s_ref64[i].to_bits());
+            }
+        }
+
+        let a32: [f32; 7] = a.map(|v| v as f32);
+        let mut s_ref32 = [0.0_f32; 7];
+        let mut s_ip32 = a32;
+        scale_into(&a32, &mut s_ref32, 1.0e-7 / 3.0).unwrap();
+        scale_assign_into(&mut s_ip32, 1.0e-7 / 3.0);
+        for i in 0..a32.len() {
+            assert_eq!(s_ip32[i].is_nan(), s_ref32[i].is_nan());
+            if !s_ip32[i].is_nan() {
+                assert_eq!(s_ip32[i].to_bits(), s_ref32[i].to_bits());
+            }
+        }
+
+        // axpy_out_into and axpby_into(b = 1.0) match portable axpby bit-for-bit (including -0.0).
+        let mut axo = [0.0_f64; 7];
+        let mut axb1 = [0.0_f64; 7];
+        let mut axp_ref = [0.0_f64; 7];
+        axpy_out_into(2.5, &a, &b, &mut axo).unwrap();
+        axpby_into(2.5, &a, 1.0, &b, &mut axb1).unwrap();
+        portable::axpby_f64(2.5, &a, 1.0, &b, &mut axp_ref);
+        for i in 0..a.len() {
+            assert_eq!(axo[i].is_nan(), axp_ref[i].is_nan());
+            assert_eq!(axb1[i].is_nan(), axp_ref[i].is_nan());
+            if !axp_ref[i].is_nan() {
+                assert_eq!(axo[i].to_bits(), axp_ref[i].to_bits());
+                assert_eq!(axb1[i].to_bits(), axp_ref[i].to_bits());
+            }
+        }
     }
 }
 

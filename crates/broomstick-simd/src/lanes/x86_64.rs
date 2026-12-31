@@ -190,6 +190,15 @@ impl Avx2F64x4 {
         unsafe { Self::raw_splat(value) }
     }
 
+    /// Construct a 4-lane `f64` vector from four scalar lanes.
+    #[allow(dead_code)]
+    #[inline(always)]
+    #[must_use]
+    pub fn new(a: f64, b: f64, c: f64, d: f64) -> Self {
+        // SAFETY: `Avx2F64x4` requires AVX2+FMA.
+        unsafe { Self::raw_new(a, b, c, d) }
+    }
+
     /// Construct from a 4-element array.
     #[inline(always)]
     #[must_use]
@@ -210,6 +219,13 @@ impl Avx2F64x4 {
     #[inline]
     fn raw_splat(v: f64) -> Self {
         Self(_mm256_set1_pd(v))
+    }
+
+    #[allow(dead_code)]
+    #[target_feature(enable = "avx2,fma")]
+    #[inline]
+    fn raw_new(a: f64, b: f64, c: f64, d: f64) -> Self {
+        Self(_mm256_set_pd(d, c, b, a))
     }
 
     #[target_feature(enable = "avx2,fma")]
@@ -464,6 +480,13 @@ impl Avx2F64x4 {
 
 impl_lane_elem_f64!(Avx2F64x4, #[target_feature(enable = "avx2,fma")]);
 
+impl Default for Avx2F64x4 {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::splat(0.0)
+    }
+}
+
 impl fmt::Debug for Avx2F64x4 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("F64x4").field(&self.to_array()).finish()
@@ -614,6 +637,12 @@ impl BranchlessReal for Avx2F64x4 {
     }
 
     #[inline]
+    fn exp_expm1(self) -> (Self, Self) {
+        // SAFETY: `Avx2F64x4` requires AVX2+FMA.
+        unsafe { self.lane_exp_expm1() }
+    }
+
+    #[inline]
     fn ln(self) -> Self {
         // SAFETY: `Avx2F64x4` requires AVX2+FMA.
         unsafe { self.lane_ln() }
@@ -632,6 +661,12 @@ impl BranchlessReal for Avx2F64x4 {
     }
 
     #[inline]
+    fn tanh_sech2(self) -> (Self, Self) {
+        // SAFETY: `Avx2F64x4` requires AVX2+FMA.
+        unsafe { self.lane_tanh_sech2() }
+    }
+
+    #[inline]
     fn sin_cos(self) -> (Self, Self) {
         // SAFETY: `Avx2F64x4` requires AVX2+FMA.
         unsafe { self.lane_sin_cos() }
@@ -647,6 +682,12 @@ impl BranchlessReal for Avx2F64x4 {
     fn limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
         // SAFETY: `Avx2F64x4` requires AVX2+FMA.
         unsafe { self.lane_limexp_with_deriv(x_max) }
+    }
+
+    #[inline]
+    fn va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+        // SAFETY: `Avx2F64x4` requires AVX2+FMA.
+        unsafe { self.lane_va_limexp_with_deriv(x_max) }
     }
 
     #[inline]
@@ -671,6 +712,12 @@ impl BranchlessReal for Avx2F64x4 {
     fn smooth_abs(self, eps: f64) -> Self {
         // SAFETY: `Avx2F64x4` requires AVX2+FMA.
         unsafe { self.lane_smooth_abs(eps) }
+    }
+
+    #[inline]
+    fn smooth_abs_vec(self, eps: Self) -> Self {
+        // SAFETY: `Avx2F64x4` requires AVX2+FMA.
+        unsafe { self.lane_smooth_abs_vec(eps) }
     }
 }
 
@@ -1208,6 +1255,13 @@ impl Avx2F32x8 {
 
 impl_lane_elem_f32!(Avx2F32x8, #[target_feature(enable = "avx2,fma")]);
 
+impl Default for Avx2F32x8 {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::splat(0.0)
+    }
+}
+
 impl fmt::Debug for Avx2F32x8 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("F32x8").field(&self.to_array()).finish()
@@ -1358,6 +1412,12 @@ impl BranchlessReal for Avx2F32x8 {
     }
 
     #[inline]
+    fn exp_expm1(self) -> (Self, Self) {
+        // SAFETY: `Avx2F32x8` requires AVX2+FMA.
+        unsafe { self.lane_exp_expm1() }
+    }
+
+    #[inline]
     fn ln(self) -> Self {
         // SAFETY: `Avx2F32x8` requires AVX2+FMA.
         unsafe { self.lane_ln() }
@@ -1376,6 +1436,12 @@ impl BranchlessReal for Avx2F32x8 {
     }
 
     #[inline]
+    fn tanh_sech2(self) -> (Self, Self) {
+        // SAFETY: `Avx2F32x8` requires AVX2+FMA.
+        unsafe { self.lane_tanh_sech2() }
+    }
+
+    #[inline]
     fn sin_cos(self) -> (Self, Self) {
         // SAFETY: `Avx2F32x8` requires AVX2+FMA.
         unsafe { self.lane_sin_cos() }
@@ -1391,6 +1457,12 @@ impl BranchlessReal for Avx2F32x8 {
     fn limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
         // SAFETY: `Avx2F32x8` requires AVX2+FMA.
         unsafe { self.lane_limexp_with_deriv(x_max) }
+    }
+
+    #[inline]
+    fn va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+        // SAFETY: `Avx2F32x8` requires AVX2+FMA.
+        unsafe { self.lane_va_limexp_with_deriv(x_max) }
     }
 
     #[inline]
@@ -1415,6 +1487,12 @@ impl BranchlessReal for Avx2F32x8 {
     fn smooth_abs(self, eps: f64) -> Self {
         // SAFETY: `Avx2F32x8` requires AVX2+FMA.
         unsafe { self.lane_smooth_abs(eps) }
+    }
+
+    #[inline]
+    fn smooth_abs_vec(self, eps: Self) -> Self {
+        // SAFETY: `Avx2F32x8` requires AVX2+FMA.
+        unsafe { self.lane_smooth_abs_vec(eps) }
     }
 }
 
@@ -1612,6 +1690,24 @@ impl Avx512F64x8 {
         unsafe { Self::raw_splat(value) }
     }
 
+    /// Combine two 4-lane `f64` halves into an 8-lane vector `[lo[0..4], hi[0..4]]`.
+    #[allow(dead_code)]
+    #[inline(always)]
+    #[must_use]
+    pub fn from_halves(lo: Avx2F64x4, hi: Avx2F64x4) -> Self {
+        // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
+        unsafe { Self::raw_from_halves(lo, hi) }
+    }
+
+    /// Split an 8-lane `f64` vector into its low and high 4-lane halves.
+    #[allow(dead_code)]
+    #[inline(always)]
+    #[must_use]
+    pub fn split(self) -> (Avx2F64x4, Avx2F64x4) {
+        // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
+        unsafe { self.raw_split() }
+    }
+
     /// Construct from an 8-element array.
     #[inline(always)]
     #[must_use]
@@ -1632,6 +1728,24 @@ impl Avx512F64x8 {
     #[inline]
     fn raw_splat(v: f64) -> Self {
         Self(_mm512_set1_pd(v))
+    }
+
+    #[allow(dead_code)]
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    #[inline]
+    fn raw_from_halves(lo: Avx2F64x4, hi: Avx2F64x4) -> Self {
+        let base = _mm512_castpd256_pd512(lo.0);
+        Self(_mm512_insertf64x4::<1>(base, hi.0))
+    }
+
+    #[allow(dead_code)]
+    #[target_feature(enable = "avx512f,avx2,fma")]
+    #[inline]
+    fn raw_split(self) -> (Avx2F64x4, Avx2F64x4) {
+        (
+            Avx2F64x4(_mm512_castpd512_pd256(self.0)),
+            Avx2F64x4(_mm512_extractf64x4_pd::<1>(self.0)),
+        )
     }
 
     #[target_feature(enable = "avx512f,avx2,fma")]
@@ -1883,6 +1997,13 @@ impl Avx512F64x8 {
 
 impl_lane_elem_f64!(Avx512F64x8, #[target_feature(enable = "avx512f,avx2,fma")]);
 
+impl Default for Avx512F64x8 {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::splat(0.0)
+    }
+}
+
 impl fmt::Debug for Avx512F64x8 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("F64x8").field(&self.to_array()).finish()
@@ -2033,6 +2154,12 @@ impl BranchlessReal for Avx512F64x8 {
     }
 
     #[inline]
+    fn exp_expm1(self) -> (Self, Self) {
+        // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
+        unsafe { self.lane_exp_expm1() }
+    }
+
+    #[inline]
     fn ln(self) -> Self {
         // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
         unsafe { self.lane_ln() }
@@ -2051,6 +2178,12 @@ impl BranchlessReal for Avx512F64x8 {
     }
 
     #[inline]
+    fn tanh_sech2(self) -> (Self, Self) {
+        // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
+        unsafe { self.lane_tanh_sech2() }
+    }
+
+    #[inline]
     fn sin_cos(self) -> (Self, Self) {
         // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
         unsafe { self.lane_sin_cos() }
@@ -2066,6 +2199,12 @@ impl BranchlessReal for Avx512F64x8 {
     fn limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
         // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
         unsafe { self.lane_limexp_with_deriv(x_max) }
+    }
+
+    #[inline]
+    fn va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+        // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
+        unsafe { self.lane_va_limexp_with_deriv(x_max) }
     }
 
     #[inline]
@@ -2090,6 +2229,12 @@ impl BranchlessReal for Avx512F64x8 {
     fn smooth_abs(self, eps: f64) -> Self {
         // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
         unsafe { self.lane_smooth_abs(eps) }
+    }
+
+    #[inline]
+    fn smooth_abs_vec(self, eps: Self) -> Self {
+        // SAFETY: `Avx512F64x8` requires AVX-512F+AVX2+FMA.
+        unsafe { self.lane_smooth_abs_vec(eps) }
     }
 }
 
@@ -2563,6 +2708,13 @@ impl Avx512F32x16 {
 
 impl_lane_elem_f32!(Avx512F32x16, #[target_feature(enable = "avx512f,avx2,fma")]);
 
+impl Default for Avx512F32x16 {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::splat(0.0)
+    }
+}
+
 impl fmt::Debug for Avx512F32x16 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("F32x16").field(&self.to_array()).finish()
@@ -2713,6 +2865,12 @@ impl BranchlessReal for Avx512F32x16 {
     }
 
     #[inline]
+    fn exp_expm1(self) -> (Self, Self) {
+        // SAFETY: `Avx512F32x16` requires AVX-512F+AVX2+FMA.
+        unsafe { self.lane_exp_expm1() }
+    }
+
+    #[inline]
     fn ln(self) -> Self {
         // SAFETY: `Avx512F32x16` requires AVX-512F+AVX2+FMA.
         unsafe { self.lane_ln() }
@@ -2731,6 +2889,12 @@ impl BranchlessReal for Avx512F32x16 {
     }
 
     #[inline]
+    fn tanh_sech2(self) -> (Self, Self) {
+        // SAFETY: `Avx512F32x16` requires AVX-512F+AVX2+FMA.
+        unsafe { self.lane_tanh_sech2() }
+    }
+
+    #[inline]
     fn sin_cos(self) -> (Self, Self) {
         // SAFETY: `Avx512F32x16` requires AVX-512F+AVX2+FMA.
         unsafe { self.lane_sin_cos() }
@@ -2746,6 +2910,12 @@ impl BranchlessReal for Avx512F32x16 {
     fn limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
         // SAFETY: `Avx512F32x16` requires AVX-512F+AVX2+FMA.
         unsafe { self.lane_limexp_with_deriv(x_max) }
+    }
+
+    #[inline]
+    fn va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+        // SAFETY: `Avx512F32x16` requires AVX-512F+AVX2+FMA.
+        unsafe { self.lane_va_limexp_with_deriv(x_max) }
     }
 
     #[inline]
@@ -2770,6 +2940,12 @@ impl BranchlessReal for Avx512F32x16 {
     fn smooth_abs(self, eps: f64) -> Self {
         // SAFETY: `Avx512F32x16` requires AVX-512F+AVX2+FMA.
         unsafe { self.lane_smooth_abs(eps) }
+    }
+
+    #[inline]
+    fn smooth_abs_vec(self, eps: Self) -> Self {
+        // SAFETY: `Avx512F32x16` requires AVX-512F+AVX2+FMA.
+        unsafe { self.lane_smooth_abs_vec(eps) }
     }
 }
 
@@ -2928,6 +3104,27 @@ impl_composite_lanes!(
     doc_vec = "8-lane `f64` SIMD vector backed by 2× AVX2+FMA `__m256d` registers.",
     doc_mask = "8-lane `f64` SIMD mask backed by 2× AVX2 `__m256d` registers.",
 );
+
+#[cfg(all(
+    target_feature = "avx2",
+    target_feature = "fma",
+    not(target_feature = "avx512f")
+))]
+impl F64x8 {
+    /// Combine two 4-lane `f64` halves into an 8-lane vector `[lo[0..4], hi[0..4]]`.
+    #[inline(always)]
+    #[must_use]
+    pub fn from_halves(lo: F64x4, hi: F64x4) -> Self {
+        Self([lo, hi])
+    }
+
+    /// Split an 8-lane `f64` vector into its low and high 4-lane halves.
+    #[inline(always)]
+    #[must_use]
+    pub fn split(self) -> (F64x4, F64x4) {
+        (self.0[0], self.0[1])
+    }
+}
 
 #[cfg(all(
     target_feature = "avx2",

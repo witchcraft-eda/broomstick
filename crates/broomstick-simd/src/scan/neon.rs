@@ -238,6 +238,142 @@ pub(super) fn argmax_f32(src: &[f32]) -> Option<(usize, f32)> {
 }
 
 #[inline]
+pub(super) fn argmin_argmax_f64(src: &[f64]) -> Option<((usize, f64), (usize, f64))> {
+    let first = src.iter().position(|v| !v.is_nan())?;
+    let mut min_idx = first;
+    let mut min_val = src[first];
+    let mut max_idx = first;
+    let mut max_val = src[first];
+    let rest = &src[first + 1..];
+    let base_offset = first + 1;
+
+    let (chunks8, rem) = rest.as_chunks::<8>();
+
+    // SAFETY: NEON is mandatory on AArch64; `vcltq_f64`/`vcgtq_f64` are false for NaN and ties.
+    unsafe {
+        let mut vmin = vdupq_n_f64(min_val);
+        let mut vmax = vdupq_n_f64(max_val);
+
+        for (ci, chunk) in chunks8.iter().enumerate() {
+            let p = chunk.as_ptr();
+            let x0 = vld1q_f64(p);
+            let x1 = vld1q_f64(p.add(2));
+            let x2 = vld1q_f64(p.add(4));
+            let x3 = vld1q_f64(p.add(6));
+
+            let lt01 = vorrq_u64(vcltq_f64(x0, vmin), vcltq_f64(x1, vmin));
+            let lt23 = vorrq_u64(vcltq_f64(x2, vmin), vcltq_f64(x3, vmin));
+            let gt01 = vorrq_u64(vcgtq_f64(x0, vmax), vcgtq_f64(x1, vmax));
+            let gt23 = vorrq_u64(vcgtq_f64(x2, vmax), vcgtq_f64(x3, vmax));
+            let any = vorrq_u64(vorrq_u64(lt01, lt23), vorrq_u64(gt01, gt23));
+
+            if vmaxvq_u32(vreinterpretq_u32_u64(any)) != 0 {
+                let chunk_base = base_offset + ci * 8;
+
+                for (j, &v) in chunk.iter().enumerate() {
+                    if v < min_val {
+                        min_val = v;
+                        min_idx = chunk_base + j;
+                    }
+
+                    if v > max_val {
+                        max_val = v;
+                        max_idx = chunk_base + j;
+                    }
+                }
+
+                vmin = vdupq_n_f64(min_val);
+                vmax = vdupq_n_f64(max_val);
+            }
+        }
+    }
+
+    let rem_base = base_offset + chunks8.len() * 8;
+
+    for (j, &v) in rem.iter().enumerate() {
+        if v < min_val {
+            min_val = v;
+            min_idx = rem_base + j;
+        }
+
+        if v > max_val {
+            max_val = v;
+            max_idx = rem_base + j;
+        }
+    }
+
+    Some(((min_idx, min_val), (max_idx, max_val)))
+}
+
+#[inline]
+pub(super) fn argmin_argmax_f32(src: &[f32]) -> Option<((usize, f32), (usize, f32))> {
+    let first = src.iter().position(|v| !v.is_nan())?;
+    let mut min_idx = first;
+    let mut min_val = src[first];
+    let mut max_idx = first;
+    let mut max_val = src[first];
+    let rest = &src[first + 1..];
+    let base_offset = first + 1;
+
+    let (chunks16, rem) = rest.as_chunks::<16>();
+
+    // SAFETY: NEON is mandatory on AArch64; `vcltq_f32`/`vcgtq_f32` are false for NaN and ties.
+    unsafe {
+        let mut vmin = vdupq_n_f32(min_val);
+        let mut vmax = vdupq_n_f32(max_val);
+
+        for (ci, chunk) in chunks16.iter().enumerate() {
+            let p = chunk.as_ptr();
+            let x0 = vld1q_f32(p);
+            let x1 = vld1q_f32(p.add(4));
+            let x2 = vld1q_f32(p.add(8));
+            let x3 = vld1q_f32(p.add(12));
+
+            let lt01 = vorrq_u32(vcltq_f32(x0, vmin), vcltq_f32(x1, vmin));
+            let lt23 = vorrq_u32(vcltq_f32(x2, vmin), vcltq_f32(x3, vmin));
+            let gt01 = vorrq_u32(vcgtq_f32(x0, vmax), vcgtq_f32(x1, vmax));
+            let gt23 = vorrq_u32(vcgtq_f32(x2, vmax), vcgtq_f32(x3, vmax));
+            let any = vorrq_u32(vorrq_u32(lt01, lt23), vorrq_u32(gt01, gt23));
+
+            if vmaxvq_u32(any) != 0 {
+                let chunk_base = base_offset + ci * 16;
+
+                for (j, &v) in chunk.iter().enumerate() {
+                    if v < min_val {
+                        min_val = v;
+                        min_idx = chunk_base + j;
+                    }
+
+                    if v > max_val {
+                        max_val = v;
+                        max_idx = chunk_base + j;
+                    }
+                }
+
+                vmin = vdupq_n_f32(min_val);
+                vmax = vdupq_n_f32(max_val);
+            }
+        }
+    }
+
+    let rem_base = base_offset + chunks16.len() * 16;
+
+    for (j, &v) in rem.iter().enumerate() {
+        if v < min_val {
+            min_val = v;
+            min_idx = rem_base + j;
+        }
+
+        if v > max_val {
+            max_val = v;
+            max_idx = rem_base + j;
+        }
+    }
+
+    Some(((min_idx, min_val), (max_idx, max_val)))
+}
+
+#[inline]
 pub(super) fn classify_counts_f64(src: &[f64]) -> ClassifyCounts {
     let mut counts = ClassifyCounts::default();
     let (chunks8, rem) = src.as_chunks::<8>();

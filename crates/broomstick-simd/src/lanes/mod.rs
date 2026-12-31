@@ -7,7 +7,7 @@
 //! results across portable scalar, ARM NEON, x86_64 AVX2+FMA, x86_64 AVX-512F, and
 //! `wasm32` `simd128` backends.
 
-use broomstick_core::BranchlessReal;
+pub use broomstick_core::{BranchlessMask, BranchlessReal};
 
 use crate::LengthMismatch;
 

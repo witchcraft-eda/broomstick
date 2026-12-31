@@ -303,6 +303,63 @@ macro_rules! impl_lane_elem_f64 {
 
             $(#[$tf])?
             #[inline]
+            fn lane_exp_expm1(self) -> (Self, Self) {
+                let ax = self.raw_abs();
+
+                if Self::raw_mask_all(ax.raw_cmple(Self::raw_splat(Self::EXP_LIMIT))) {
+                    let small_bound = Self::raw_splat(0.55);
+                    let zero = Self::raw_splat(0.0);
+                    let one = Self::raw_splat(1.0);
+                    let neg_one = Self::raw_splat(-1.0);
+                    let k_lo = Self::raw_splat(-54.0);
+                    let k_hi = Self::raw_splat(54.0);
+
+                    let is_small = ax.raw_cmple(small_bound);
+                    let k_raw = self
+                        .raw_mul(Self::raw_splat(Self::LOG2_E))
+                        .raw_round_nearest();
+                    let k = Self::raw_select(is_small, zero, k_raw);
+                    let nk = k.raw_neg();
+                    let r_red = nk.raw_fmadd(
+                        Self::raw_splat(Self::LN2_LO),
+                        nk.raw_fmadd(Self::raw_splat(Self::LN2_HI), self),
+                    );
+                    let r = Self::raw_select(is_small, self, r_red);
+                    let p = Self::exp_m1_poly(r);
+                    let s = Self::raw_exp2_int(k);
+
+                    let exp_val = one.raw_add(p).raw_mul(s);
+                    let mid = s.raw_fmadd(p, s.raw_sub(one));
+                    let hi = s.raw_fmadd(p, s);
+                    let big = Self::raw_select(
+                        k.raw_cmple(k_lo),
+                        neg_one,
+                        Self::raw_select(k.raw_cmpge(k_hi), hi, mid),
+                    );
+                    let expm1_val = Self::raw_select(
+                        self.raw_cmpeq(zero),
+                        self,
+                        Self::raw_select(is_small, p, big),
+                    );
+
+                    return (exp_val, expm1_val);
+                }
+
+                let arr = self.raw_to_array();
+                let mut e = [0.0_f64; Self::RAW_LANES];
+                let mut m = [0.0_f64; Self::RAW_LANES];
+
+                for i in 0..Self::RAW_LANES {
+                    let (ei, mi) = <f64 as broomstick_core::BranchlessReal>::exp_expm1(arr[i]);
+                    e[i] = ei;
+                    m[i] = mi;
+                }
+
+                (Self::raw_from_array(e), Self::raw_from_array(m))
+            }
+
+            $(#[$tf])?
+            #[inline]
             fn lane_ln(self) -> Self {
                 let lo = Self::raw_splat(f64::MIN_POSITIVE);
                 let hi = Self::raw_splat(f64::MAX);
@@ -371,6 +428,79 @@ macro_rules! impl_lane_elem_f64 {
 
             $(#[$tf])?
             #[inline]
+            fn lane_tanh_sech2(self) -> (Self, Self) {
+                let ax = self.raw_abs();
+
+                if Self::raw_mask_all(ax.raw_cmple(Self::raw_splat(350.0))) {
+                    let zero = Self::raw_splat(0.0);
+                    let one = Self::raw_splat(1.0);
+                    let two = Self::raw_splat(2.0);
+                    let four = Self::raw_splat(4.0);
+                    let small_bound = Self::raw_splat(0.6);
+                    let is_small = ax.raw_cmple(small_bound);
+
+                    if Self::raw_mask_all(is_small) {
+                        let t = Self::tanh_small_mag(ax).raw_copysign(self);
+                        let s2 = t.raw_neg().raw_fmadd(t, one);
+
+                        return (t, s2);
+                    }
+
+                    let u = Self::raw_select(is_small, zero, two.raw_mul(ax).raw_neg());
+                    let (e_hi, e_lo) = u.exp_core_hi_lo();
+
+                    let d_hi = one.raw_add(e_hi);
+                    let d_lo = one.raw_sub(d_hi).raw_add(e_hi).raw_add(e_lo);
+
+                    let n_hi = one.raw_sub(e_hi);
+                    let n_lo = one.raw_sub(n_hi).raw_sub(e_hi).raw_sub(e_lo);
+                    let qt = n_hi.raw_div(d_hi);
+                    let nqt = qt.raw_neg();
+                    let rem_t = nqt.raw_fmadd(d_hi, n_hi).raw_add(nqt.raw_fmadd(d_lo, n_lo));
+                    let t_big = qt.raw_add(rem_t.raw_div(d_hi)).raw_copysign(self);
+
+                    let d2_hi = d_hi.raw_mul(d_hi);
+                    let d2_lo = d_hi
+                        .raw_fmadd(d_hi, d2_hi.raw_neg())
+                        .raw_add(two.raw_mul(d_hi).raw_mul(d_lo));
+                    let num_hi = four.raw_mul(e_hi);
+                    let num_lo = four.raw_mul(e_lo);
+                    let qs = num_hi.raw_div(d2_hi);
+                    let nqs = qs.raw_neg();
+                    let rem_s = nqs
+                        .raw_fmadd(d2_hi, num_hi)
+                        .raw_add(nqs.raw_fmadd(d2_lo, num_lo));
+                    let s2_big = qs.raw_add(rem_s.raw_div(d2_hi));
+
+                    if Self::raw_mask_all(ax.raw_cmpgt(small_bound)) {
+                        return (t_big, s2_big);
+                    }
+
+                    let axs = Self::raw_select(is_small, ax, zero);
+                    let t_small = Self::tanh_small_mag(axs).raw_copysign(self);
+                    let s2_small = t_small.raw_neg().raw_fmadd(t_small, one);
+
+                    return (
+                        Self::raw_select(is_small, t_small, t_big),
+                        Self::raw_select(is_small, s2_small, s2_big),
+                    );
+                }
+
+                let arr = self.raw_to_array();
+                let mut t = [0.0_f64; Self::RAW_LANES];
+                let mut s2 = [0.0_f64; Self::RAW_LANES];
+
+                for i in 0..Self::RAW_LANES {
+                    let (ti, s2i) = <f64 as broomstick_core::BranchlessReal>::tanh_sech2(arr[i]);
+                    t[i] = ti;
+                    s2[i] = s2i;
+                }
+
+                (Self::raw_from_array(t), Self::raw_from_array(s2))
+            }
+
+            $(#[$tf])?
+            #[inline]
             fn lane_sin_cos(self) -> (Self, Self) {
                 if Self::raw_mask_all(self.raw_abs().raw_cmple(Self::raw_splat(Self::TRIG_LIMIT))) {
                     return self.sin_cos_core();
@@ -387,6 +517,84 @@ macro_rules! impl_lane_elem_f64 {
                 }
 
                 (Self::raw_from_array(s), Self::raw_from_array(c))
+            }
+
+            $(#[$tf])?
+            #[inline]
+            fn lane_va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+                if x_max.is_finite() && x_max.abs() <= Self::EXP_LIMIT {
+                    let lo = Self::raw_splat(-Self::EXP_LIMIT);
+                    let hi = Self::raw_splat(1.0e299);
+                    let fast = Self::raw_mask_and(self.raw_cmpge(lo), self.raw_cmple(hi));
+
+                    if Self::raw_mask_all(fast) {
+                        let v_xmax = Self::raw_splat(x_max);
+                        let in_exp = self.raw_cmple(v_xmax);
+
+                        if Self::raw_mask_all(in_exp) {
+                            let e = self.exp_core();
+                            return (e, e);
+                        }
+
+                        let em_dd = broomstick_core::DoubleDouble::from(x_max).exp();
+                        let v_em_hi = Self::raw_splat(em_dd.rounded());
+                        let v_em_lo = Self::raw_splat(em_dd.lo());
+                        let zero = Self::raw_splat(0.0);
+                        let two = Self::raw_splat(2.0);
+                        let exp_lim = Self::raw_splat(Self::EXP_LIMIT);
+
+                        let x_exp = Self::raw_select(in_exp, self, zero);
+                        let exp_val = x_exp.exp_core();
+
+                        let u = Self::raw_select(in_exp, zero, self.raw_sub(v_xmax));
+                        let u_small = u.raw_cmple(exp_lim);
+                        let u_exp = Self::raw_select(u_small, u, zero);
+                        let (eu_hi_raw, eu_lo_raw) = u_exp.raw_neg().exp_core_hi_lo();
+                        let eu_hi = Self::raw_select(u_small, eu_hi_raw, zero);
+                        let eu_lo = Self::raw_select(u_small, eu_lo_raw, zero);
+
+                        let two_u = two.raw_mul(u);
+                        let pv_hi = two_u.raw_add(eu_hi);
+                        let pv_lo = Self::raw_select(
+                            two_u.raw_cmpge(eu_hi),
+                            two_u.raw_sub(pv_hi).raw_add(eu_hi),
+                            eu_hi.raw_sub(pv_hi).raw_add(two_u),
+                        )
+                        .raw_add(eu_lo);
+
+                        let pd_hi = two.raw_sub(eu_hi);
+                        let pd_lo = two.raw_sub(pd_hi).raw_sub(eu_hi).raw_sub(eu_lo);
+
+                        let tail_val = v_em_hi.raw_fmadd(
+                            pv_hi,
+                            v_em_hi.raw_fmadd(pv_lo, v_em_lo.raw_mul(pv_hi)),
+                        );
+                        let tail_der = v_em_hi.raw_fmadd(
+                            pd_hi,
+                            v_em_hi.raw_fmadd(pd_lo, v_em_lo.raw_mul(pd_hi)),
+                        );
+
+                        return (
+                            Self::raw_select(in_exp, exp_val, tail_val),
+                            Self::raw_select(in_exp, exp_val, tail_der),
+                        );
+                    }
+                }
+
+                let arr = self.raw_to_array();
+                let mut v = [0.0_f64; Self::RAW_LANES];
+                let mut d = [0.0_f64; Self::RAW_LANES];
+
+                for i in 0..Self::RAW_LANES {
+                    let (vi, di) =
+                        <f64 as broomstick_core::BranchlessReal>::va_limexp_with_deriv(
+                            arr[i], x_max,
+                        );
+                    v[i] = vi;
+                    d[i] = di;
+                }
+
+                (Self::raw_from_array(v), Self::raw_from_array(d))
             }
 
             $(#[$tf])?
@@ -508,9 +716,9 @@ macro_rules! impl_lane_elem_f64 {
 
             $(#[$tf])?
             #[inline]
-            fn lane_smooth_abs(self, eps: f64) -> Self {
+            fn lane_smooth_abs_vec(self, eps: Self) -> Self {
                 let ax = self.raw_abs();
-                let ae = Self::raw_splat(eps).raw_abs();
+                let ae = eps.raw_abs();
                 let ge = ax.raw_cmpge(ae);
                 let hi = Self::raw_select(ge, ax, ae);
                 let lo = Self::raw_select(ge, ae, ax);
@@ -535,9 +743,22 @@ macro_rules! impl_lane_elem_f64 {
                 }
 
                 let arr = self.raw_to_array();
-                Self::raw_from_array(
-                    arr.map(|v| <f64 as broomstick_core::BranchlessReal>::smooth_abs(v, eps)),
-                )
+                let earr = eps.raw_to_array();
+                let mut out = [0.0_f64; Self::RAW_LANES];
+
+                for i in 0..Self::RAW_LANES {
+                    out[i] = <f64 as broomstick_core::BranchlessReal>::smooth_abs_vec(
+                        arr[i], earr[i],
+                    );
+                }
+
+                Self::raw_from_array(out)
+            }
+
+            $(#[$tf])?
+            #[inline]
+            fn lane_smooth_abs(self, eps: f64) -> Self {
+                self.lane_smooth_abs_vec(Self::raw_splat(eps))
             }
         }
     };
@@ -784,6 +1005,66 @@ macro_rules! impl_lane_elem_f32 {
 
             $(#[$tf])?
             #[inline]
+            fn lane_exp_expm1(self) -> (Self, Self) {
+                let ax = self.raw_abs();
+
+                if Self::raw_mask_all(ax.raw_cmple(Self::raw_splat(Self::EXP_LIMIT))) {
+                    let small_bound = Self::raw_splat(0.55);
+                    let zero = Self::raw_splat(0.0);
+                    let one = Self::raw_splat(1.0);
+                    let neg_one = Self::raw_splat(-1.0);
+                    let k_lo = Self::raw_splat(-25.0);
+                    let k_hi = Self::raw_splat(25.0);
+
+                    let is_small = ax.raw_cmple(small_bound);
+                    let k_raw = self
+                        .raw_mul(Self::raw_splat(Self::LOG2_E))
+                        .raw_round_nearest();
+                    let k = Self::raw_select(is_small, zero, k_raw);
+                    let nk = k.raw_neg();
+                    let r_red = nk.raw_fmadd(
+                        Self::raw_splat(Self::LN2_LO2),
+                        nk.raw_fmadd(
+                            Self::raw_splat(Self::LN2_LO),
+                            nk.raw_fmadd(Self::raw_splat(Self::LN2_HI), self),
+                        ),
+                    );
+                    let r = Self::raw_select(is_small, self, r_red);
+                    let p = Self::exp_m1_poly(r);
+                    let s = Self::raw_exp2_int(k);
+
+                    let exp_val = one.raw_add(p).raw_mul(s);
+                    let mid = s.raw_fmadd(p, s.raw_sub(one));
+                    let hi = s.raw_fmadd(p, s);
+                    let big = Self::raw_select(
+                        k.raw_cmple(k_lo),
+                        neg_one,
+                        Self::raw_select(k.raw_cmpge(k_hi), hi, mid),
+                    );
+                    let expm1_val = Self::raw_select(
+                        self.raw_cmpeq(zero),
+                        self,
+                        Self::raw_select(is_small, p, big),
+                    );
+
+                    return (exp_val, expm1_val);
+                }
+
+                let arr = self.raw_to_array();
+                let mut e = [0.0_f32; Self::RAW_LANES];
+                let mut m = [0.0_f32; Self::RAW_LANES];
+
+                for i in 0..Self::RAW_LANES {
+                    let (ei, mi) = <f32 as broomstick_core::BranchlessReal>::exp_expm1(arr[i]);
+                    e[i] = ei;
+                    m[i] = mi;
+                }
+
+                (Self::raw_from_array(e), Self::raw_from_array(m))
+            }
+
+            $(#[$tf])?
+            #[inline]
             fn lane_ln(self) -> Self {
                 let lo = Self::raw_splat(f32::MIN_POSITIVE);
                 let hi = Self::raw_splat(f32::MAX);
@@ -852,6 +1133,79 @@ macro_rules! impl_lane_elem_f32 {
 
             $(#[$tf])?
             #[inline]
+            fn lane_tanh_sech2(self) -> (Self, Self) {
+                let ax = self.raw_abs();
+
+                if Self::raw_mask_all(ax.raw_cmple(Self::raw_splat(43.0))) {
+                    let zero = Self::raw_splat(0.0);
+                    let one = Self::raw_splat(1.0);
+                    let two = Self::raw_splat(2.0);
+                    let four = Self::raw_splat(4.0);
+                    let small_bound = Self::raw_splat(0.6);
+                    let is_small = ax.raw_cmple(small_bound);
+
+                    if Self::raw_mask_all(is_small) {
+                        let t = Self::tanh_small_mag(ax).raw_copysign(self);
+                        let s2 = t.raw_neg().raw_fmadd(t, one);
+
+                        return (t, s2);
+                    }
+
+                    let u = Self::raw_select(is_small, zero, two.raw_mul(ax).raw_neg());
+                    let (e_hi, e_lo) = u.exp_core_hi_lo();
+
+                    let d_hi = one.raw_add(e_hi);
+                    let d_lo = one.raw_sub(d_hi).raw_add(e_hi).raw_add(e_lo);
+
+                    let n_hi = one.raw_sub(e_hi);
+                    let n_lo = one.raw_sub(n_hi).raw_sub(e_hi).raw_sub(e_lo);
+                    let qt = n_hi.raw_div(d_hi);
+                    let nqt = qt.raw_neg();
+                    let rem_t = nqt.raw_fmadd(d_hi, n_hi).raw_add(nqt.raw_fmadd(d_lo, n_lo));
+                    let t_big = qt.raw_add(rem_t.raw_div(d_hi)).raw_copysign(self);
+
+                    let d2_hi = d_hi.raw_mul(d_hi);
+                    let d2_lo = d_hi
+                        .raw_fmadd(d_hi, d2_hi.raw_neg())
+                        .raw_add(two.raw_mul(d_hi).raw_mul(d_lo));
+                    let num_hi = four.raw_mul(e_hi);
+                    let num_lo = four.raw_mul(e_lo);
+                    let qs = num_hi.raw_div(d2_hi);
+                    let nqs = qs.raw_neg();
+                    let rem_s = nqs
+                        .raw_fmadd(d2_hi, num_hi)
+                        .raw_add(nqs.raw_fmadd(d2_lo, num_lo));
+                    let s2_big = qs.raw_add(rem_s.raw_div(d2_hi));
+
+                    if Self::raw_mask_all(ax.raw_cmpgt(small_bound)) {
+                        return (t_big, s2_big);
+                    }
+
+                    let axs = Self::raw_select(is_small, ax, zero);
+                    let t_small = Self::tanh_small_mag(axs).raw_copysign(self);
+                    let s2_small = t_small.raw_neg().raw_fmadd(t_small, one);
+
+                    return (
+                        Self::raw_select(is_small, t_small, t_big),
+                        Self::raw_select(is_small, s2_small, s2_big),
+                    );
+                }
+
+                let arr = self.raw_to_array();
+                let mut t = [0.0_f32; Self::RAW_LANES];
+                let mut s2 = [0.0_f32; Self::RAW_LANES];
+
+                for i in 0..Self::RAW_LANES {
+                    let (ti, s2i) = <f32 as broomstick_core::BranchlessReal>::tanh_sech2(arr[i]);
+                    t[i] = ti;
+                    s2[i] = s2i;
+                }
+
+                (Self::raw_from_array(t), Self::raw_from_array(s2))
+            }
+
+            $(#[$tf])?
+            #[inline]
             fn lane_sin_cos(self) -> (Self, Self) {
                 if Self::raw_mask_all(self.raw_abs().raw_cmple(Self::raw_splat(Self::TRIG_LIMIT))) {
                     return self.sin_cos_core();
@@ -868,6 +1222,88 @@ macro_rules! impl_lane_elem_f32 {
                 }
 
                 (Self::raw_from_array(s), Self::raw_from_array(c))
+            }
+
+            $(#[$tf])?
+            #[inline]
+            fn lane_va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+                let xm = x_max as f32;
+
+                if xm.is_finite() && xm.abs() <= Self::EXP_LIMIT {
+                    let lo = Self::raw_splat(-Self::EXP_LIMIT);
+                    let hi = Self::raw_splat(1.0e36);
+                    let fast = Self::raw_mask_and(self.raw_cmpge(lo), self.raw_cmple(hi));
+
+                    if Self::raw_mask_all(fast) {
+                        let v_xmax = Self::raw_splat(xm);
+                        let in_exp = self.raw_cmple(v_xmax);
+
+                        if Self::raw_mask_all(in_exp) {
+                            let e = self.exp_core();
+                            return (e, e);
+                        }
+
+                        let em64 = broomstick_core::math::exp_f64(f64::from(xm));
+                        let em_hi_s = em64 as f32;
+                        let em_lo_s = (em64 - f64::from(em_hi_s)) as f32;
+                        let v_em_hi = Self::raw_splat(em_hi_s);
+                        let v_em_lo = Self::raw_splat(em_lo_s);
+                        let zero = Self::raw_splat(0.0);
+                        let two = Self::raw_splat(2.0);
+                        let exp_lim = Self::raw_splat(Self::EXP_LIMIT);
+
+                        let x_exp = Self::raw_select(in_exp, self, zero);
+                        let exp_val = x_exp.exp_core();
+
+                        let u = Self::raw_select(in_exp, zero, self.raw_sub(v_xmax));
+                        let u_small = u.raw_cmple(exp_lim);
+                        let u_exp = Self::raw_select(u_small, u, zero);
+                        let (eu_hi_raw, eu_lo_raw) = u_exp.raw_neg().exp_core_hi_lo();
+                        let eu_hi = Self::raw_select(u_small, eu_hi_raw, zero);
+                        let eu_lo = Self::raw_select(u_small, eu_lo_raw, zero);
+
+                        let two_u = two.raw_mul(u);
+                        let pv_hi = two_u.raw_add(eu_hi);
+                        let pv_lo = Self::raw_select(
+                            two_u.raw_cmpge(eu_hi),
+                            two_u.raw_sub(pv_hi).raw_add(eu_hi),
+                            eu_hi.raw_sub(pv_hi).raw_add(two_u),
+                        )
+                        .raw_add(eu_lo);
+
+                        let pd_hi = two.raw_sub(eu_hi);
+                        let pd_lo = two.raw_sub(pd_hi).raw_sub(eu_hi).raw_sub(eu_lo);
+
+                        let tail_val = v_em_hi.raw_fmadd(
+                            pv_hi,
+                            v_em_hi.raw_fmadd(pv_lo, v_em_lo.raw_mul(pv_hi)),
+                        );
+                        let tail_der = v_em_hi.raw_fmadd(
+                            pd_hi,
+                            v_em_hi.raw_fmadd(pd_lo, v_em_lo.raw_mul(pd_hi)),
+                        );
+
+                        return (
+                            Self::raw_select(in_exp, exp_val, tail_val),
+                            Self::raw_select(in_exp, exp_val, tail_der),
+                        );
+                    }
+                }
+
+                let arr = self.raw_to_array();
+                let mut v = [0.0_f32; Self::RAW_LANES];
+                let mut d = [0.0_f32; Self::RAW_LANES];
+
+                for i in 0..Self::RAW_LANES {
+                    let (vi, di) =
+                        <f32 as broomstick_core::BranchlessReal>::va_limexp_with_deriv(
+                            arr[i], x_max,
+                        );
+                    v[i] = vi;
+                    d[i] = di;
+                }
+
+                (Self::raw_from_array(v), Self::raw_from_array(d))
             }
 
             $(#[$tf])?
@@ -992,9 +1428,9 @@ macro_rules! impl_lane_elem_f32 {
 
             $(#[$tf])?
             #[inline]
-            fn lane_smooth_abs(self, eps: f64) -> Self {
+            fn lane_smooth_abs_vec(self, eps: Self) -> Self {
                 let ax = self.raw_abs();
-                let ae = Self::raw_splat(eps as f32).raw_abs();
+                let ae = eps.raw_abs();
                 let ge = ax.raw_cmpge(ae);
                 let hi = Self::raw_select(ge, ax, ae);
                 let lo = Self::raw_select(ge, ae, ax);
@@ -1019,9 +1455,22 @@ macro_rules! impl_lane_elem_f32 {
                 }
 
                 let arr = self.raw_to_array();
-                Self::raw_from_array(
-                    arr.map(|v| <f32 as broomstick_core::BranchlessReal>::smooth_abs(v, eps)),
-                )
+                let earr = eps.raw_to_array();
+                let mut out = [0.0_f32; Self::RAW_LANES];
+
+                for i in 0..Self::RAW_LANES {
+                    out[i] = <f32 as broomstick_core::BranchlessReal>::smooth_abs_vec(
+                        arr[i], earr[i],
+                    );
+                }
+
+                Self::raw_from_array(out)
+            }
+
+            $(#[$tf])?
+            #[inline]
+            fn lane_smooth_abs(self, eps: f64) -> Self {
+                self.lane_smooth_abs_vec(Self::raw_splat(eps as f32))
             }
         }
     };
@@ -1216,6 +1665,13 @@ macro_rules! impl_composite_lanes {
             }
         }
 
+        impl Default for $vec {
+            #[inline(always)]
+            fn default() -> Self {
+                Self::splat(0.0 as $scalar)
+            }
+        }
+
         impl core::fmt::Debug for $vec {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_tuple(stringify!($vec))
@@ -1356,6 +1812,16 @@ macro_rules! impl_composite_lanes {
             }
 
             #[inline]
+            fn exp_expm1(self) -> (Self, Self) {
+                let pairs =
+                    core::array::from_fn::<($base, $base), $parts, _>(|i| self.0[i].exp_expm1());
+                let e = Self(core::array::from_fn(|i| pairs[i].0));
+                let m = Self(core::array::from_fn(|i| pairs[i].1));
+
+                (e, m)
+            }
+
+            #[inline]
             fn ln(self) -> Self {
                 Self(core::array::from_fn(|i| self.0[i].ln()))
             }
@@ -1368,6 +1834,16 @@ macro_rules! impl_composite_lanes {
             #[inline]
             fn tanh(self) -> Self {
                 Self(core::array::from_fn(|i| self.0[i].tanh()))
+            }
+
+            #[inline]
+            fn tanh_sech2(self) -> (Self, Self) {
+                let pairs =
+                    core::array::from_fn::<($base, $base), $parts, _>(|i| self.0[i].tanh_sech2());
+                let t = Self(core::array::from_fn(|i| pairs[i].0));
+                let s2 = Self(core::array::from_fn(|i| pairs[i].1));
+
+                (t, s2)
             }
 
             #[inline]
@@ -1388,6 +1864,17 @@ macro_rules! impl_composite_lanes {
             fn limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
                 let pairs = core::array::from_fn::<($base, $base), $parts, _>(|i| {
                     self.0[i].limexp_with_deriv(x_max)
+                });
+                let v = Self(core::array::from_fn(|i| pairs[i].0));
+                let d = Self(core::array::from_fn(|i| pairs[i].1));
+
+                (v, d)
+            }
+
+            #[inline]
+            fn va_limexp_with_deriv(self, x_max: f64) -> (Self, Self) {
+                let pairs = core::array::from_fn::<($base, $base), $parts, _>(|i| {
+                    self.0[i].va_limexp_with_deriv(x_max)
                 });
                 let v = Self(core::array::from_fn(|i| pairs[i].0));
                 let d = Self(core::array::from_fn(|i| pairs[i].1));
@@ -1419,6 +1906,11 @@ macro_rules! impl_composite_lanes {
             #[inline]
             fn smooth_abs(self, eps: f64) -> Self {
                 Self(core::array::from_fn(|i| self.0[i].smooth_abs(eps)))
+            }
+
+            #[inline]
+            fn smooth_abs_vec(self, eps: Self) -> Self {
+                Self(core::array::from_fn(|i| self.0[i].smooth_abs_vec(eps.0[i])))
             }
         }
 

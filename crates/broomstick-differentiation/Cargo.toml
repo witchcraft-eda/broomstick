@@ -37,6 +37,7 @@ serde = { workspace = true, optional = true, default-features = false, features 
 thiserror = { workspace = true, default-features = false }
 
 [dev-dependencies]
+broomstick-simd = { workspace = true }
 serde_json.workspace = true
 
 [[test]]

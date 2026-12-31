@@ -18,6 +18,7 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+pub mod branchless;
 pub mod checked;
 pub mod compensated;
 mod field;
@@ -36,6 +37,7 @@ pub mod special;
 #[cfg(feature = "alloc")]
 pub mod ticks;
 
+pub use branchless::{BranchlessMask, BranchlessReal};
 pub use compensated::{DoubleDouble, DoubleSingle};
 pub use field::{Arithmetic, Conjugate, Elementary, Field, Float, Magnitude, Real, Scalar};
 pub use givens::GivensRotation;

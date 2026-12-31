@@ -1233,12 +1233,32 @@ macro_rules! impl_elem_f64_kernels {
             let zero = <$vec>::splat(0.0);
             let one = <$vec>::splat(1.0);
 
-            let e = exp_core_f64(ax.neg());
-            let ln_term = ln_1p_core_f64(e);
+            let neg_ax = ax.neg();
+            let k = neg_ax.mul(<$vec>::splat(LOG2_E_F64)).round_nearest();
+            let nk = k.neg();
+            let r = nk.fmadd(
+                <$vec>::splat(LN2_LO_F64),
+                nk.fmadd(<$vec>::splat(LN2_HI_F64), neg_ax),
+            );
+            let p = exp_m1_poly_f64(r);
+            let poly = one.add(p);
+            let poly_err = one.sub(poly).add(p);
+            let scale = <$vec>::exp2_int(k);
+            let e_hi = poly.mul(scale);
+            let e_lo = poly_err.mul(scale);
+
+            let ln_term = ln_1p_core_f64(e_hi);
             let pos = x.cmpge(zero);
             let sp = <$vec>::select(pos, x, zero).add(ln_term);
-            let inv_denom = one.div(one.add(e));
-            let sig = <$vec>::select(pos, inv_denom, e.mul(inv_denom));
+
+            let d_hi = one.add(e_hi);
+            let d_lo = one.sub(d_hi).add(e_hi).add(e_lo);
+            let num_hi = <$vec>::select(pos, one, e_hi);
+            let num_lo = <$vec>::select(pos, zero, e_lo);
+            let q = num_hi.div(d_hi);
+            let nq = q.neg();
+            let rem = nq.fmadd(d_hi, num_hi).add(nq.fmadd(d_lo, num_lo));
+            let sig = q.add(rem.div(d_hi));
 
             (sp, sig)
         }

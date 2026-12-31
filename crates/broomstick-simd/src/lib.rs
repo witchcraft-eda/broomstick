@@ -39,6 +39,8 @@ pub mod complex;
 pub mod compress;
 pub mod elem;
 pub mod half;
+pub mod lanes;
+pub mod scan;
 
 pub use broomstick_sum::{BinnedAccumulator, acc_dot, acc_sum, acc_sum_f32, ozaki};
 
@@ -102,7 +104,7 @@ trait Kernels: Sized {
     private_bounds,
     reason = "only checked entry points may invoke the kernels"
 )]
-pub trait SimdScalar: Kernels + Float {}
+pub trait SimdScalar: Kernels + scan::ScanKernels + Float {}
 
 macro_rules! kernels {
     (

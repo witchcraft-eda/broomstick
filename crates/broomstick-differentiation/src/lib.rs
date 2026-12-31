@@ -9,6 +9,7 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+mod branchless_impl;
 #[cfg(feature = "complex")]
 mod complex_step;
 mod macros;

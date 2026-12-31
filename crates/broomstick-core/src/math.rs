@@ -132,6 +132,19 @@ fn exp_core_f64(x: f64) -> f64 {
 }
 
 #[inline(always)]
+pub(crate) fn exp_core_hi_lo_f64(x: f64) -> (f64, f64) {
+    let k = round_nearest_f64(x * LOG2_E_F64);
+    let nk = -k;
+    let r = fma_f64(nk, LN2_LO_F64, fma_f64(nk, LN2_HI_F64, x));
+    let p = exp_m1_poly_f64(r);
+    let poly = 1.0 + p;
+    let poly_err = (1.0 - poly) + p;
+    let scale = exp2_int_f64(k);
+
+    (poly * scale, poly_err * scale)
+}
+
+#[inline(always)]
 fn ln_m_poly_f64(z: f64) -> f64 {
     let z2 = z * z;
     let z4 = z2 * z2;
@@ -230,6 +243,23 @@ fn exp_core_f32(x: f32) -> f32 {
     let poly = 1.0 + exp_m1_poly_f32(r);
 
     poly * exp2_int_f32(k)
+}
+
+#[inline(always)]
+pub(crate) fn exp_core_hi_lo_f32(x: f32) -> (f32, f32) {
+    let k = round_nearest_f32(x * LOG2_E_F32);
+    let nk = -k;
+    let r = fma_f32(
+        nk,
+        LN2_LO2_F32,
+        fma_f32(nk, LN2_LO_F32, fma_f32(nk, LN2_HI_F32, x)),
+    );
+    let p = exp_m1_poly_f32(r);
+    let poly = 1.0 + p;
+    let poly_err = (1.0 - poly) + p;
+    let scale = exp2_int_f32(k);
+
+    (poly * scale, poly_err * scale)
 }
 
 #[inline(always)]

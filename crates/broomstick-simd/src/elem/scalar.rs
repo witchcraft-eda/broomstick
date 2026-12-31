@@ -90,22 +90,12 @@ pub(super) fn softplus_edge_f32(x: f32) -> f32 {
 
 #[inline]
 pub(super) fn sigmoid_edge_f64(x: f64) -> f64 {
-    if x.is_nan() {
-        return f64::NAN;
-    }
-
-    if x >= 0.0 {
-        let e = math::exp_f64(-x);
-        1.0 / (1.0 + e)
-    } else {
-        let e = math::exp_f64(x);
-        e / (1.0 + e)
-    }
+    <f64 as broomstick_core::BranchlessReal>::sigmoid(x)
 }
 
 #[inline]
 pub(super) fn sigmoid_edge_f32(x: f32) -> f32 {
-    sigmoid_edge_f64(f64::from(x)) as f32
+    <f32 as broomstick_core::BranchlessReal>::sigmoid(x)
 }
 
 #[inline]

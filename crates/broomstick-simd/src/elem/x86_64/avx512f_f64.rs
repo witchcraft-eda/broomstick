@@ -261,8 +261,13 @@ impl Avx512F64 {
 mod single {
     use super::Avx512F64;
 
-    impl_elem_f64_kernels!(Avx512F64, pub(super), #[target_feature(enable = "avx512f,avx2,fma")]);
+    impl_elem_f64_kernels!(Avx512F64, pub(in crate::elem::x86_64), #[target_feature(enable = "avx512f,avx2,fma")]);
 }
+
+pub(in crate::elem::x86_64) use single::{
+    atan2_f64, erf_f64, exp_expm1_f64, hypot_f64, normal_cdf_f64, normal_inv_cdf_f64,
+    softplus_sigmoid_f64, tanh_sech2_f64,
+};
 
 macro_rules! impl_avx512f_tail_unary {
     ($tail_fn:ident, $cold_fn:ident, $single_fn:ident, $avx2_fn:ident) => {

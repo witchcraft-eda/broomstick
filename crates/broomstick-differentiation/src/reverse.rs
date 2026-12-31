@@ -777,6 +777,37 @@ impl<'t, 'a, F: Elementary> RevVar<'t, 'a, F> {
         self.value
     }
 
+    /// Construct a constant node on the same [`ReverseTape`].
+    #[inline]
+    pub(crate) fn tape_constant(self, value: F) -> Self {
+        self.tape.constant(value)
+    }
+
+    /// Push a unary elementary node referencing `self` onto the owning tape.
+    #[inline]
+    pub(crate) fn push_unary_op(self, partial: F, value: F) -> Self {
+        self.tape.push_unary(self.id, partial, value)
+    }
+
+    /// Push a paired unary elementary operation referencing `self` onto the owning tape.
+    #[inline]
+    pub(crate) fn push_unary_pair_op(
+        self,
+        partial_a: F,
+        value_a: F,
+        partial_b: F,
+        value_b: F,
+    ) -> (Self, Self) {
+        self.tape
+            .push_unary_pair(self.id, partial_a, value_a, partial_b, value_b)
+    }
+
+    /// Push a binary elementary operation referencing `(self, rhs)` onto the owning tape.
+    #[inline]
+    pub(crate) fn push_binary_op(self, rhs: Self, d_self: F, d_rhs: F, value: F) -> Self {
+        self.tape.push_binary(self.id, d_self, rhs.id, d_rhs, value)
+    }
+
     /// Multiplicative inverse `1 / self`.
     #[inline]
     #[must_use]

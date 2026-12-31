@@ -13,6 +13,10 @@ use core::arch::x86_64::*;
 mod kernels;
 mod tails;
 
+pub(in crate::elem::x86_64) use super::avx512f_f32::{
+    atan2_f32, erf_f32, exp_expm1_f32, hypot_f32, normal_cdf_f32, normal_inv_cdf_f32,
+    softplus_sigmoid_f32, tanh_sech2_f32,
+};
 pub(in crate::elem::x86_64) use kernels::{
     exp_f32, expm1_f32, limexp_f32, ln_1p_f32, ln_f32, recip_sqrt_f32, sin_cos_f32, softplus_f32,
     sqrt_f32, tanh_f32,

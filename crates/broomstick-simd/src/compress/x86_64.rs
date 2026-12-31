@@ -5,7 +5,7 @@
 
 use core::arch::x86_64::*;
 
-use broomstick_core::compress::{
+use broomstick_compress::{
     CompressError, CompressWorkspace, ErrorBound, LosslessPredictor, ZfpBlockCodec,
 };
 

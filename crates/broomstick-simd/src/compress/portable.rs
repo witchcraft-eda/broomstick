@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
-use broomstick_core::compress::{
+use broomstick_compress::{
     CompressError, CompressWorkspace, ErrorBound, LosslessFloatCodec, LosslessPredictor,
     ZfpBlockCodec, fwd_lift_4_i32 as core_fwd_4_i32, fwd_lift_4_i64 as core_fwd_4_i64,
     fwd_lift_4x4_i32 as core_fwd_4x4_i32, fwd_lift_4x4_i64 as core_fwd_4x4_i64,

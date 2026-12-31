@@ -1,0 +1,30 @@
+[package]
+repository.workspace = true
+name = "broomstick-exact"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Exact Shewchuk adaptive geometric predicates, 256-bit integer arithmetic, and 212-bit quad-double arithmetic"
+readme = "README.md"
+categories = ["mathematics", "science", "no-std"]
+keywords = ["exact", "shewchuk", "predicates", "quad-double", "int256"]
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std"]
+std = ["broomstick-core/std", "thiserror/std"]
+serde = ["dep:serde", "broomstick-core/serde"]
+
+[dependencies]
+broomstick-core = { workspace = true, default-features = false }
+serde = { workspace = true, default-features = false, features = ["derive"], optional = true }
+thiserror = { workspace = true, default-features = false }
+
+[dev-dependencies]
+serde_json = { workspace = true }

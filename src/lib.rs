@@ -3,6 +3,13 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(feature = "compress")]
+#[doc = include_str!("../docs/compress.md")]
+pub mod compress {
+    #[doc(inline)]
+    pub use broomstick_compress::*;
+}
+
 #[cfg(feature = "core")]
 #[doc = include_str!("../docs/core.md")]
 pub mod core {
@@ -22,6 +29,13 @@ pub mod complex {
 pub mod differentiation {
     #[doc(inline)]
     pub use broomstick_differentiation::*;
+}
+
+#[cfg(feature = "exact")]
+#[doc = include_str!("../docs/exact.md")]
+pub mod exact {
+    #[doc(inline)]
+    pub use broomstick_exact::*;
 }
 
 #[cfg(feature = "interpolation")]

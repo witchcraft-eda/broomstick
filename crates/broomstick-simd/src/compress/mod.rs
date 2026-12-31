@@ -1,6 +1,6 @@
 //! SIMD-accelerated floating-point compression kernels (`aarch64` NEON, `x86_64`
 //! AVX2 / AVX-512F, and portable fallback), producing wire streams bit-for-bit
-//! identical to [`broomstick_core::compress`].
+//! identical to [`broomstick_compress`].
 //!
 //! Every entry point is `#![no_std]` and performs zero heap allocations when given
 //! caller-owned output buffers and a reusable [`CompressWorkspace`].
@@ -18,7 +18,7 @@ use portable as backend;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 use x86_64 as backend;
 
-pub use broomstick_core::compress::{
+pub use broomstick_compress::{
     CompressError, CompressWorkspace, ErrorBound, LosslessFloatCodec, LosslessFloatStream,
     LosslessPredictor, ZfpBlockCodec, ZfpCompressor,
 };

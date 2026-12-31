@@ -20,7 +20,6 @@ extern crate std;
 
 pub mod checked;
 pub mod compensated;
-pub mod compress;
 mod field;
 pub mod givens;
 mod identity;

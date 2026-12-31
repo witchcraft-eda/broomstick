@@ -1,17 +1,13 @@
-//! Pure-Rust `#![no_std]` error-bounded (`ZFP`-style) and bit-for-bit lossless
-//! floating-point stream compression (`f64` and `f32`).
-//!
-//! - [`ZfpBlockCodec`] (alias [`ZfpCompressor`]): separable orthogonal lifting block
-//!   compression for 1D, 2D (`4 × 4`), 3D (`4 × 4 × 4`), and 4D (`4 × 4 × 4 × 4`)
-//!   arrays with strict `|x_hat - x| <= max_abs_err` / relative error guarantees,
-//!   fixed-rate and near-lossless modes, and exact bit preservation of `NaN`, `±∞`,
-//!   `+0.0`, and `-0.0`.
-//! - [`LosslessFloatCodec`] (alias [`LosslessFloatStream`]): exact bit-identical
-//!   IEEE-754 streaming compression combining Gorilla/Chimp-style leading/trailing-zero
-//!   XOR, 1st/2nd/3rd-order order-preserving integer finite differences, DFCM hash
-//!   prediction, and 2D Lorenzo prediction.
-//! - [`CompressWorkspace`]: reusable scratch workspace ensuring `alloc_count == 0`
-//!   across warm `*_into` encode/decode loops.
+#![cfg_attr(not(feature = "std"), no_std)]
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+#![doc = include_str!("../README.md")]
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 mod bitstream;
 mod lossless;

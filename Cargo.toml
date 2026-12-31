@@ -12,7 +12,9 @@ repository = "https://github.com/witchcraft-eda/broomstick"
 
 [workspace.dependencies]
 broomstick-differentiation = { path = "crates/broomstick-differentiation", version = "0.5.4" }
+broomstick-compress = { path = "crates/broomstick-compress", version = "0.5.4" }
 broomstick-core = { path = "crates/broomstick-core", version = "0.5.4" }
+broomstick-exact = { path = "crates/broomstick-exact", version = "0.5.4" }
 broomstick-sum = { path = "crates/broomstick-sum", version = "0.5.4" }
 broomstick-complex = { path = "crates/broomstick-complex", version = "0.5.4" }
 broomstick-views = { path = "crates/broomstick-views", version = "0.5.4" }
@@ -61,9 +63,11 @@ all-features = true
 default = ["std", "core"]
 std = [
     "alloc",
+    "broomstick-compress?/std",
     "broomstick-core?/std",
     "broomstick-complex?/std",
     "broomstick-differentiation?/std",
+    "broomstick-exact?/std",
     "broomstick-interpolation?/std",
     "broomstick-interval?/std",
     "broomstick-interval?/exact",
@@ -75,6 +79,7 @@ std = [
     "broomstick-views?/std",
 ]
 alloc = [
+    "broomstick-compress?/alloc",
     "broomstick-core?/alloc",
     "broomstick-differentiation?/alloc",
     "broomstick-interval?/alloc",
@@ -82,7 +87,8 @@ alloc = [
     "broomstick-stats?/alloc",
     "broomstick-views?/alloc",
 ]
-exact = ["alloc", "broomstick-interval?/exact"]
+compress = ["dep:broomstick-compress", "broomstick-simd?/compress"]
+exact = ["alloc", "dep:broomstick-exact", "broomstick-interval?/exact"]
 core = ["dep:broomstick-core"]
 sum = ["dep:broomstick-sum", "core"]
 complex = ["dep:broomstick-complex", "sum", "broomstick-interpolation?/complex", "broomstick-roots?/complex", "broomstick-differentiation?/complex"]
@@ -94,11 +100,13 @@ roots = ["dep:broomstick-roots", "core"]
 simd = ["dep:broomstick-simd", "sum"]
 stats = ["dep:broomstick-stats", "core"]
 differentiation = ["dep:broomstick-differentiation", "core", "views", "broomstick-stats?/differentiation"]
-full = ["core", "differentiation", "sum", "complex", "views", "interpolation", "interval", "quadrature", "roots", "simd", "stats"]
+full = ["core", "compress", "differentiation", "exact", "sum", "complex", "views", "interpolation", "interval", "quadrature", "roots", "simd", "stats"]
 serde = [
+    "broomstick-compress?/serde",
     "broomstick-core?/serde",
     "broomstick-complex?/serde",
     "broomstick-differentiation?/serde",
+    "broomstick-exact?/serde",
     "broomstick-interpolation?/serde",
     "broomstick-interval?/serde",
     "broomstick-stats?/serde",
@@ -108,7 +116,9 @@ serde = [
 
 [dependencies]
 broomstick-differentiation = { workspace = true, default-features = false, optional = true }
+broomstick-compress = { workspace = true, default-features = false, optional = true }
 broomstick-core = { workspace = true, default-features = false, optional = true }
+broomstick-exact = { workspace = true, default-features = false, optional = true }
 broomstick-sum = { workspace = true, default-features = false, optional = true }
 broomstick-complex = { workspace = true, default-features = false, optional = true }
 broomstick-views = { workspace = true, default-features = false, optional = true }

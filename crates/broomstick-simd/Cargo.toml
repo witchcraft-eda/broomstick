@@ -18,8 +18,10 @@ all-features = true
 
 [features]
 default = ["std"]
-std = ["broomstick-core/std", "broomstick-sum/std"]
+compress = ["dep:broomstick-compress"]
+std = ["broomstick-core/std", "broomstick-sum/std", "broomstick-compress?/std"]
 
 [dependencies]
+broomstick-compress = { workspace = true, default-features = false, optional = true }
 broomstick-core = { workspace = true, default-features = false }
 broomstick-sum = { workspace = true, default-features = false }

@@ -5,11 +5,11 @@
 
 use core::arch::aarch64::*;
 
-use broomstick_core::compress::wire::{
+use broomstick_compress::wire::{
     BitReader, compute_k_min_f64, pack_16_u32, pack_16_u64, read_zfp_header, unpack_16_u32,
     unpack_16_u64, write_zfp_header,
 };
-use broomstick_core::compress::{
+use broomstick_compress::{
     CompressError, CompressWorkspace, ErrorBound, LOSSLESS_HEADER_1D_LEN, LOSSLESS_MAGIC,
     LosslessFloatCodec, LosslessPredictor, ZFP_HEADER_LEN, ZfpBlockCodec, decode_negabinary_u64,
     order_map_f32, order_map_f64, zigzag_decode_u32, zigzag_decode_u64,
@@ -1620,7 +1620,7 @@ pub(crate) fn zfp_decompress_f64_into(
                 }
             }
 
-            broomstick_core::compress::inv_lift_4_i64(&mut coeffs);
+            broomstick_compress::inv_lift_4_i64(&mut coeffs);
 
             let inv_delta = e_max - Q_F64;
 

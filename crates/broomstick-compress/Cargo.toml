@@ -1,0 +1,30 @@
+[package]
+repository.workspace = true
+name = "broomstick-compress"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure-Rust no_std error-bounded (ZFP) and bit-for-bit lossless floating-point compression"
+readme = "README.md"
+categories = ["compression", "mathematics", "science", "no-std"]
+keywords = ["compression", "zfp", "floating-point", "lossless", "no-std"]
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["std"]
+alloc = ["serde?/alloc"]
+std = ["alloc", "thiserror/std"]
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, default-features = false, features = ["derive"], optional = true }
+thiserror = { workspace = true, default-features = false }
+
+[dev-dependencies]
+serde_json = { workspace = true }
